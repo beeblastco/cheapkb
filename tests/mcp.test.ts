@@ -1,4 +1,12 @@
 import {
+  BedrockRuntimeClient,
+  InvokeModelCommand,
+} from "@aws-sdk/client-bedrock-runtime";
+import {
+  QueryVectorsCommand,
+  S3VectorsClient,
+} from "@aws-sdk/client-s3vectors";
+import {
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -14,6 +22,14 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// The query handler behind the search tool reads these on each call.
+vi.hoisted(() => {
+  process.env.ACCOUNTS_TABLE_NAME = "accounts";
+  process.env.EMBEDDING_DIMENSION = "3";
+  process.env.RATE_LIMITS_TABLE_NAME = "rate-limits";
+  process.env.VECTOR_BUCKET_NAME = "vectors";
+  process.env.VECTOR_INDEX_NAME = "index";
+});
 vi.mock("../functions/utils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../functions/utils")>()),
   checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 49 }),
@@ -29,9 +45,11 @@ vi.mock("@aws-sdk/s3-presigned-post", () => ({
 
 import { handler as mcp } from "../functions/mcp/index";
 import { handler as mcpKey } from "../functions/mcp/key";
-import { apiEvent } from "./helpers/events";
+import { apiEvent, bedrockEmbeddings } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const bedrockMock = mockClient(BedrockRuntimeClient);
+const vectorsMock = mockClient(S3VectorsClient);
 const MCP_URL = "https://api.example.com/v1/mcp";
 const { requestContext } = apiEvent();
 const POST_CONTEXT = {
@@ -114,6 +132,8 @@ describe("MCP", () => {
         filename: "notes.md",
         mimeType: "text/markdown",
         content: "# Notes",
+        authors: ["Ada"],
+        year: 2026,
       },
     });
     await client.close();
@@ -139,12 +159,61 @@ describe("MCP", () => {
       { type: "text", text: JSON.stringify({ count: 0, documents: [] }) },
     ]);
     expect(added.isError).toBe(false);
+    // The document carries its metadata and the SHA-256 of "# Notes" for the duplicate check.
+    expect(
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems![1].Put!.Item,
+    ).toMatchObject({
+      authors: ["Ada"],
+      year: 2026,
+      contentSha256:
+        "360aa5ebfa18efd19f60eb2432c11d53e21586ff3a392ca246980970de15f0c4",
+    });
     expect(storage).toHaveBeenCalledWith(
       "https://storage.example.com",
       expect.objectContaining({ method: "POST" }),
     );
     const form = storage.mock.calls[0][1].body as FormData;
     expect(await (form.get("file") as Blob).text()).toBe("# Notes");
+  });
+
+  it("searches by an image alone, scoped to the key's user", async () => {
+    const apiKey = await trustIssuedKey();
+    dynamoMock.on(PutCommand).resolves({});
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 11));
+    vectorsMock.on(QueryVectorsCommand).resolves({ vectors: [] });
+    const image = `data:image/png;base64,${Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]).toString("base64")}`;
+    const client = await connect(apiKey, "2026-07-28");
+
+    const found = await client.callTool({
+      name: "search",
+      arguments: { image: image, filters: { modality: "image" } },
+    });
+    const nothing = await client.callTool({ name: "search", arguments: {} });
+    await client.close();
+
+    expect(found.isError).toBe(false);
+    expect(nothing.isError).toBe(true);
+    expect(
+      JSON.parse(
+        String(
+          bedrockMock.commandCalls(InvokeModelCommand)[0].args[0].input.body,
+        ),
+      ).inputs,
+    ).toEqual([
+      { content: [{ type: "image_url", image_url: { url: image } }] },
+    ]);
+    expect(
+      vectorsMock.commandCalls(QueryVectorsCommand)[0].args[0].input.filter,
+    ).toEqual({
+      $and: [
+        { embeddingModel: { $eq: "us.cohere.embed-v4:0" } },
+        { userId: { $eq: "owner" } },
+        { modality: { $eq: "image" } },
+      ],
+    });
   });
 
   it("refuses to delete another user's document", async () => {

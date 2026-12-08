@@ -39,6 +39,9 @@ import { handler } from "../functions/admin/upload";
 import { jsonApiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+// SHA-256 of "hello", in the hex the API takes and the base64 S3 checks.
+const SHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+const SHA_BASE64 = "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
 
 describe("upload validation", () => {
   beforeEach(() => {
@@ -570,6 +573,134 @@ describe("upload validation", () => {
 
     expect(response.statusCode).toBe(409);
     expect(JSON.parse(response.body!).error).toBe("Document is being uploaded");
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(1);
+  });
+
+  it("refuses bytes another document already holds, under any name", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-a", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-a",
+          userId: "user-1",
+          status: "EMBEDDED",
+          title: "Photo",
+          contentSha256: SHA,
+        },
+      });
+
+    const response = await handler(
+      jsonApiEvent({
+        filename: "copy.png",
+        mimeType: "image/png",
+        contentSha256: SHA,
+      }),
+    );
+
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body!)).toEqual({
+      error: 'This file is already stored as "Photo"',
+      code: "DUPLICATE_CONTENT",
+      documentId: "doc-a",
+    });
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+    expect(createPresignedPost).not.toHaveBeenCalled();
+  });
+
+  it("lets the bytes of an upload form that expired unused be uploaded again", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-a", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-a",
+          userId: "user-1",
+          status: "UPLOADED",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          contentSha256: SHA,
+        },
+      });
+
+    const response = await handler(
+      jsonApiEvent({
+        filename: "copy.png",
+        mimeType: "image/png",
+        contentSha256: SHA,
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+  });
+
+  it("takes over a claim whose document moved on, and has S3 verify the hash", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
+    // doc-a was replaced with other bytes, and its replacement with these expired long ago.
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-a", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-a",
+          userId: "user-1",
+          status: "EMBEDDED",
+          contentSha256: "b".repeat(64),
+          pendingContentSha256: SHA,
+          replacementExpiresAt: "2026-01-01T00:00:00.000Z",
+        },
+      });
+
+    const response = await handler(
+      jsonApiEvent({
+        filename: "copy.png",
+        mimeType: "image/png",
+        contentSha256: SHA,
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    const items =
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems!;
+    expect(items[1].Put!.Item!.contentSha256).toBe(SHA);
+    expect(items[2].Put).toMatchObject({
+      Item: { pk: "USER#user-1", sk: `CONTENT#${SHA}` },
+      ConditionExpression: "attribute_not_exists(pk) OR claimedAt = :seen",
+      ExpressionAttributeValues: { ":seen": "2026-01-01" },
+    });
+    expect(createPresignedPost).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        Conditions: expect.arrayContaining([
+          ["eq", "$x-amz-checksum-sha256", SHA_BASE64],
+        ]),
+        Fields: expect.objectContaining({
+          "x-amz-checksum-algorithm": "SHA256",
+          "x-amz-checksum-sha256": SHA_BASE64,
+        }),
+      }),
+    );
+  });
+
+  it("refuses a second upload of the same bytes that loses the claim", async () => {
+    dynamoMock
+      .on(TransactWriteCommand)
+      .rejects(cancelled(["None", "None", "ConditionalCheckFailed", "None"]));
+
+    const response = await handler(
+      jsonApiEvent({
+        filename: "copy.png",
+        mimeType: "image/png",
+        contentSha256: SHA,
+      }),
+    );
+
+    expect(response.statusCode).toBe(409);
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(1);
   });
 });

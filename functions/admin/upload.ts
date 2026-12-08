@@ -4,6 +4,7 @@ import {
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
+  type TransactWriteCommandInput,
 } from "@aws-sdk/lib-dynamodb";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import type { Conditions } from "@aws-sdk/s3-presigned-post/dist-types/types";
@@ -22,6 +23,7 @@ import {
   getDocument,
   isDocumentInFlight,
   isShortStringArray,
+  LATE_REPLACEMENT_GRACE_MS,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_METADATA_BYTES,
   MAX_STORAGE_BYTES,
@@ -56,6 +58,7 @@ const ALLOWED_MIME_TYPES = new Set([
   "text/plain",
 ]);
 const REPLACEABLE_STATUSES = new Set(["EMBEDDED", "FAILED"]);
+const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /** POST /upload: creates or reserves a document and returns a presigned S3 POST for its source. */
 export async function handler(
@@ -132,13 +135,25 @@ export async function handler(
   try {
     const filename = sanitizeFilename(body.filename as string);
     const dedupeKey = createDedupeKey(userId, filename, mimeType);
-    const mapping = await dynamo.send(
-      new GetCommand({
-        TableName: TableName,
-        Key: { pk: `USER#${userId}`, sk: `DOCUMENT#${dedupeKey}` },
-        ConsistentRead: true,
-      }),
-    );
+    const contentSha256 = body.contentSha256 as string | undefined;
+    const [mapping, contentClaim] = await Promise.all([
+      dynamo.send(
+        new GetCommand({
+          TableName: TableName,
+          Key: { pk: `USER#${userId}`, sk: `DOCUMENT#${dedupeKey}` },
+          ConsistentRead: true,
+        }),
+      ),
+      contentSha256
+        ? dynamo.send(
+            new GetCommand({
+              TableName: TableName,
+              Key: { pk: `USER#${userId}`, sk: `CONTENT#${contentSha256}` },
+              ConsistentRead: true,
+            }),
+          )
+        : undefined,
+    ]);
     const now = new Date().toISOString();
     let document: DocumentRow | null = null;
     if (mapping?.Item) {
@@ -150,6 +165,52 @@ export async function handler(
     }
     const documentId: string =
       mapping?.Item?.documentId ?? `doc_${randomUUID()}`;
+    // The same bytes under another name are refused, so they are stored and embedded once.
+    if (contentClaim?.Item && contentClaim.Item.documentId !== documentId) {
+      const holder = await getDocument(
+        contentClaim.Item.documentId,
+        dynamo,
+        TableName,
+      );
+      if (
+        holder?.userId === userId &&
+        holdsContent(holder, contentSha256, Date.parse(now))
+      ) {
+        return {
+          statusCode: 409,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            error: `This file is already stored as "${holder.title ?? holder.filename}"`,
+            code: "DUPLICATE_CONTENT",
+            documentId: docId(holder.pk),
+          }),
+        };
+      }
+    }
+    // The claim commits with the document, and only over the claim read above, so
+    // two uploads of the same bytes cannot both pass.
+    const claimContent: NonNullable<
+      TransactWriteCommandInput["TransactItems"]
+    > = contentSha256
+      ? [
+          {
+            Put: {
+              TableName: TableName,
+              Item: {
+                pk: `USER#${userId}`,
+                sk: `CONTENT#${contentSha256}`,
+                documentId: documentId,
+                claimedAt: now,
+              },
+              ConditionExpression:
+                "attribute_not_exists(pk) OR claimedAt = :seen",
+              ExpressionAttributeValues: {
+                ":seen": contentClaim?.Item?.claimedAt ?? "",
+              },
+            },
+          },
+        ]
+      : [];
     const sourceKey = document
       ? (document.sourceKey ?? "")
       : `raw/${documentId}/${filename}`;
@@ -166,6 +227,7 @@ export async function handler(
               replacementToken,
               filename,
               body,
+              claimContent,
               now,
               seenSeq,
               recentUploads,
@@ -178,6 +240,7 @@ export async function handler(
               dedupeKey,
               sourceKey,
               body,
+              claimContent,
               now,
               seenSeq,
               recentUploads,
@@ -193,6 +256,16 @@ export async function handler(
     if (document) {
       fields["x-amz-meta-upload-token"] = replacementToken;
       conditions.push(["eq", "$x-amz-meta-upload-token", replacementToken]);
+    }
+    // S3 refuses bytes whose SHA-256 differs, so the stored hash is the file's own.
+    if (contentSha256) {
+      const checksum = Buffer.from(contentSha256, "hex").toString("base64");
+      fields["x-amz-checksum-algorithm"] = "SHA256";
+      fields["x-amz-checksum-sha256"] = checksum;
+      conditions.push(
+        ["eq", "$x-amz-checksum-algorithm", "SHA256"],
+        ["eq", "$x-amz-checksum-sha256", checksum],
+      );
     }
 
     // The form expires within REPLACEMENT_TTL_MS of the committed updatedAt (or
@@ -377,6 +450,7 @@ async function createDocument(
   dedupeKey: string,
   sourceKey: string,
   body: Record<string, unknown>,
+  claimContent: NonNullable<TransactWriteCommandInput["TransactItems"]>,
   now: string,
   seenSeq: number,
   recentUploads: Record<string, number>,
@@ -413,6 +487,7 @@ async function createDocument(
                 tags: normalizeTags(body.tags),
                 authors: body.authors ?? null,
                 year: body.year ?? null,
+                contentSha256: body.contentSha256 ?? null,
                 createdAt: now,
                 updatedAt: now,
                 gsi2pk: `USER#${userId}`,
@@ -421,6 +496,7 @@ async function createDocument(
               ConditionExpression: "attribute_not_exists(pk)",
             },
           },
+          ...claimContent,
           {
             Update: {
               TableName: AccountsTableName,
@@ -460,6 +536,7 @@ async function reserveReplacement(
   replacementToken: string,
   filename: string,
   body: Record<string, unknown>,
+  claimContent: NonNullable<TransactWriteCommandInput["TransactItems"]>,
   now: string,
   seenSeq: number,
   recentUploads: Record<string, number>,
@@ -477,7 +554,7 @@ async function reserveReplacement(
               TableName: TableName,
               Key: { pk: document.pk, sk: document.sk },
               UpdateExpression:
-                "SET replacementToken = :token, replacementExpiresAt = :expires, replacementPreviousStatus = :previous, pendingFilename = :filename, pendingTitle = :title, pendingTags = :tags, pendingAuthors = :authors, pendingYear = :year, updatedAt = :now",
+                "SET replacementToken = :token, replacementExpiresAt = :expires, replacementPreviousStatus = :previous, pendingFilename = :filename, pendingTitle = :title, pendingTags = :tags, pendingAuthors = :authors, pendingYear = :year, pendingContentSha256 = :sha, updatedAt = :now",
               ConditionExpression:
                 "userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now)",
               ExpressionAttributeNames: { "#s": "status" },
@@ -490,12 +567,14 @@ async function reserveReplacement(
                 ":tags": normalizeTags(body.tags),
                 ":authors": body.authors ?? null,
                 ":year": body.year ?? null,
+                ":sha": body.contentSha256 ?? null,
                 ":now": now,
                 ":userId": document.userId,
                 ":expected": document.status,
               },
             },
           },
+          ...claimContent,
           {
             Update: {
               TableName: AccountsTableName,
@@ -534,6 +613,29 @@ function conflictResponse(error: string): APIGatewayProxyStructuredResultV2 {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ error: error }),
   };
+}
+
+/** Whether a document still stands for these bytes: as its file, a first upload that can
+ * still land, or a replacement that can. A claim whose document moved on is stale. */
+function holdsContent(
+  document: DocumentRow,
+  contentSha256: string | undefined,
+  nowMs: number,
+): boolean {
+  if (document.status === "DELETING") return false;
+  // An upload form that expired unused left nothing stored.
+  if (document.contentSha256 === contentSha256) {
+    return (
+      document.status !== "UPLOADED" || isDocumentInFlight(document, nowMs)
+    );
+  }
+
+  return (
+    document.pendingContentSha256 === contentSha256 &&
+    Date.parse(document.replacementExpiresAt ?? "") +
+      LATE_REPLACEMENT_GRACE_MS >
+      nowMs
+  );
 }
 
 function createDedupeKey(
@@ -594,6 +696,13 @@ function validateBody(body: Record<string, unknown>): string | null {
       body.year > 9999)
   ) {
     return "Year must be an integer from 1000 to 9999";
+  }
+  if (
+    body.contentSha256 !== undefined &&
+    (typeof body.contentSha256 !== "string" ||
+      !SHA256_HEX.test(body.contentSha256))
+  ) {
+    return "contentSha256 must be the file's SHA-256 as 64 lowercase hex characters";
   }
   // A missing title falls back to the filename, so that is what gets stored.
   const title = body.title ?? body.filename;

@@ -59,6 +59,7 @@ export async function handler(
         tags: doc.tags ?? null,
         authors: doc.authors ?? null,
         year: doc.year ?? null,
+        contentSha256: doc.contentSha256 ?? null,
         createdAt: doc.createdAt,
         updatedAt: doc.updatedAt,
       },

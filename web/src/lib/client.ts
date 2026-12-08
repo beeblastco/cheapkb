@@ -270,6 +270,8 @@ export async function uploadDocument(
   const metadata: UploadMetadata = (await apiCall(token, "POST", "/upload", {
     filename: file.name,
     mimeType: getFileMimeType(file),
+    // The API refuses bytes already stored under another name, and S3 checks the hash.
+    contentSha256: await sha256Hex(file),
     ...limitUploadValues(values),
   })) as unknown as UploadMetadata;
   try {
@@ -624,6 +626,18 @@ async function extractPdfMetadata(
     authors: normalizeAuthors(authors),
     year: year ? Number(year) : null,
   };
+}
+
+/** The file's SHA-256 as lowercase hex, which POST /upload takes as contentSha256. */
+async function sha256Hex(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    await file.arrayBuffer(),
+  );
+
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 function cleanTitle(title: string | undefined): string {

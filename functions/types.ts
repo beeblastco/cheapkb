@@ -102,6 +102,9 @@ export interface DocumentRow {
   pendingTags?: string[] | null;
   pendingAuthors?: string[] | null;
   pendingYear?: number | null;
+  // SHA-256 of the stored file, when the upload gave one; uploads refuse the same bytes twice.
+  contentSha256?: string | null;
+  pendingContentSha256?: string | null;
   filename?: string;
   chunkCount?: number;
   embeddedCount?: number;

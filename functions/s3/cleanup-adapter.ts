@@ -5,6 +5,7 @@ import { DeleteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import type { S3Event } from "aws-lambda";
 import type { ChunkItem, DocumentRow } from "../types";
 import {
+  deleteContentClaims,
   deleteDocumentChunkRecords,
   deleteDocumentS3Data,
   deleteDocumentVectors,
@@ -109,7 +110,7 @@ export async function handler(event: S3Event): Promise<void> {
   }
 }
 
-/** Deletes the chunk rows, dedupe row and META row of a cleaned-up document. */
+/** Deletes the chunk rows, dedupe row, content claims and META row of a cleaned-up document. */
 async function deleteDynamoRecords(
   documentId: string,
   chunkItems: ChunkItem[],
@@ -125,6 +126,12 @@ async function deleteDynamoRecords(
           sk: `DOCUMENT#${document.dedupeKey}`,
         },
       }),
+    );
+    await deleteContentClaims(
+      document,
+      [document.contentSha256, document.pendingContentSha256],
+      dynamo,
+      TableName,
     );
   }
   await dynamo.send(

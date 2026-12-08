@@ -8,6 +8,7 @@ import type {
 } from "aws-lambda";
 import type { ChunkItem, DocumentRow } from "../types";
 import {
+  deleteContentClaims,
   deleteDocumentChunkRecords,
   deleteDocumentS3Data,
   deleteDocumentVectors,
@@ -166,6 +167,12 @@ export async function handler(
           sk: `DOCUMENT#${doc.dedupeKey}`,
         },
       }),
+    );
+    await deleteContentClaims(
+      doc,
+      [doc.contentSha256, doc.pendingContentSha256],
+      dynamo,
+      TableName,
     );
     await dynamo.send(
       new DeleteCommand({

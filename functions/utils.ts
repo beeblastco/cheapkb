@@ -20,6 +20,7 @@ import {
 import {
   BatchWriteCommand,
   type BatchWriteCommandInput,
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -250,6 +251,31 @@ export async function checkUsageLimit(
   const summary = await getUsageSummary(userId, tableName);
 
   return { allowed: !summary.paused, summary: summary };
+}
+
+/** Releases the claims a deleted or replaced document held on its file hashes, so the
+ * same bytes can be uploaded again. A claim another document took since is left. */
+export async function deleteContentClaims(
+  document: DocumentRow,
+  hashes: Array<string | null | undefined>,
+  documentClient: DynamoDBDocumentClient,
+  tableName: string,
+): Promise<void> {
+  for (const hash of new Set(hashes)) {
+    if (!hash) continue;
+    try {
+      await documentClient.send(
+        new DeleteCommand({
+          TableName: tableName,
+          Key: { pk: `USER#${document.userId}`, sk: `CONTENT#${hash}` },
+          ConditionExpression: "documentId = :id",
+          ExpressionAttributeValues: { ":id": docId(document.pk) },
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof ConditionalCheckFailedException)) throw error;
+    }
+  }
 }
 
 /** Batch deletes chunk records 25 at a time, retrying unprocessed items.
