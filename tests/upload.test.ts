@@ -610,6 +610,33 @@ describe("upload validation", () => {
     expect(createPresignedPost).not.toHaveBeenCalled();
   });
 
+  it("lets the bytes of an upload form that expired unused be uploaded again", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-a", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-a",
+          userId: "user-1",
+          status: "UPLOADED",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          contentSha256: SHA,
+        },
+      });
+
+    const response = await handler(
+      jsonApiEvent({
+        filename: "copy.png",
+        mimeType: "image/png",
+        contentSha256: SHA,
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+  });
+
   it("takes over a claim whose document moved on, and has S3 verify the hash", async () => {
     dynamoMock
       .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })

@@ -172,7 +172,10 @@ export async function handler(
         dynamo,
         TableName,
       );
-      if (holder && holdsContent(holder, contentSha256, Date.parse(now))) {
+      if (
+        holder?.userId === userId &&
+        holdsContent(holder, contentSha256, Date.parse(now))
+      ) {
         return {
           statusCode: 409,
           headers: { "Content-Type": "application/json" },
@@ -612,15 +615,20 @@ function conflictResponse(error: string): APIGatewayProxyStructuredResultV2 {
   };
 }
 
-/** Whether a document still stands for these bytes: as its current file, or as a
- * replacement that can still land. A claim whose document moved on is stale. */
+/** Whether a document still stands for these bytes: as its file, a first upload that can
+ * still land, or a replacement that can. A claim whose document moved on is stale. */
 function holdsContent(
   document: DocumentRow,
   contentSha256: string | undefined,
   nowMs: number,
 ): boolean {
   if (document.status === "DELETING") return false;
-  if (document.contentSha256 === contentSha256) return true;
+  // An upload form that expired unused left nothing stored.
+  if (document.contentSha256 === contentSha256) {
+    return (
+      document.status !== "UPLOADED" || isDocumentInFlight(document, nowMs)
+    );
+  }
 
   return (
     document.pendingContentSha256 === contentSha256 &&
