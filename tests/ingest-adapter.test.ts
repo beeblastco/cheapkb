@@ -863,17 +863,25 @@ describe("S3 ingest adapter", () => {
       // The form was issued 20 minutes ago, so the caps no longer count this upload.
       return {
         Item: {
+          pk: "DOC#doc-1",
           status: "UPLOADED",
           mimeType: "text/plain",
           userId: "user-1",
+          contentSha256: "hash-1",
           updatedAt: new Date(now - 20 * 60 * 1000).toISOString(),
         },
       };
     });
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(DeleteCommand).resolves({});
     s3Mock.on(DeleteObjectCommand).resolves({});
 
     await handler(s3Event("raw/doc-1/sample.txt", 1000));
+
+    // The refused file's bytes can be uploaded again under any name.
+    expect(
+      dynamoMock.commandCalls(DeleteCommand).map((call) => call.args[0].input),
+    ).toMatchObject([{ Key: { pk: "USER#user-1", sk: "CONTENT#hash-1" } }]);
 
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);

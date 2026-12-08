@@ -155,6 +155,13 @@ export async function handler(event: S3Event): Promise<void> {
           record.s3.object.versionId,
           now,
         );
+        // The refused file is gone, so its bytes can be uploaded again.
+        await deleteContentClaims(
+          doc,
+          [doc.replacementToken ? doc.pendingContentSha256 : doc.contentSha256],
+          dynamo,
+          TableName,
+        );
         continue;
       }
       await recordUsage(doc.userId, AccountsTableName, "ingest", 1, eventId);

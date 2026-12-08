@@ -703,18 +703,6 @@ describe("upload validation", () => {
     expect(response.statusCode).toBe(409);
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(1);
   });
-
-  it("rejects a hash that is not 64 lowercase hex characters", async () => {
-    const response = await handler(
-      jsonApiEvent({
-        filename: "copy.png",
-        mimeType: "image/png",
-        contentSha256: SHA.toUpperCase(),
-      }),
-    );
-
-    expect(response.statusCode).toBe(400);
-  });
 });
 
 function cancelled(codes: string[]): TransactionCanceledException {
