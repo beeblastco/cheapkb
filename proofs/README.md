@@ -74,6 +74,7 @@ These hold only in a weaker form, by design:
 
 - **Liveness.** Every theorem is a safety property: nothing bad happens. None says that a document finishes. A document can stay EMBEDDING until the hourly sweeper redrives its messages or marks it FAILED.
 - **Total vector metadata size.** It follows from proved bounds but is not one theorem: text is at most 32 KiB (`truncate_length_le`), filterable fields at most 2 KiB (`fit_fits`), and the preview at most 200 UTF-16 units (600 bytes). That is about 35 KiB of the 40 KiB S3 Vectors allows.
+- **Duplicate content.** The claim on a file's SHA-256 is one conditional write in the upload transaction, covered by unit tests, not by a model.
 - **I/O glue**: building SDK requests, parsing events, HTTP responses. Existing unit tests cover these.
 - **Third-party behavior**: PDF parsing, the GPT tokenizer, Cohere embeddings, Shoo token verification.
 - **The web app.**

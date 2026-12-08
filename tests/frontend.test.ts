@@ -261,6 +261,10 @@ describe("frontend", () => {
       await expect(
         uploadDocument("token", file, { title: "File" }, vi.fn()),
       ).resolves.toBe("doc-1");
+      // The upload request carries the SHA-256 of "hello" for the duplicate check.
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).contentSha256).toBe(
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      );
       expect(fetchMock).toHaveBeenNthCalledWith(
         2,
         "https://storage.example.com",

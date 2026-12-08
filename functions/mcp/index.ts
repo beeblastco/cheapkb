@@ -8,6 +8,7 @@ import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { handler as deleteHandler } from "../admin/delete";
 import { handler as getHandler } from "../admin/get";
@@ -137,6 +138,8 @@ async function addDocument(
     content: string;
     title?: string;
     tags?: string[];
+    authors?: string[];
+    year?: number;
   },
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const { content, ...metadata } = args;
@@ -162,8 +165,14 @@ async function addDocument(
       }),
     };
   }
+  // The hash lets the upload handler refuse bytes the user already stored.
   const created = await uploadHandler(
-    withUser(event, userId, { body: JSON.stringify(metadata) }),
+    withUser(event, userId, {
+      body: JSON.stringify({
+        ...metadata,
+        contentSha256: createHash("sha256").update(bytes).digest("hex"),
+      }),
+    }),
   );
   if ((created.statusCode ?? 500) >= 400) return created;
   const { documentId, uploadUrl, uploadFields } = JSON.parse(
@@ -226,9 +235,18 @@ function createServer(
     {
       title: "Search documents",
       description:
-        "Semantic search over the user's cheapkb documents and images. Returns ranked chunks with their text, document id and title.",
+        "Semantic search over the user's cheapkb documents and images by text, by an image, or by both together. Returns ranked chunks with their text, document id and title.",
       inputSchema: z.object({
-        query: z.string().describe("Natural-language search text"),
+        query: z
+          .string()
+          .optional()
+          .describe("Natural-language search text; required without an image"),
+        image: z
+          .string()
+          .optional()
+          .describe(
+            'Image to search with, as a data URI such as "data:image/png;base64,...". JPEG, PNG, WebP or GIF, up to about 4 MB',
+          ),
         topK: z
           .number()
           .int()
@@ -240,7 +258,7 @@ function createServer(
           .record(z.string(), z.unknown())
           .optional()
           .describe(
-            'Metadata filters on authors, documentId, mimeType, modality, tags, title or year, e.g. {"tags": {"$in": ["work"]}}',
+            'Metadata filters on authors, documentId, mimeType, modality, tags, title or year, e.g. {"tags": {"$in": ["work"]}}. {"modality": "image"} returns only images and {"modality": "text"} only document text',
           ),
       }),
       annotations: READ_ONLY,
@@ -288,7 +306,7 @@ function createServer(
     {
       title: "Add document",
       description:
-        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type replaces the old one. Indexing runs in the background; check it with get_document.",
+        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type replaces the old one; the same content under another name is refused with the id of the document that already holds it. Indexing runs in the background; check it with get_document.",
       inputSchema: z.object({
         filename: z
           .string()
@@ -299,6 +317,8 @@ function createServer(
           .describe("UTF-8 text for text/*, base64 for PDF and images"),
         title: z.string().optional(),
         tags: z.array(z.string()).optional(),
+        authors: z.array(z.string()).optional(),
+        year: z.number().int().optional().describe("Publication year"),
       }),
       // A file with the same name and type replaces the old one.
       annotations: DESTRUCTIVE,

@@ -45,7 +45,9 @@ describe("document deletion", () => {
         Item: {
           documentId: "doc-1",
           userId: "owner",
+          pk: "DOC#doc-1",
           dedupeKey: "dedupe-1",
+          contentSha256: "hash-1",
           sourceKey: "raw/doc-1/file.pdf",
         },
       };
@@ -95,7 +97,16 @@ describe("document deletion", () => {
         "version-1",
       );
     }
-    expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(2);
+    // The name mapping, the claim on the file's hash, then the document itself.
+    expect(
+      dynamoMock
+        .commandCalls(DeleteCommand)
+        .map((call) => call.args[0].input.Key),
+    ).toEqual([
+      { pk: "USER#owner", sk: "DOCUMENT#dedupe-1" },
+      { pk: "USER#owner", sk: "CONTENT#hash-1" },
+      { pk: "DOC#doc-1", sk: "META" },
+    ]);
   });
 
   it("saves a legacy document's source size before deleting its source", async () => {

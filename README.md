@@ -64,7 +64,7 @@ defineMcp({
 });
 ```
 
-Tools: `search`, `list_documents`, `get_document`, `add_document`, `update_document_tags`, `reindex_document`, `delete_document`, `list_tags`, `create_tag`, `update_tag`, `delete_tag` and `get_usage`. Deleting all data and managing the MCP key stay in the web app, so an agent, or text inside a document, can't wipe the account or lock you out. `add_document` takes files up to about 4 MB, since a Lambda request is capped at 6 MB and PDFs and images travel as base64; add larger files in the web app.
+Tools: `search`, `list_documents`, `get_document`, `add_document`, `update_document_tags`, `reindex_document`, `delete_document`, `list_tags`, `create_tag`, `update_tag`, `delete_tag` and `get_usage`. Deleting all data and managing the MCP key stay in the web app, so an agent, or text inside a document, can't wipe the account or lock you out. `search` takes text, an image, or both. `add_document` refuses content you already stored under another name and takes files up to about 4 MB, since a Lambda request is capped at 6 MB and PDFs and images travel as base64; add larger files in the web app.
 
 ## Verify changes
 

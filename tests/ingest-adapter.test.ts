@@ -13,6 +13,7 @@ import {
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import {
   BatchWriteCommand,
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
@@ -517,6 +518,10 @@ describe("S3 ingest adapter", () => {
         pendingTags: null,
         pendingAuthors: null,
         pendingYear: null,
+        pk: "DOC#doc-1",
+        userId: "user-1",
+        contentSha256: "old-hash",
+        pendingContentSha256: "new-hash",
       },
     });
     dynamoMock.on(QueryCommand).resolves({
@@ -524,6 +529,7 @@ describe("S3 ingest adapter", () => {
     });
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(DeleteCommand).resolves({});
     s3Mock.on(HeadObjectCommand).resolves({
       Metadata: { "upload-token": "token-1" },
     });
@@ -534,6 +540,16 @@ describe("S3 ingest adapter", () => {
 
     await handler(s3Event());
 
+    // The document now stands for the new bytes, and only its own old claim is released.
+    expect(
+      dynamoMock.commandCalls(DeleteCommand).map((call) => call.args[0].input),
+    ).toMatchObject([
+      {
+        Key: { pk: "USER#user-1", sk: "CONTENT#old-hash" },
+        ConditionExpression: "documentId = :id",
+        ExpressionAttributeValues: { ":id": "doc-1" },
+      },
+    ]);
     expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(1);
     expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1);
@@ -546,6 +562,9 @@ describe("S3 ingest adapter", () => {
     expect(promote?.args[0].input.UpdateExpression).toContain(
       "reindexedAt = :now",
     );
+    expect(promote?.args[0].input.ExpressionAttributeValues).toMatchObject({
+      ":sha": "new-hash",
+    });
   });
 
   it("rolls back a replacement that lands after its window instead of wiping data", async () => {

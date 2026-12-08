@@ -12,6 +12,7 @@ import type { S3Event } from "aws-lambda";
 import type { DocumentRow } from "../types";
 import {
   checkUsageLimit,
+  deleteContentClaims,
   deleteDocumentChunkRecords,
   deleteDocumentS3Data,
   deleteDocumentVectors,
@@ -264,7 +265,7 @@ async function finalizeReplacement(
         TableName: TableName,
         Key: { pk: `DOC#${documentId}`, sk: "META" },
         UpdateExpression:
-          "SET #s = :uploaded, filename = :filename, title = :title, tags = :tags, authors = :authors, #year = :year, updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount, lastError, retryCount, failedStep, replacementToken, replacementExpiresAt, replacementPreviousStatus, pendingFilename, pendingTitle, pendingTags, pendingAuthors, pendingYear",
+          "SET #s = :uploaded, filename = :filename, title = :title, tags = :tags, authors = :authors, #year = :year, contentSha256 = :sha, updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount, lastError, retryCount, failedStep, replacementToken, replacementExpiresAt, replacementPreviousStatus, pendingFilename, pendingTitle, pendingTags, pendingAuthors, pendingYear, pendingContentSha256",
         ConditionExpression: "replacementToken = :token AND #s <> :deleting",
         ExpressionAttributeNames: { "#s": "status", "#year": "year" },
         ExpressionAttributeValues: {
@@ -274,18 +275,34 @@ async function finalizeReplacement(
           ":tags": doc.pendingTags,
           ":authors": doc.pendingAuthors,
           ":year": doc.pendingYear,
+          ":sha": doc.pendingContentSha256 ?? null,
           ":now": now,
           ":token": doc.replacementToken,
           ":deleting": "DELETING",
         },
       }),
     );
-    return true;
   } catch (error) {
     // Another event already finished this replacement, or a delete took the row.
     if (error instanceof ConditionalCheckFailedException) return false;
     throw error;
   }
+  // A claim left behind is harmless: uploads ignore one whose document moved on.
+  if (doc.contentSha256 !== doc.pendingContentSha256) {
+    await deleteContentClaims(
+      doc,
+      [doc.contentSha256],
+      dynamo,
+      TableName,
+    ).catch((error: unknown) => {
+      console.error(
+        `[ingest-adapter] Could not release the old content claim of ${documentId}:`,
+        error,
+      );
+    });
+  }
+
+  return true;
 }
 
 /** Marks the claimed dispatch as sent once the parse message is on the queue. */

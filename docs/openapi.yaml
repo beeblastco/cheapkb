@@ -47,7 +47,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: Document is being processed, is being uploaded, or mapping is invalid
+          description: Document is being processed, is being uploaded, or mapping is invalid. With code DUPLICATE_CONTENT, another document already holds the same bytes; documentId names it.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -567,8 +567,11 @@ components:
           type: string
         code:
           type: string
-          enum: [PROCESSING_LIMIT]
-          description: Set when an upload is refused because 10 documents are already processing, or because concurrent uploads for the account kept its commit from landing
+          enum: [PROCESSING_LIMIT, DUPLICATE_CONTENT]
+          description: PROCESSING_LIMIT when an upload is refused because 10 documents are already processing, or because concurrent uploads for the account kept its commit from landing. DUPLICATE_CONTENT when another document already holds the same bytes.
+        documentId:
+          type: string
+          description: DUPLICATE_CONTENT only. The document that already holds the bytes.
         status:
           type: string
           description: Reindex 409 only. The document's current status.
@@ -619,6 +622,10 @@ components:
           type: integer
           minimum: 1000
           maximum: 9999
+        contentSha256:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: SHA-256 of the file as lowercase hex. With it, the same bytes under another name are refused with 409 DUPLICATE_CONTENT, and the returned form makes S3 reject a file whose hash differs. Without it the upload is not checked for duplicates.
 
     UploadResponse:
       type: object
@@ -832,6 +839,10 @@ components:
         year:
           type: integer
           nullable: true
+        contentSha256:
+          type: string
+          nullable: true
+          description: GET /documents/{id} only. SHA-256 of the stored file as lowercase hex; null when the upload gave none.
         createdAt:
           type: string
           format: date-time
