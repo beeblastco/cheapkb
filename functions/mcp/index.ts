@@ -317,8 +317,14 @@ function createServer(
           .describe("UTF-8 text for text/*, base64 for PDF and images"),
         title: z.string().optional(),
         tags: z.array(z.string()).optional(),
-        authors: z.array(z.string()).optional(),
-        year: z.number().int().optional().describe("Publication year"),
+        authors: z.array(z.string().max(100)).max(20).optional(),
+        year: z
+          .number()
+          .int()
+          .min(1000)
+          .max(9999)
+          .optional()
+          .describe("Publication year"),
       }),
       // A file with the same name and type replaces the old one.
       annotations: DESTRUCTIVE,
