@@ -131,6 +131,8 @@ const VISIBLE_TAGS = 3;
 const ROW_TOOLTIP = TooltipPrimitive.createHandle<string>();
 const BULK_DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
+// A file waiting under the processing cap keeps its state, so this line is its only sign.
+const WAITING_FOR_SLOT = "Waiting for a processing slot";
 const PROCESSING_POLL_MS = 5000;
 // A file the server still refuses waits this long, a few times, before it fails.
 const PROCESSING_RETRY_MS = 30000;
@@ -316,8 +318,13 @@ export function DocumentsCard({
       const saved = await updateDocumentTags(token, documentId, nextTags);
       setDocuments((current) =>
         current.map((document) => {
+          // The saved time moves the row in the Modified column and its sort.
           return document.documentId === documentId
-            ? { ...document, tags: saved }
+            ? {
+                ...document,
+                tags: saved.tags,
+                updatedAt: saved.updatedAt ?? document.updatedAt,
+              }
             : document;
         }),
       );
@@ -707,6 +714,14 @@ export function DocumentsCard({
     let nextIndex = 0;
     let uploading = 0;
     const retries = new Map<string, number>();
+    // Files removed before a worker reached them leave the count now, not when a slot opens.
+    const dropRemoved = (): void => {
+      const waiting = pending.slice(nextIndex);
+      const kept = waiting.filter((queued) => isStillQueued(queued.id));
+      if (kept.length === waiting.length) return;
+      pending.splice(nextIndex, waiting.length, ...kept);
+      setSyncLeft((left) => left - (waiting.length - kept.length));
+    };
     const workers = Array.from(
       { length: Math.min(UPLOAD_CONCURRENCY, pending.length) },
       async () => {
@@ -720,40 +735,46 @@ export function DocumentsCard({
             setSyncLeft((left) => left - 1);
             continue;
           }
-          // A file leaves the selection as its upload starts, so one that fails does not rejoin it.
-          setRowSelection((current) =>
-            current[`upload-${item.id}`]
-              ? Object.fromEntries(
-                  Object.entries(current).filter(
-                    ([rowId]) => rowId !== `upload-${item.id}`,
-                  ),
-                )
-              : current,
-          );
-          updateItem(item.id, {
-            error: "",
-            progress: "Requesting upload URL",
-            state: "SYNCING",
-          });
           try {
             // Each queued file keeps counting until it finishes, so wait for room
             // under the server's cap rather than spend upload requests on 429s.
-            while (
+            // A waiting file is READY, so it stays selectable and removable, a retried
+            // failure included.
+            const isFull = (): boolean =>
               countProcessingDocuments(documentsRef.current) + uploading >=
-              MAX_PROCESSING_DOCUMENTS
-            ) {
+              MAX_PROCESSING_DOCUMENTS;
+            if (isFull()) {
               updateItem(item.id, {
-                progress: "Waiting for a processing slot",
+                error: "",
+                progress: WAITING_FOR_SLOT,
+                state: "READY",
               });
+            }
+            while (isFull() && isStillQueued(item.id)) {
               await delay(PROCESSING_POLL_MS);
+              dropRemoved();
               // The app's poll pauses in hidden tabs, so only then does the wait refresh the list.
               if (window.document.hidden) await loadDocuments(false);
             }
-            // Removing a waiting file is still allowed, so check once more before sending it.
             if (!isStillQueued(item.id)) {
               setSyncLeft((left) => left - 1);
               continue;
             }
+            // A file leaves the selection as its upload starts, so one that fails does not rejoin it.
+            setRowSelection((current) =>
+              current[`upload-${item.id}`]
+                ? Object.fromEntries(
+                    Object.entries(current).filter(
+                      ([rowId]) => rowId !== `upload-${item.id}`,
+                    ),
+                  )
+                : current,
+            );
+            updateItem(item.id, {
+              error: "",
+              progress: "Requesting upload URL",
+              state: "SYNCING",
+            });
             uploadingRef.current.add(item.id);
             uploading += 1;
             counted = true;
@@ -806,10 +827,23 @@ export function DocumentsCard({
             const { code, message } = error as Error & { code?: string };
             if (code === "PROCESSING_LIMIT" && attempts < PROCESSING_RETRIES) {
               retries.set(item.id, attempts + 1);
+              // The request has ended, so the file waits as removable and stops holding a slot.
+              uploadingRef.current.delete(item.id);
+              if (counted) uploading -= 1;
+              counted = false;
               updateItem(item.id, {
-                progress: "Waiting for a processing slot",
+                progress: WAITING_FOR_SLOT,
+                state: "READY",
               });
-              await delay(PROCESSING_RETRY_MS);
+              // Polled rather than slept, so removing the file ends the wait within a poll.
+              for (
+                let waited = 0;
+                waited < PROCESSING_RETRY_MS && isStillQueued(item.id);
+                waited += PROCESSING_POLL_MS
+              ) {
+                await delay(PROCESSING_POLL_MS);
+                dropRemoved();
+              }
               pending.push(item);
               continue;
             }
@@ -1368,7 +1402,7 @@ function DocumentRow({
     );
   }
   const title = document.title || document.documentId;
-  const updatedAt = Date.parse(document.updatedAt ?? document.createdAt ?? "");
+  const updatedAt = Date.parse(document.updatedAt || document.createdAt || "");
   // Only rows whose actions unlock with time, or whose dates read as time since,
   // re-render on the minute tick.
   const recent = useNowMinute(false) - updatedAt < WEEK_MS;
@@ -1743,7 +1777,9 @@ function UploadMetadataSheet({
             <SheetTitle>{item.file.name}</SheetTitle>
             <SheetDescription>
               {getFileMimeType(item.file)} · {formatBytes(item.file.size)}
-              {item.state === "EXTRACTING" || item.state === "SYNCING"
+              {item.state === "EXTRACTING" ||
+              item.state === "SYNCING" ||
+              item.progress === WAITING_FOR_SLOT
                 ? ` · ${item.progress}`
                 : ""}
               {item.error ? ` · ${item.error}` : ""}
@@ -1861,7 +1897,9 @@ function UploadRow({
             onKeyDown={(event) => event.stopPropagation()}
           />
           <span className="truncate font-medium">{item.title}</span>
-          {item.state === "EXTRACTING" || item.state === "SYNCING" ? (
+          {item.state === "EXTRACTING" ||
+          item.state === "SYNCING" ||
+          item.progress === WAITING_FOR_SLOT ? (
             // Keyed by the step, so each new step fades in once.
             <span
               className="truncate text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"

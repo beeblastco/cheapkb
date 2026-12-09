@@ -232,7 +232,7 @@ export async function updateDocumentTags(
   token: string,
   documentId: string,
   tags: string[],
-): Promise<string[]> {
+): Promise<{ tags: string[]; updatedAt?: string }> {
   const data = await apiCall(
     token,
     "PATCH",
@@ -240,7 +240,10 @@ export async function updateDocumentTags(
     { tags: tags },
   );
 
-  return Array.isArray(data.tags) ? (data.tags as string[]) : [];
+  return {
+    tags: Array.isArray(data.tags) ? (data.tags as string[]) : [],
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : undefined,
+  };
 }
 
 /** Changes a tag's color and returns the updated tag. */

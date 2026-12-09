@@ -45,14 +45,16 @@ export function DocumentDialog({
         [
           ["ID", detailedDocument.documentId],
           ["MIME type", detailedDocument.mimeType],
-          // Only the chunk count waits on the details fetch; the list already has the rest.
+          // The list carries the chunk count; the details fetch refreshes it.
           [
             "Chunks",
             data
               ? String(Number(data.chunkCount) || 0)
-              : loading
-                ? "Loading"
-                : undefined,
+              : typeof detailedDocument.chunkCount === "number"
+                ? String(detailedDocument.chunkCount)
+                : loading
+                  ? "Loading"
+                  : undefined,
           ],
           ["Uploaded", formatDate(detailedDocument.createdAt, true)],
           ["Modified", formatDate(detailedDocument.updatedAt, true)],
