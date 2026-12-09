@@ -12,14 +12,8 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-} from "@/components/ui/card";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Empty,
@@ -38,15 +32,9 @@ import { Input } from "@/components/ui/input";
 import {
   InputGroup,
   InputGroupAddon,
+  InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-  PaginationNext,
-  PaginationPrevious,
-} from "@/components/ui/pagination";
 import {
   Sheet,
   SheetContent,
@@ -61,6 +49,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  TableRowActions,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -73,9 +62,10 @@ import type { TagVocabulary } from "@/hooks/use-tags";
 import {
   countProcessingDocuments,
   extractMetadata,
-  formatDate,
+  formatRelativeDate,
   getFileMimeType,
   getStatusBadgeVariant,
+  getStatusLabel,
   isActiveStatus,
   MAX_PROCESSING_DOCUMENTS,
   updateDocumentTags,
@@ -84,14 +74,8 @@ import {
   writePendingDocuments,
 } from "@/lib/client";
 import { posthog } from "@/lib/posthog";
-import type {
-  Document,
-  Tag,
-  TagColor,
-  UploadQueueItem,
-  UsageSummary,
-} from "@/lib/types";
-import { formatBytes, formatPercent } from "@/lib/utils";
+import type { Document, Tag, TagColor, UploadQueueItem } from "@/lib/types";
+import { cn, formatBytes } from "@/lib/utils";
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import {
@@ -114,14 +98,17 @@ import {
   useTable,
 } from "@tanstack/react-table";
 import {
+  ArrowDown,
   ArrowDownUp,
-  CircleAlert,
+  ArrowUp,
+  Ellipsis,
   FilePlus2,
   Pencil,
   RefreshCw,
   Search,
   Tag as TagIcon,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   memo,
@@ -133,17 +120,23 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
+// Rows mount 50 at a time; scrolling near the end mounts the next 50.
 const PAGE_SIZE = 50;
+// More tags than this collapse into a "+N" badge that lists the rest on hover.
+const VISIBLE_TAGS = 3;
 // One tooltip and one delete dialog serve every row through detached triggers,
 // so a page of 50 rows mounts 200 fewer popup roots.
 const ROW_TOOLTIP = TooltipPrimitive.createHandle<string>();
+const BULK_DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const PROCESSING_POLL_MS = 5000;
 // A file the server still refuses waits this long, a few times, before it fails.
 const PROCESSING_RETRY_MS = 30000;
 const PROCESSING_RETRIES = 3;
 const STALLED_AFTER_MS = 5 * 60 * 1000;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const UPLOAD_CONCURRENCY = 3;
 const SUPPORTED_EXTENSIONS = [
   ".gif",
@@ -195,13 +188,19 @@ const DOCUMENT_COLUMNS: ColumnDef<typeof TABLE_FEATURES, DocumentTableRow>[] = [
     id: "status",
     // The global filter searches the whole row, so only the title column runs it.
     enableGlobalFilter: false,
+    // Sorts by the label on the badge, not the stored status.
     accessorFn: (row) => {
-      return row.kind === "document" ? row.document.status : row.item.state;
+      return getStatusLabel(
+        row.kind === "document" ? row.document.status : row.item.state,
+      );
     },
   },
   {
     id: "createdAt",
     enableGlobalFilter: false,
+    // Text order keeps staged uploads ("\uffff") above every ISO date; auto sort
+    // picks alphanumeric, which ranks any digit-led string higher.
+    sortFn: "text",
     accessorFn: (row) => {
       return row.kind === "document" ? row.document.createdAt || "" : "\uffff";
     },
@@ -209,6 +208,7 @@ const DOCUMENT_COLUMNS: ColumnDef<typeof TABLE_FEATURES, DocumentTableRow>[] = [
   {
     id: "updatedAt",
     enableGlobalFilter: false,
+    sortFn: "text",
     accessorFn: (row) => {
       return row.kind === "document" ? row.document.updatedAt || "" : "\uffff";
     },
@@ -226,11 +226,9 @@ type DocumentTableRow =
 type StatusFilter = (typeof STATUS_FILTERS)[number]["value"];
 
 /** The whole workspace: one toolbar with status filters, search, upload actions and
- * the account menu, the documents table, and a footer with usage and paging. */
+ * the account menu, and the documents table, which loads more rows as you scroll. */
 export function DocumentsCard({
   accountMenu,
-  usage,
-  onOpenUsage,
   documents,
   loading,
   token,
@@ -245,8 +243,6 @@ export function DocumentsCard({
   tagVocabulary,
 }: {
   accountMenu: React.ReactNode;
-  usage: UsageSummary | null;
-  onOpenUsage: () => void;
   documents: Document[];
   loading: boolean;
   token: string;
@@ -274,9 +270,14 @@ export function DocumentsCard({
   const [syncing, setSyncing] = useState(false);
   // Files this sync run has yet to finish, counting queued retries of failed ones.
   const [syncLeft, setSyncLeft] = useState(0);
+  // The selection the bulk delete confirm was opened for; it closes if that changes.
+  const [bulkTargets, setBulkTargets] = useState("");
   const [deletingSelected, setDeletingSelected] = useState(false);
-  const [deleteMessage, setDeleteMessage] = useState("");
   const [query, setQuery] = useState("");
+  // Phones show search as an icon until tapped; typing keeps the field open.
+  const [searchOpen, setSearchOpen] = useState(false);
+  // The one row whose touch button opened its actions.
+  const [actionsRowId, setActionsRowId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sorting, setSorting] = useState<SortingState>([
     { id: "createdAt", desc: true },
@@ -291,6 +292,9 @@ export function DocumentsCard({
   );
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const tableArea = useRef<HTMLDivElement>(null);
   const documentsRef = useRef(documents);
   const itemsRef = useRef(items);
   const syncingRef = useRef(false);
@@ -321,8 +325,48 @@ export function DocumentsCard({
 
   // Row callbacks are shared by every row and keyed by id, so memoized rows stay memoized.
   const removeItem = useCallback((id: string): void => {
+    // The queue ref drops it now, so a Sync worker reaching it next skips it.
+    itemsRef.current = itemsRef.current.filter((item) => item.id !== id);
     setItems((current) => current.filter((item) => item.id !== id));
     setSelectedItemId((current) => (current === id ? null : current));
+  }, []);
+
+  // Mounts the next 50 rows when the "Loading more" row nears the bottom of the table's
+  // scroll area, or of the page when the table is short enough not to scroll itself.
+  const observeLoadMore = useCallback(
+    (row: HTMLTableRowElement): (() => void) => {
+      const container = row.closest("[data-slot=table-container]");
+      const observer = new IntersectionObserver(
+        ([entry]) => {
+          if (!entry.isIntersecting) return;
+          startTransition(() =>
+            setPagination((current) => ({
+              ...current,
+              pageSize: current.pageSize + PAGE_SIZE,
+            })),
+          );
+        },
+        {
+          root:
+            container && container.scrollHeight > container.clientHeight
+              ? container
+              : null,
+          rootMargin: "0px 0px 400px 0px",
+        },
+      );
+      observer.observe(row);
+
+      return () => observer.disconnect();
+    },
+    [],
+  );
+
+  const closeActions = useCallback((): void => {
+    setActionsRowId(null);
+  }, []);
+
+  const toggleActions = useCallback((rowId: string): void => {
+    setActionsRowId((current) => (current === rowId ? null : rowId));
   }, []);
 
   const selectRow = useCallback((rowId: string, selected: boolean): void => {
@@ -489,8 +533,7 @@ export function DocumentsCard({
     [allRows, statusFilter],
   );
   const table = useTable({
-    // Polling replaces the data every few seconds; the clamp below keeps the
-    // page valid instead of jumping back to page 1.
+    // The one page grows as you scroll; polling must not shrink it back.
     autoResetPageIndex: false,
     columns: DOCUMENT_COLUMNS,
     data: tableData,
@@ -507,16 +550,15 @@ export function DocumentsCard({
     },
     globalFilterFn: (row, _columnId, value) =>
       getSearchValue(row.original).includes(String(value).trim().toLowerCase()),
-    onGlobalFilterChange: setQuery,
-    // A page change mounts 50 rows; the transition keeps the click responsive.
+    // Loading more mounts 50 rows; the transition keeps scrolling responsive.
     onPaginationChange: (updater): void => {
       startTransition(() => setPagination(updater));
     },
     onRowSelectionChange: setRowSelection,
-    // A new sort starts from the top; polling alone keeps the page.
+    // Polling alone keeps the loaded rows and the scroll position.
     onSortingChange: (updater): void => {
       setSorting(updater);
-      setPagination(firstPage);
+      startOver();
     },
     state: {
       globalFilter: deferredQuery,
@@ -526,70 +568,100 @@ export function DocumentsCard({
     },
   });
   const totalCount = table.getFilteredRowModel().rows.length;
-  const pageCount = table.getPageCount();
-  // A poll or delete can shrink the list under the current page; step back in render.
-  const lastPageIndex = Math.max(0, pageCount - 1);
-  if (pagination.pageIndex > lastPageIndex) {
-    setPagination({ ...pagination, pageIndex: lastPageIndex });
-  }
   const visible = table.getRowModel().rows;
-  const selectedDocumentIds = table
-    .getSelectedRowModel()
-    .rows.flatMap((row) => {
-      return row.original.kind === "document"
-        ? [row.original.document.documentId]
-        : [];
-    });
-  const selectedUploadIds = table.getSelectedRowModel().rows.flatMap((row) => {
+  const hasMore = visible.length < totalCount;
+  // Only loaded rows that can still be selected count, so a row a poll moves out of view, or
+  // a file mid-upload, is never deleted.
+  const selectedRows = visible.filter(
+    (row) => row.getIsSelected() && row.getCanSelect(),
+  );
+  const selectedDocumentIds = selectedRows.flatMap((row) => {
+    return row.original.kind === "document"
+      ? [row.original.document.documentId]
+      : [];
+  });
+  const selectedUploadIds = selectedRows.flatMap((row) => {
     return row.original.kind === "upload" ? [row.original.item.id] : [];
   });
   const selectedCount = selectedDocumentIds.length + selectedUploadIds.length;
+  const selectedKey = selectedRows
+    .map((row) => row.id)
+    .sort()
+    .join(" ");
   const hasSelectablePageRows = visible.some((row) => row.getCanSelect());
   const selectedItem = items.find((item) => item.id === selectedItemId) || null;
   const editingDocument =
     documents.find((document) => document.documentId === editingDocumentId) ||
     null;
-  const filtering = query !== "" || statusFilter !== "all";
+  const filtering = query.trim() !== "" || statusFilter !== "all";
   const readyCount = items.filter((item) =>
     ["READY", "FAILED"].includes(item.state),
   ).length;
   // The first fetch says so instead of showing "0 documents" before it lands.
   const firstLoad = loading && !documents.length && !items.length;
 
-  /** Deletes the selected documents, drops the selected staged uploads, and keeps
-   * failed documents selected. Wired to the bulk delete confirm. */
+  // A tap outside the open row actions closes them, unless it lands in a popup layer
+  // (a dialog or sheet they opened, or its tag picker).
+  useEffect(() => {
+    if (!actionsRowId) return;
+    function close(event: PointerEvent): void {
+      const target = event.target as Element | null;
+      if (
+        target?.closest("[data-slot=table-row-actions], [data-base-ui-portal]")
+      ) {
+        return;
+      }
+      setActionsRowId(null);
+    }
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [actionsRowId]);
+
+  /** Deletes the selected documents and drops the selected staged uploads. Wired to the
+   * bulk delete confirm. */
   async function deleteSelected(): Promise<void> {
-    if (!selectedCount || deletingSelected) return;
+    // A poll can swap which loaded rows are selected; only the confirmed set is deleted.
+    if (!selectedCount || deletingSelected || bulkTargets !== selectedKey) {
+      return;
+    }
     setDeletingSelected(true);
-    setDeleteMessage("");
+    // Staged files leave the queue before the server call, so a running Sync never uploads them.
+    // A file a Sync worker already took stays; its row shows the upload.
+    const stagedIds = itemsRef.current
+      .filter(
+        (item) =>
+          selectedUploadIds.includes(item.id) && item.state !== "SYNCING",
+      )
+      .map((item) => item.id);
+    itemsRef.current = itemsRef.current.filter(
+      (item) => !stagedIds.includes(item.id),
+    );
+    setItems((current) =>
+      current.filter((item) => !stagedIds.includes(item.id)),
+    );
+    if (selectedItemId && stagedIds.includes(selectedItemId)) {
+      setSelectedItemId(null);
+    }
     const failedDocumentIds = selectedDocumentIds.length
       ? await onDeleteSelected(selectedDocumentIds)
       : [];
-    const deleted = selectedDocumentIds.length - failedDocumentIds.length;
-    const removed = selectedUploadIds.length;
-    setItems((current) =>
-      current.filter((item) => !selectedUploadIds.includes(item.id)),
-    );
-    if (selectedItemId && selectedUploadIds.includes(selectedItemId)) {
-      setSelectedItemId(null);
+    // Removed rows are their own feedback; only failures need a message.
+    if (failedDocumentIds.length) {
+      notify(
+        "Some items were not deleted",
+        `${failedDocumentIds.length} of ${selectedDocumentIds.length + stagedIds.length} could not be deleted.`,
+      );
     }
-    setDeleteMessage(
-      failedDocumentIds.length
-        ? `${removed} staged removed, ${deleted} deleted, ${failedDocumentIds.length} failed and remain selected`
-        : [
-            removed
-              ? `${removed} staged file${removed === 1 ? "" : "s"} removed`
-              : "",
-            deleted
-              ? `${deleted} document${deleted === 1 ? "" : "s"} deleted`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(", "),
+    // Only removed rows leave the selection, so whatever the user changed meanwhile stands.
+    const failedRowIds = failedDocumentIds.map((id) => `document-${id}`);
+    const removed = new Set(
+      selectedRows
+        .map((row) => row.id)
+        .filter((rowId) => !failedRowIds.includes(rowId)),
     );
-    setRowSelection(
+    setRowSelection((current) =>
       Object.fromEntries(
-        failedDocumentIds.map((documentId) => [`document-${documentId}`, true]),
+        Object.entries(current).filter(([rowId]) => !removed.has(rowId)),
       ),
     );
     setDeletingSelected(false);
@@ -626,6 +698,20 @@ export function DocumentsCard({
             setSyncLeft((left) => left - 1);
             continue;
           }
+          // A file leaves the selection as its upload starts, so one that fails does not rejoin it.
+          setRowSelection((current) =>
+            current[`upload-${item.id}`]
+              ? Object.fromEntries(
+                  Object.entries(current).filter(
+                    ([rowId]) => rowId !== `upload-${item.id}`,
+                  ),
+                )
+              : current,
+          );
+          // The ref marks it now, so a bulk delete in the same frame leaves it to this worker.
+          itemsRef.current = itemsRef.current.map((current) =>
+            current.id === item.id ? { ...current, state: "SYNCING" } : current,
+          );
           updateItem(item.id, {
             error: "",
             progress: "Requesting upload URL",
@@ -730,33 +816,41 @@ export function DocumentsCard({
     }
   }
 
-  /** Search input handler: a new search starts from the top with nothing selected. */
+  /** Search input handler. */
   function changeQuery(next: string): void {
     setQuery(next);
-    setRowSelection((current) => (Object.keys(current).length ? {} : current));
-    setPagination(firstPage);
+    setSearchOpen(true);
+    startOver();
   }
 
-  /** Status tab handler: a new filter starts from the top with nothing selected. */
+  /** Status tab handler. */
   function changeStatusFilter(next: StatusFilter): void {
     setStatusFilter(next);
-    setRowSelection((current) => (Object.keys(current).length ? {} : current));
-    setPagination(firstPage);
+    startOver();
   }
 
-  /** Clears every row on this page, including rows that turned unselectable
-   * (DELETING, SYNCING) after they were picked; v9's deselect skips those. */
-  function clearPageSelection(): void {
-    const pageRowIds = new Set(visible.map((row) => row.id));
-    setRowSelection((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(([id]) => !pageRowIds.has(id)),
-      ),
-    );
+  /** Closes the empty phone search and hands keyboard focus back to its icon. */
+  function closeSearch(): void {
+    flushSync(() => setSearchOpen(false));
+    searchButton.current?.focus();
   }
 
   function isStillQueued(itemId: string): boolean {
     return itemsRef.current.some((current) => current.id === itemId);
+  }
+
+  /** Opens the phone search field and focuses it in the same tap, so the keyboard opens. */
+  function openSearch(): void {
+    flushSync(() => setSearchOpen(true));
+    searchInput.current?.focus();
+  }
+
+  /** A new search, filter or sort starts from the top with nothing selected. */
+  function startOver(): void {
+    setRowSelection((current) => (Object.keys(current).length ? {} : current));
+    setPagination(firstRows);
+    tableArea.current?.firstElementChild?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
   }
 
   function updateItem(id: string, values: Partial<UploadQueueItem>): void {
@@ -772,21 +866,23 @@ export function DocumentsCard({
           <p>Drop files to add them</p>
         </div>
       ) : null}
-      <Card className="min-w-0 flex-1" variant="page">
+      <Card className="min-w-0 flex-1" size="sm" variant="page">
         <CardHeader>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {/* As tall as the controls beside it, so the brand sits where the boot shell paints it. */}
             <div className="flex h-9 items-center gap-2">
               <img alt="" className="size-6" src="/icon.svg" />
               <p className="font-semibold">cheapkb</p>
             </div>
+            {/* Its own line below md; scrolls sideways instead of pushing the toolbar off the card. */}
             <Tabs
+              className="max-w-full max-md:order-1 max-md:w-full"
               onValueChange={(value) =>
                 changeStatusFilter(value as StatusFilter)
               }
               value={statusFilter}
             >
-              <TabsList>
+              <TabsList className="no-scrollbar max-w-full justify-start overflow-x-auto">
                 {STATUS_FILTERS.map((filter) => (
                   <TabsTrigger
                     className="cursor-pointer"
@@ -801,76 +897,113 @@ export function DocumentsCard({
                 ))}
               </TabsList>
             </Tabs>
-            <InputGroup className="ml-auto max-w-xs">
-              <InputGroupInput
-                aria-label="Search documents"
-                onChange={(event) => changeQuery(event.target.value)}
-                placeholder="Search"
-                value={query}
-              />
-              <InputGroupAddon>
-                <Search />
-              </InputGroupAddon>
-            </InputGroup>
-            <div className="flex items-center gap-2">
-              {selectedCount ? (
-                <AlertDialog>
+            {/* Search and actions share a line; on phones search is an icon until tapped. On touch
+                phones and tablets the line is a bar at the bottom, under the thumbs. */}
+            <div className="flex grow flex-wrap items-center gap-2 max-xl:order-2 max-xl:basis-full thumb:fixed thumb:inset-x-0 thumb:bottom-0 thumb:z-20 thumb:flex-nowrap thumb:border-t thumb:bg-card thumb:px-3 thumb:pt-2 thumb:pb-safe">
+              {searchOpen ? null : (
+                <Button
+                  ref={searchButton}
+                  aria-label="Search documents"
+                  className="cursor-pointer sm:hidden"
+                  onClick={openSearch}
+                  size="icon"
+                  variant="outline"
+                >
+                  <Search />
+                </Button>
+              )}
+              <InputGroup
+                className={
+                  searchOpen
+                    ? "w-20 min-w-0 grow xl:ml-auto xl:max-w-xs"
+                    : "hidden w-20 min-w-0 grow sm:flex xl:ml-auto xl:max-w-xs"
+                }
+              >
+                <InputGroupInput
+                  ref={searchInput}
+                  aria-label="Search documents"
+                  onChange={(event) => changeQuery(event.target.value)}
+                  placeholder="Search"
+                  value={query}
+                />
+                <InputGroupAddon>
+                  <Search />
+                </InputGroupAddon>
+                {/* Clears the query, or closes the empty phone search. It never closes on blur,
+                    so the buttons beside it do not move under a tap. */}
+                {searchOpen ? (
+                  <InputGroupAddon
+                    align="inline-end"
+                    className={query ? undefined : "sm:hidden"}
+                  >
+                    <InputGroupButton
+                      aria-label={query ? "Clear search" : "Close search"}
+                      className="cursor-pointer"
+                      onClick={() => {
+                        if (!query) return closeSearch();
+                        changeQuery("");
+                        searchInput.current?.focus();
+                      }}
+                      size="icon-xs"
+                    >
+                      <X />
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                ) : null}
+              </InputGroup>
+              <div className="ml-auto flex items-center gap-2 xl:ml-0">
+                {selectedCount ? (
                   <AlertDialogTrigger
+                    handle={BULK_DELETE_DIALOG}
+                    onClick={() => setBulkTargets(selectedKey)}
                     render={
                       <Button
+                        className="cursor-pointer"
                         disabled={deletingSelected}
                         variant="destructive"
                       />
                     }
                   >
                     <Trash2 data-icon="inline-start" />
-                    {deletingSelected
-                      ? `Deleting ${selectedCount}`
-                      : `Delete selected (${selectedCount})`}
+                    {/* On a phone it shows the icon and count, so the toolbar keeps one line. */}
+                    <span className="max-sm:sr-only">
+                      {deletingSelected ? "Deleting" : "Delete"}
+                    </span>
+                    {selectedCount}
                   </AlertDialogTrigger>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>
-                        Delete {selectedCount} selected items?
-                      </AlertDialogTitle>
-                      <AlertDialogDescription>
-                        Staged files will be removed from the upload queue.
-                        Synced documents and their sources, parsed content,
-                        chunks, and vectors will be deleted. Failed deletions
-                        will remain selected.
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction
-                        onClick={deleteSelected}
-                        variant="destructive"
-                      >
-                        Delete selected
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-              ) : null}
-              <Button
-                disabled={syncing || deletingSelected}
-                onClick={() => fileInput.current?.click()}
-                variant="outline"
-              >
-                <FilePlus2 data-icon="inline-start" />
-                Add files
-              </Button>
-              <Button
-                disabled={!readyCount || syncing || deletingSelected}
-                onClick={syncAll}
-              >
-                <RefreshCw data-icon="inline-start" />
-                {syncing
-                  ? `Syncing, ${syncLeft} left`
-                  : `Sync all${readyCount ? ` (${readyCount})` : ""}`}
-              </Button>
-              {accountMenu}
+                ) : null}
+                <Button
+                  disabled={syncing || deletingSelected}
+                  onClick={() => fileInput.current?.click()}
+                  variant="outline"
+                >
+                  <FilePlus2 data-icon="inline-start" />
+                  {/* A selection or an open search on a phone takes the label's room. */}
+                  <span
+                    className={
+                      searchOpen || selectedCount ? "max-sm:sr-only" : undefined
+                    }
+                  >
+                    Add files
+                  </span>
+                </Button>
+                {readyCount || syncing ? (
+                  <Button
+                    disabled={syncing || deletingSelected}
+                    onClick={syncAll}
+                  >
+                    <RefreshCw data-icon="inline-start" />
+                    <span className={searchOpen ? "max-sm:sr-only" : undefined}>
+                      {syncing ? "Syncing" : "Sync"}
+                    </span>
+                    {syncing ? syncLeft : readyCount}
+                  </Button>
+                ) : null}
+              </div>
             </div>
+            {/* Last in the toolbar, so tab order ends on it; until it all fits one line (xl), flex
+                order keeps it top right, on the brand line below md and the filters' line above. */}
+            <div className="ml-auto flex">{accountMenu}</div>
           </div>
           <input
             ref={fileInput}
@@ -884,58 +1017,70 @@ export function DocumentsCard({
             type="file"
           />
         </CardHeader>
-        <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="min-h-0 min-w-0 flex-1 overflow-hidden *:data-[slot=table-container]:h-full">
-            <Table className="min-w-250 table-fixed">
+        {/* Keeps the last rows clear of the bottom bar on touch phones and tablets. */}
+        <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col thumb:mb-bar">
+          <div
+            ref={tableArea}
+            className="min-h-0 min-w-0 flex-1 overflow-hidden *:data-[slot=table-container]:h-full"
+          >
+            {/* Document stays pinned left while the other columns scroll, taking the width left:
+                128px at 320px, 152px on touch phones, 248px on touch tablets, 288px with a mouse. */}
+            <Table className="max-[22.5rem]:min-w-286 min-w-292 table-fixed sm:min-w-316">
               <TableHeader className="sticky top-0 z-10">
                 <TableRow>
-                  <TableHead className="w-10">
+                  <SortableHead
+                    column={table.getColumn("title")!}
+                    label="Document"
+                    pinned
+                  >
                     <Checkbox
-                      aria-label="Select documents on this page"
+                      aria-label="Select loaded documents"
                       checked={table.getIsAllPageRowsSelected()}
                       disabled={!hasSelectablePageRows}
                       indeterminate={
                         table.getIsSomePageRowsSelected() &&
                         !table.getIsAllPageRowsSelected()
                       }
+                      // Unchecking clears every selection, including rows that turned unselectable.
                       onCheckedChange={(checked) =>
                         checked
                           ? table.toggleAllPageRowsSelected(true)
-                          : clearPageSelection()
+                          : setRowSelection({})
                       }
                     />
-                  </TableHead>
+                  </SortableHead>
                   <SortableHead
-                    className="w-72"
-                    column={table.getColumn("title")!}
-                    label="Document"
-                  />
-                  <TableHead className="w-44">Tags</TableHead>
-                  <SortableHead
-                    className="w-32"
+                    className="w-24"
                     column={table.getColumn("status")!}
                     label="Status"
                   />
+                  <TableHead className="w-16">Type</TableHead>
+                  <TableHead className="w-24">Size</TableHead>
+                  <TableHead className="w-20">Chunks</TableHead>
+                  <TableHead className="w-64">Tags</TableHead>
+                  <TableHead className="w-40">Authors</TableHead>
                   <SortableHead
-                    className="w-32"
+                    className="w-28"
                     column={table.getColumn("createdAt")!}
                     label="Uploaded"
                   />
                   <SortableHead
-                    className="w-32"
+                    className="w-28"
                     column={table.getColumn("updatedAt")!}
                     label="Modified"
                   />
-                  <TableHead className="w-28 text-right">Actions</TableHead>
+                  <TableHead data-pin="end">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {firstLoad ? (
                   <TableRow>
-                    <TableCell colSpan={7}>
-                      <span className="text-muted-foreground">
+                    <TableCell colSpan={10}>
+                      <div className="sticky left-2 w-fit text-muted-foreground">
                         Loading documents
-                      </span>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ) : visible.length ? (
@@ -943,135 +1088,137 @@ export function DocumentsCard({
                     const { original } = row;
                     return original.kind === "upload" ? (
                       <MemoUploadRow
+                        actionsOpen={actionsRowId === row.id}
                         colorOf={colorOf}
                         item={original.item}
                         key={row.id}
                         onEdit={setSelectedItemId}
                         onRemove={removeItem}
+                        onCloseActions={closeActions}
                         onSelectedChange={selectRow}
+                        onToggleActions={toggleActions}
                         rowId={row.id}
-                        selected={row.getIsSelected()}
+                        selected={row.getIsSelected() && row.getCanSelect()}
                       />
                     ) : (
                       <MemoDocumentRow
+                        actionsOpen={actionsRowId === row.id}
                         colorOf={colorOf}
                         document={original.document}
                         key={row.id}
                         onEditTags={setEditingDocumentId}
                         onReindex={onReindex}
+                        onCloseActions={closeActions}
                         onSelectedChange={selectRow}
+                        onToggleActions={toggleActions}
                         onView={onView}
                         rowId={row.id}
-                        selected={row.getIsSelected()}
+                        selected={row.getIsSelected() && row.getCanSelect()}
                       />
                     );
                   })
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={7}>
-                      <Empty>
-                        <EmptyHeader>
-                          <EmptyTitle>
-                            {filtering
-                              ? "No matching documents"
-                              : "No documents"}
-                          </EmptyTitle>
-                          <EmptyDescription>
-                            {filtering
-                              ? "Try a different search or filter."
-                              : "Drop documents or images anywhere on this page."}
-                          </EmptyDescription>
-                        </EmptyHeader>
-                      </Empty>
+                    <TableCell colSpan={10}>
+                      {/* Centered in the visible width, not across every scrolled column. */}
+                      <div className="sticky left-2 w-[calc(100cqw-1rem)]">
+                        <Empty>
+                          <EmptyHeader>
+                            <EmptyTitle>
+                              {filtering
+                                ? "No matching documents"
+                                : "No documents"}
+                            </EmptyTitle>
+                            <EmptyDescription>
+                              {filtering
+                                ? "Try a different search or filter."
+                                : "Drop documents or images anywhere on this page."}
+                            </EmptyDescription>
+                          </EmptyHeader>
+                        </Empty>
+                      </div>
                     </TableCell>
                   </TableRow>
                 )}
+                {hasMore ? (
+                  // Keyed by the row count, so each load re-arms the observer.
+                  <TableRow key={pagination.pageSize} ref={observeLoadMore}>
+                    <TableCell colSpan={10}>
+                      <div className="sticky left-2 w-fit text-muted-foreground">
+                        Loading more
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ) : null}
               </TableBody>
             </Table>
           </div>
         </CardContent>
-        {/* Tall enough for the paging buttons, so they appear without moving the footer. */}
-        <CardFooter className="min-h-10">
-          <Button
-            className="cursor-pointer"
-            onClick={onOpenUsage}
-            size="sm"
-            variant="ghost"
-          >
-            {usage
-              ? `${formatPercent(usage.pctUsed)} of ${usage.planLabel} plan used`
-              : "Usage"}
-          </Button>
-          <CardDescription className="ml-auto">
-            {totalCount
-              ? `${pagination.pageIndex * PAGE_SIZE + 1}–${Math.min((pagination.pageIndex + 1) * PAGE_SIZE, totalCount)} of ${totalCount}`
-              : firstLoad
-                ? "Loading documents"
-                : "0 documents"}
-            {deleteMessage ? ` · ${deleteMessage}` : ""}
-          </CardDescription>
-          {pageCount > 1 ? (
-            <Pagination className="w-auto">
-              <PaginationContent>
-                <PaginationItem>
-                  <PaginationPrevious
-                    aria-disabled={!table.getCanPreviousPage()}
-                    href="#"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      table.previousPage();
-                    }}
-                    text=""
-                  />
-                </PaginationItem>
-                <PaginationItem>
-                  <PaginationNext
-                    aria-disabled={!table.getCanNextPage()}
-                    href="#"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      table.nextPage();
-                    }}
-                    text=""
-                  />
-                </PaginationItem>
-              </PaginationContent>
-            </Pagination>
-          ) : null}
-        </CardFooter>
       </Card>
 
       <Tooltip handle={ROW_TOOLTIP}>
         {({ payload }) => <TooltipContent>{payload}</TooltipContent>}
       </Tooltip>
 
+      <AlertDialog handle={BULK_DELETE_DIALOG}>
+        <AlertDialogContent>
+          {/* An upload starting, a delete finishing or a poll can change the selection while it
+              is open; confirming then needs a fresh look. */}
+          <CloseWhenGone
+            gone={bulkTargets !== selectedKey}
+            handle={BULK_DELETE_DIALOG}
+          />
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Delete {selectedCount} selected{" "}
+              {selectedCount === 1 ? "item" : "items"}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Staged files will be removed from the upload queue. Synced
+              documents and their sources, parsed content, chunks, and vectors
+              will be deleted.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={deleteSelected} variant="destructive">
+              Delete selected
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog handle={DELETE_DIALOG}>
-        {({ payload }) => (
-          <AlertDialogContent>
-            <CloseWhenGone
-              gone={
-                !documents.some((document) => document.documentId === payload)
-              }
-            />
-            <AlertDialogHeader>
-              <AlertDialogTitle>Delete this document?</AlertDialogTitle>
-              <AlertDialogDescription>
-                The source, parsed content, chunks, and vectors will be removed.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={() => {
-                  if (payload) void onDelete(payload);
-                }}
-                variant="destructive"
-              >
-                Delete
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        )}
+        {({ payload }) => {
+          const target = documents.find(
+            (document) => document.documentId === payload,
+          );
+
+          return (
+            <AlertDialogContent>
+              <CloseWhenGone gone={!target} handle={DELETE_DIALOG} />
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete this document?</AlertDialogTitle>
+                {/* Phone rows truncate titles, so the full one names what is deleted. */}
+                <AlertDialogDescription>
+                  “{target?.title || payload}” and its source, parsed content,
+                  chunks, and vectors will be removed.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    if (payload) void onDelete(payload);
+                  }}
+                  variant="destructive"
+                >
+                  Delete
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          );
+        }}
       </AlertDialog>
 
       <UploadMetadataSheet
@@ -1108,11 +1255,13 @@ function ActionButton({
   disabled,
   label,
   onClick,
+  opensDialog,
 }: {
   children: React.ReactNode;
   disabled?: boolean;
   label: string;
   onClick: () => void;
+  opensDialog?: boolean;
 }): React.JSX.Element {
   return (
     <TooltipTrigger
@@ -1120,6 +1269,7 @@ function ActionButton({
       payload={label}
       render={
         <Button
+          aria-haspopup={opensDialog ? "dialog" : undefined}
           aria-label={label}
           disabled={disabled}
           onClick={onClick}
@@ -1133,31 +1283,43 @@ function ActionButton({
   );
 }
 
-/** Table row for a stored document, with view, tag, reindex and delete actions. */
-/** Closes the shared delete dialog when a poll removes the document it was opened for. */
-function CloseWhenGone({ gone }: { gone: boolean }): null {
+/** Closes a delete dialog once what it would delete is gone: a polled-away document or an emptied selection. */
+function CloseWhenGone({
+  gone,
+  handle,
+}: {
+  gone: boolean;
+  handle: typeof DELETE_DIALOG;
+}): null {
   useEffect(() => {
-    if (gone) DELETE_DIALOG.close();
-  }, [gone]);
+    if (gone) handle.close();
+  }, [gone, handle]);
 
   return null;
 }
 
+/** Table row for a stored document, with view, tag, reindex and delete actions. */
 function DocumentRow({
+  actionsOpen,
   colorOf,
   document,
+  onCloseActions,
   onEditTags,
   onReindex,
   onSelectedChange,
+  onToggleActions,
   onView,
   rowId,
   selected,
 }: {
+  actionsOpen: boolean;
   colorOf: (name: string) => TagColor;
   document: Document;
+  onCloseActions: () => void;
   onEditTags: (documentId: string) => void;
   onReindex: (documentId: string) => void;
   onSelectedChange: (rowId: string, selected: boolean) => void;
+  onToggleActions: (rowId: string) => void;
   onView: (documentId: string) => void;
   rowId: string;
   selected: boolean;
@@ -1180,17 +1342,21 @@ function DocumentRow({
         Date.parse(document.updatedAt ?? "") > Date.parse(seen.updatedAt ?? ""),
     );
   }
-  // Only rows whose actions unlock with time re-render on the minute tick.
-  const now = useNowMinute(
-    isActiveStatus(document.status) || document.status === "UPDATING",
-  );
+  const title = document.title || document.documentId;
   const updatedAt = Date.parse(document.updatedAt ?? document.createdAt ?? "");
+  // Only rows whose actions unlock with time, or whose dates read as time since,
+  // re-render on the minute tick.
+  const recent = useNowMinute(false) - updatedAt < WEEK_MS;
+  const now = useNowMinute(
+    recent || isActiveStatus(document.status) || document.status === "UPDATING",
+  );
   const stalled =
     isActiveStatus(document.status) && now - updatedAt > STALLED_AFTER_MS;
   return (
     <TableRow
-      aria-label={`View ${document.title || document.documentId}`}
-      className="h-12 cursor-pointer"
+      aria-label={`View ${title}`}
+      className="group/row h-10 cursor-pointer"
+      data-actions-open={actionsOpen}
       data-state={selected ? "selected" : undefined}
       landed={landed}
       // Cleared once played, so moving the row (a sort) cannot replay the flash.
@@ -1199,6 +1365,7 @@ function DocumentRow({
       }}
       onClick={() => onView(document.documentId)}
       onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         onView(document.documentId);
@@ -1206,83 +1373,80 @@ function DocumentRow({
       role="button"
       tabIndex={0}
     >
-      <TableCell
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        <Checkbox
-          aria-label={`Select ${document.title || document.documentId}`}
-          checked={selected}
-          disabled={document.status === "DELETING"}
-          onCheckedChange={(checked) => onSelectedChange(rowId, checked)}
-        />
-      </TableCell>
-      <TableCell className="max-w-0">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate font-medium">
-            {document.title || document.documentId}
-          </span>
-          <span className="shrink-0 text-muted-foreground">
-            {document.mimeType}
-          </span>
+      <TableCell className="max-w-0" data-pin="start">
+        <div className="flex min-w-0 items-center gap-2">
+          <Checkbox
+            aria-label={`Select ${title}`}
+            checked={selected}
+            disabled={document.status === "DELETING"}
+            onCheckedChange={(checked) => onSelectedChange(rowId, checked)}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          />
+          <span className="truncate font-medium">{title}</span>
         </div>
       </TableCell>
+      <TableCell>
+        <StatusBadge error={document.lastError} status={document.status} />
+      </TableCell>
+      {detailCell(formatKind(document.mimeType))}
+      {detailCell(
+        typeof document.sizeBytes === "number"
+          ? formatBytes(document.sizeBytes)
+          : null,
+      )}
+      {detailCell(document.chunkCount)}
       <TableCell className="max-w-0">
         <TagList colorOf={colorOf} tags={document.tags ?? []} />
       </TableCell>
-      <TableCell>
-        <StatusBadge
-          error={document.lastError}
-          label={document.status}
-          variant={getStatusBadgeVariant(document.status)}
-        />
-      </TableCell>
-      <TableCell>
-        <span className="block truncate">{formatDate(document.createdAt)}</span>
-      </TableCell>
-      <TableCell>
-        <span className="block truncate">{formatDate(document.updatedAt)}</span>
-      </TableCell>
-      <TableCell
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        <div className="flex justify-end gap-1">
-          <ActionButton
-            disabled={!canEditTags(document, now)}
-            label="Edit tags"
-            onClick={() => onEditTags(document.documentId)}
-          >
-            <TagIcon />
-          </ActionButton>
-          <ActionButton
-            disabled={isActiveStatus(document.status) && !stalled}
-            label="Reindex"
-            onClick={() => onReindex(document.documentId)}
-          >
-            <RefreshCw />
-          </ActionButton>
-          <AlertDialogTrigger
-            handle={DELETE_DIALOG}
-            payload={document.documentId}
-            render={
-              <TooltipTrigger
-                handle={ROW_TOOLTIP}
-                payload="Delete"
-                render={
-                  <Button
-                    aria-label="Delete document"
-                    size="icon-sm"
-                    variant="ghost"
-                  />
-                }
-              />
-            }
-          >
-            <Trash2 />
-          </AlertDialogTrigger>
-        </div>
-      </TableCell>
+      {detailCell(document.authors?.join(", "))}
+      {detailCell(formatRelativeDate(document.createdAt, now))}
+      {detailCell(formatRelativeDate(document.updatedAt, now))}
+      {actionsCell({
+        actionsOpen: actionsOpen,
+        children: (
+          <>
+            <ActionButton
+              disabled={!canEditTags(document, now)}
+              label="Edit tags"
+              onClick={() => onEditTags(document.documentId)}
+              opensDialog
+            >
+              <TagIcon />
+            </ActionButton>
+            <ActionButton
+              disabled={isActiveStatus(document.status) && !stalled}
+              label="Reindex"
+              onClick={() => onReindex(document.documentId)}
+            >
+              <RefreshCw />
+            </ActionButton>
+            <AlertDialogTrigger
+              handle={DELETE_DIALOG}
+              payload={document.documentId}
+              render={
+                <TooltipTrigger
+                  handle={ROW_TOOLTIP}
+                  payload="Delete"
+                  render={
+                    <Button
+                      aria-label="Delete document"
+                      size="icon-sm"
+                      variant="ghost"
+                    />
+                  }
+                />
+              }
+            >
+              <Trash2 />
+            </AlertDialogTrigger>
+          </>
+        ),
+        onCloseActions: onCloseActions,
+        onToggleActions: onToggleActions,
+        rowId: rowId,
+        title: title,
+      })}
     </TableRow>
   );
 }
@@ -1386,15 +1550,20 @@ function DocumentTagsSheet({
   );
 }
 
-/** Table header that toggles sorting for its column on click. */
+/** Table header that toggles sorting for its column on click. A pinned head stays at the
+ * left edge and shows `children`, such as the select-all checkbox, before its label. */
 function SortableHead({
+  children,
   className,
   column,
   label,
+  pinned = false,
 }: {
+  children?: React.ReactNode;
   className?: string;
   column: Column<typeof TABLE_FEATURES, DocumentTableRow, unknown>;
   label: string;
+  pinned?: boolean;
 }): React.JSX.Element {
   const sorted = column.getIsSorted();
   return (
@@ -1407,41 +1576,72 @@ function SortableHead({
             : "none"
       }
       className={className}
+      data-pin={pinned ? "start" : undefined}
     >
-      {/* A plain button keeps the label flush with the cell text below it. */}
-      <button
-        className="inline-flex cursor-pointer items-center gap-1.5 font-medium"
-        onClick={column.getToggleSortingHandler()}
-        type="button"
-      >
-        {label}
-        <ArrowDownUp className="size-3.5" />
-      </button>
+      {children ? (
+        <div className="flex items-center gap-2">
+          {children}
+          <SortButton column={column} label={label} sorted={sorted} />
+        </div>
+      ) : (
+        <SortButton column={column} label={label} sorted={sorted} />
+      )}
     </TableHead>
   );
 }
 
-/** Renders a document's tags as colored badges, or a dash when there are none. */
-/** Status badge for a row; an error shows in a tooltip, so a failed row keeps one line. */
+/** Sort toggle inside a SortableHead. A plain button keeps the label flush with the cell
+ * text below it; only the sorted column shows its direction, the others hint on hover. */
+function SortButton({
+  column,
+  label,
+  sorted,
+}: {
+  column: Column<typeof TABLE_FEATURES, DocumentTableRow, unknown>;
+  label: string;
+  sorted: false | "asc" | "desc";
+}): React.JSX.Element {
+  return (
+    <button
+      className={
+        sorted
+          ? "inline-flex cursor-pointer items-center gap-1 font-medium text-foreground"
+          : "group/sort inline-flex cursor-pointer items-center gap-1 font-medium hover:text-foreground"
+      }
+      onClick={column.getToggleSortingHandler()}
+      type="button"
+    >
+      {label}
+      {sorted === "asc" ? (
+        <ArrowUp className="size-3.5 text-foreground" />
+      ) : sorted === "desc" ? (
+        <ArrowDown className="size-3.5 text-foreground" />
+      ) : (
+        <ArrowDownUp className="size-3.5 opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100" />
+      )}
+    </button>
+  );
+}
+
+/** Status badge for a row. Every status has the same shape; a failed row's error shows
+ * in a tooltip on hover and in the view the row opens on tap. */
 function StatusBadge({
   error,
-  label,
-  variant,
+  status,
 }: {
   error?: string | null;
-  label: string;
-  variant: React.ComponentProps<typeof Badge>["variant"];
+  status: string;
 }): React.JSX.Element {
+  const label = getStatusLabel(status);
+  const variant = getStatusBadgeVariant(status);
   if (!error) return <Badge variant={variant}>{label}</Badge>;
 
   return (
     <Tooltip>
       <TooltipTrigger
         className="cursor-help"
-        onClick={(event) => event.stopPropagation()}
         render={<Badge variant={variant} />}
       >
-        <CircleAlert data-icon="inline-start" />
         {label}
       </TooltipTrigger>
       <TooltipContent className="max-w-80">{error}</TooltipContent>
@@ -1449,6 +1649,8 @@ function StatusBadge({
   );
 }
 
+/** Renders a row's first tags as colored badges and the rest as "+N", or a dash
+ * when there are none. */
 function TagList({
   colorOf,
   tags,
@@ -1457,12 +1659,29 @@ function TagList({
   tags: string[];
 }): React.JSX.Element {
   if (!tags.length) return <span className="text-muted-foreground">-</span>;
+  const shown = tags.slice(0, VISIBLE_TAGS);
+  const hidden = tags.slice(VISIBLE_TAGS);
 
   return (
-    <div className="flex gap-1 overflow-hidden">
-      {tags.map((name) => (
-        <TagBadge color={colorOf(name)} key={name} name={name} />
+    <div className="flex min-w-0 gap-1 overflow-hidden">
+      {/* Tags truncate only when they overflow; "+N" never shrinks, so it stays visible. */}
+      {shown.map((name) => (
+        <TagBadge
+          className="min-w-0 shrink"
+          color={colorOf(name)}
+          key={name}
+          name={name}
+        />
       ))}
+      {hidden.length ? (
+        <TooltipTrigger
+          handle={ROW_TOOLTIP}
+          payload={hidden.join(", ")}
+          render={<Badge className="cursor-help" variant="ghost" />}
+        >
+          +{hidden.length}
+        </TooltipTrigger>
+      ) : null}
     </div>
   );
 }
@@ -1499,6 +1718,10 @@ function UploadMetadataSheet({
             <SheetTitle>{item.file.name}</SheetTitle>
             <SheetDescription>
               {getFileMimeType(item.file)} · {formatBytes(item.file.size)}
+              {item.state === "EXTRACTING" || item.state === "SYNCING"
+                ? ` · ${item.progress}`
+                : ""}
+              {item.error ? ` · ${item.error}` : ""}
             </SheetDescription>
             <FieldGroup>
               <Field data-disabled={syncing || undefined}>
@@ -1564,29 +1787,37 @@ function UploadMetadataSheet({
 
 /** Table row for a staged upload, with edit and remove actions. */
 function UploadRow({
+  actionsOpen,
   colorOf,
   item,
+  onCloseActions,
   onEdit,
   onRemove,
   onSelectedChange,
+  onToggleActions,
   rowId,
   selected,
 }: {
+  actionsOpen: boolean;
   colorOf: (name: string) => TagColor;
   item: UploadQueueItem;
+  onCloseActions: () => void;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
   onSelectedChange: (rowId: string, selected: boolean) => void;
+  onToggleActions: (rowId: string) => void;
   rowId: string;
   selected: boolean;
 }): React.JSX.Element {
   return (
     <TableRow
       aria-label={`Edit ${item.title}`}
-      className="h-12 cursor-pointer"
+      className="group/row h-10 cursor-pointer"
+      data-actions-open={actionsOpen}
       data-state={selected ? "selected" : undefined}
       onClick={() => onEdit(item.id)}
       onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         onEdit(item.id);
@@ -1594,66 +1825,136 @@ function UploadRow({
       role="button"
       tabIndex={0}
     >
-      <TableCell
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        <Checkbox
-          aria-label={`Select ${item.title}`}
-          checked={selected}
-          disabled={item.state === "SYNCING"}
-          onCheckedChange={(checked) => onSelectedChange(rowId, checked)}
-        />
-      </TableCell>
-      <TableCell className="max-w-0">
-        <div className="flex min-w-0 items-baseline gap-2">
+      <TableCell className="max-w-0" data-pin="start">
+        <div className="flex min-w-0 items-center gap-2">
+          <Checkbox
+            aria-label={`Select ${item.title}`}
+            checked={selected}
+            disabled={item.state === "SYNCING"}
+            onCheckedChange={(checked) => onSelectedChange(rowId, checked)}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          />
           <span className="truncate font-medium">{item.title}</span>
           {item.state === "EXTRACTING" || item.state === "SYNCING" ? (
             // Keyed by the step, so each new step fades in once.
             <span
-              className="shrink-0 text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
+              className="truncate text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
               key={item.progress}
             >
               {item.progress}
             </span>
-          ) : (
-            <span className="shrink-0 text-muted-foreground">
-              {getFileMimeType(item.file)} · {formatBytes(item.file.size)}
-            </span>
-          )}
+          ) : null}
         </div>
       </TableCell>
+      <TableCell>
+        <StatusBadge error={item.error} status={item.state} />
+      </TableCell>
+      {detailCell(formatKind(getFileMimeType(item.file)))}
+      {detailCell(formatBytes(item.file.size))}
+      {detailCell()}
       <TableCell className="max-w-0">
         <TagList colorOf={colorOf} tags={item.tags} />
       </TableCell>
-      <TableCell className="max-w-0">
-        <StatusBadge error={item.error} label={item.state} variant="outline" />
-      </TableCell>
-      <TableCell>-</TableCell>
-      <TableCell>-</TableCell>
-      <TableCell
-        className="max-w-0"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        <div className="flex justify-end gap-1">
-          <ActionButton
-            disabled={item.state === "SYNCING"}
-            label="Edit metadata"
-            onClick={() => onEdit(item.id)}
-          >
-            <Pencil />
-          </ActionButton>
-          <ActionButton
-            disabled={item.state === "SYNCING"}
-            label="Remove file"
-            onClick={() => onRemove(item.id)}
-          >
-            <Trash2 />
-          </ActionButton>
-        </div>
-      </TableCell>
+      {detailCell(item.authors)}
+      {detailCell()}
+      {detailCell()}
+      {actionsCell({
+        actionsOpen: actionsOpen,
+        children: (
+          <>
+            <ActionButton
+              disabled={item.state === "SYNCING"}
+              label="Edit metadata"
+              onClick={() => onEdit(item.id)}
+              opensDialog
+            >
+              <Pencil />
+            </ActionButton>
+            <ActionButton
+              disabled={item.state === "SYNCING"}
+              label="Remove file"
+              onClick={() => onRemove(item.id)}
+            >
+              <Trash2 />
+            </ActionButton>
+          </>
+        ),
+        onCloseActions: onCloseActions,
+        onToggleActions: onToggleActions,
+        rowId: rowId,
+        title: item.title,
+      })}
     </TableRow>
+  );
+}
+
+/** Pinned last cell of a row. Its actions float over the row's right edge on hover, focus
+ * or selection, so they take no column width; touch screens open them with the ⋯. */
+function actionsCell({
+  actionsOpen,
+  children,
+  onCloseActions,
+  onToggleActions,
+  rowId,
+  title,
+}: {
+  actionsOpen: boolean;
+  children: React.ReactNode;
+  onCloseActions: () => void;
+  onToggleActions: (rowId: string) => void;
+  rowId: string;
+  title: string;
+}): React.JSX.Element {
+  return (
+    <TableCell
+      data-pin="end"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <button
+        aria-expanded={actionsOpen}
+        aria-label={`Show actions for ${title}`}
+        className={cn(
+          buttonVariants({ size: "icon-sm", variant: "ghost" }),
+          "hidden cursor-pointer [@media(hover:none)]:inline-flex",
+        )}
+        onClick={() => onToggleActions(rowId)}
+        type="button"
+      >
+        <Ellipsis />
+      </button>
+      {/* A click inside closes it, except one that opens a dialog: the strip stays so focus
+          can return to that button. */}
+      <TableRowActions
+        onClick={(event) => {
+          if (!(event.target as Element).closest("[aria-haspopup]")) {
+            onCloseActions();
+          }
+        }}
+      >
+        {children}
+        {actionsOpen ? (
+          <button
+            aria-label="Hide actions"
+            className={cn(
+              buttonVariants({ size: "icon-sm", variant: "ghost" }),
+              "cursor-pointer",
+            )}
+            // Hands keyboard focus back to the ⋯ it covered.
+            onClick={(event) =>
+              event.currentTarget
+                .closest("td")
+                ?.querySelector("button")
+                ?.focus()
+            }
+            type="button"
+          >
+            <X />
+          </button>
+        ) : null}
+      </TableRowActions>
+    </TableCell>
   );
 }
 
@@ -1670,22 +1971,55 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-/** Moves the table back to its first page; the same state when already there. */
-function firstPage(current: PaginationState): PaginationState {
-  return current.pageIndex === 0 ? current : { ...current, pageIndex: 0 };
+/** Muted one-line cell for a detail column; an empty value shows a dash. A plain
+ * function, not a component, so each cell adds no extra render to the row. */
+function detailCell(value?: number | string | null): React.JSX.Element {
+  return (
+    <TableCell className="max-w-0">
+      <span className="block truncate text-muted-foreground tabular-nums">
+        {value || value === 0 ? value : "-"}
+      </span>
+    </TableCell>
+  );
+}
+
+/** Back to the first 50 rows; the same state when nothing more was loaded. */
+function firstRows(current: PaginationState): PaginationState {
+  return current.pageIndex === 0 && current.pageSize === PAGE_SIZE
+    ? current
+    : { pageIndex: 0, pageSize: PAGE_SIZE };
+}
+
+/** Short file kind for a MIME type, such as PDF or MD, shown in the Type column. */
+function formatKind(mimeType: string | null | undefined): string {
+  const subtype = mimeType?.split("/").pop()?.split("+")[0] ?? "";
+  if (subtype === "markdown") return "MD";
+  if (subtype === "plain") return "TXT";
+  if (subtype === "jpeg") return "JPG";
+
+  return subtype.toUpperCase();
 }
 
 /** Lowercased text the table's global filter matches a row against. */
 function getSearchValue(row: DocumentTableRow): string {
   if (row.kind === "upload") {
-    return [row.item.title, row.item.file.name, row.item.state]
+    return [
+      row.item.title,
+      row.item.file.name,
+      row.item.authors,
+      row.item.state,
+      getStatusLabel(row.item.state),
+      ...row.item.tags,
+    ]
       .join(" ")
       .toLowerCase();
   }
   return [
     row.document.title,
     row.document.documentId,
+    ...(row.document.authors ?? []),
     row.document.status,
+    getStatusLabel(row.document.status),
     ...(row.document.tags ?? []),
   ]
     .filter(Boolean)

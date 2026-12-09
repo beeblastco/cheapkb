@@ -27,6 +27,8 @@ describe("document read APIs", () => {
             title: "Document",
             status: "EMBEDDED",
             createdAt: "2026-01-01T00:00:00.000Z",
+            countedBytes: 2048,
+            chunkCount: 12,
           },
           {
             pk: "DOC#doc-2",
@@ -49,8 +51,18 @@ describe("document read APIs", () => {
       expect(JSON.parse(response.body!)).toMatchObject({
         count: 2,
         documents: [
-          { documentId: "doc-1", inFlight: false },
-          { documentId: "doc-2", inFlight: true },
+          {
+            documentId: "doc-1",
+            inFlight: false,
+            sizeBytes: 2048,
+            chunkCount: 12,
+          },
+          {
+            documentId: "doc-2",
+            inFlight: true,
+            sizeBytes: null,
+            chunkCount: null,
+          },
         ],
       });
     });

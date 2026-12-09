@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiCall,
   countProcessingDocuments,
+  formatRelativeDate,
   getIdentity,
   getFileMimeType,
   getUserProfile,
@@ -628,6 +629,33 @@ describe("frontend", () => {
       ]);
 
       expect(count).toBe(2);
+    });
+
+    it("shows recent dates as time since and older ones as dates", () => {
+      const now = Date.parse("2026-11-02T12:00:00.000Z");
+
+      expect(formatRelativeDate("2026-11-02T11:59:20.000Z", now)).toBe(
+        "Just now",
+      );
+      expect(formatRelativeDate("2026-11-02T13:00:00.000Z", now)).toBe(
+        "Just now",
+      );
+      expect(formatRelativeDate("2026-11-02T11:48:00.000Z", now)).toBe(
+        "12m ago",
+      );
+      expect(formatRelativeDate("2026-11-02T07:00:00.000Z", now)).toBe(
+        "5h ago",
+      );
+      expect(formatRelativeDate("2026-10-27T12:00:00.000Z", now)).toBe(
+        "6d ago",
+      );
+      expect(formatRelativeDate("2026-10-20T12:00:00.000Z", now)).toBe(
+        "Oct 20",
+      );
+      expect(formatRelativeDate("2025-03-04T12:00:00.000Z", now)).toBe(
+        "Mar 4, 2025",
+      );
+      expect(formatRelativeDate(undefined, now)).toBe("");
     });
 
     it("infers supported MIME types from file extensions", () => {

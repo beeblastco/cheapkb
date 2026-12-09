@@ -13,7 +13,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { formatDate, getStatusBadgeVariant } from "@/lib/client";
+import {
+  formatDate,
+  getStatusBadgeVariant,
+  getStatusLabel,
+} from "@/lib/client";
 import type { Document, TagColor } from "@/lib/types";
 
 export function DocumentDialog({
@@ -81,7 +85,7 @@ export function DocumentDialog({
             </SheetTitle>
             <SheetDescription>Document details</SheetDescription>
             <Badge variant={getStatusBadgeVariant(detailedDocument.status)}>
-              {detailedDocument.status}
+              {getStatusLabel(detailedDocument.status)}
             </Badge>
             <FieldGroup>
               {fields.map(([label, value]) => (

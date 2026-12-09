@@ -287,7 +287,7 @@ async function measure(browser: Browser): Promise<Record<string, RenderCount>> {
   await takeCounts(session);
 
   const selectAll = page.getByRole("checkbox", {
-    name: "Select documents on this page",
+    name: "Select loaded documents",
   });
   await selectAll.click();
   counts["select-all-on"] = await takeCounts(session);
