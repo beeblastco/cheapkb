@@ -868,10 +868,13 @@ export function DocumentsCard({
     setFolders((current) => [...current, path]);
     setExpanded((current) => [...current, ...withAncestors(parentOf(path))]);
     setLandedFolder(path);
-    createFolder(token, path).catch((error: Error) => {
-      setFolders((current) => current.filter((folder) => folder !== path));
-      notify("Couldn't create the folder", error.message);
-    });
+    // The reload replaces a poll that left before the folder existed and would hide it.
+    createFolder(token, path)
+      .then(() => loadDocuments(false))
+      .catch((error: Error) => {
+        setFolders((current) => current.filter((folder) => folder !== path));
+        notify("Couldn't create the folder", error.message);
+      });
   }
 
   /** Deletes a folder with everything in it, from its delete confirm. It leaves the tree at
