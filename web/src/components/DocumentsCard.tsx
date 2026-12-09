@@ -297,6 +297,8 @@ export function DocumentsCard({
   const tableArea = useRef<HTMLDivElement>(null);
   const documentsRef = useRef(documents);
   const itemsRef = useRef(items);
+  // Files a Sync worker is sending right now; removing one could no longer stop it.
+  const uploadingRef = useRef(new Set<string>());
   const syncingRef = useRef(false);
 
   useEffect(() => {
@@ -324,12 +326,22 @@ export function DocumentsCard({
   );
 
   // Row callbacks are shared by every row and keyed by id, so memoized rows stay memoized.
-  const removeItem = useCallback((id: string): void => {
-    // The queue ref drops it now, so a Sync worker reaching it next skips it.
-    itemsRef.current = itemsRef.current.filter((item) => item.id !== id);
-    setItems((current) => current.filter((item) => item.id !== id));
-    setSelectedItemId((current) => (current === id ? null : current));
-  }, []);
+  const removeItem = useCallback(
+    (id: string): void => {
+      if (uploadingRef.current.has(id)) {
+        notify(
+          "This file is already uploading",
+          "It will appear in the list when it finishes; delete it there.",
+        );
+        return;
+      }
+      // The queue ref drops it now, so a Sync worker reaching it next skips it.
+      itemsRef.current = itemsRef.current.filter((item) => item.id !== id);
+      setItems((current) => current.filter((item) => item.id !== id));
+      setSelectedItemId((current) => (current === id ? null : current));
+    },
+    [notify],
+  );
 
   // Mounts the next 50 rows when the "Loading more" row nears the bottom of the table's
   // scroll area, or of the page when the table is short enough not to scroll itself.
@@ -626,11 +638,15 @@ export function DocumentsCard({
     }
     setDeletingSelected(true);
     // Staged files leave the queue before the server call, so a running Sync never uploads them.
-    // A file a Sync worker already took stays; its row shows the upload.
+    // A file already being sent stays; its row shows the upload.
+    const uploadingIds = selectedUploadIds.filter((id) =>
+      uploadingRef.current.has(id),
+    );
     const stagedIds = itemsRef.current
       .filter(
         (item) =>
-          selectedUploadIds.includes(item.id) && item.state !== "SYNCING",
+          selectedUploadIds.includes(item.id) &&
+          !uploadingRef.current.has(item.id),
       )
       .map((item) => item.id);
     itemsRef.current = itemsRef.current.filter(
@@ -645,7 +661,13 @@ export function DocumentsCard({
     const failedDocumentIds = selectedDocumentIds.length
       ? await onDeleteSelected(selectedDocumentIds)
       : [];
-    // Removed rows are their own feedback; only failures need a message.
+    // Removed rows are their own feedback; only failures and kept uploads need a message.
+    if (uploadingIds.length) {
+      notify(
+        "Some files were already uploading",
+        `${uploadingIds.length} kept uploading; delete them from the list when they finish.`,
+      );
+    }
     if (failedDocumentIds.length) {
       notify(
         "Some items were not deleted",
@@ -708,10 +730,6 @@ export function DocumentsCard({
                 )
               : current,
           );
-          // The ref marks it now, so a bulk delete in the same frame leaves it to this worker.
-          itemsRef.current = itemsRef.current.map((current) =>
-            current.id === item.id ? { ...current, state: "SYNCING" } : current,
-          );
           updateItem(item.id, {
             error: "",
             progress: "Requesting upload URL",
@@ -731,6 +749,12 @@ export function DocumentsCard({
               // The app's poll pauses in hidden tabs, so only then does the wait refresh the list.
               if (window.document.hidden) await loadDocuments(false);
             }
+            // Removing a waiting file is still allowed, so check once more before sending it.
+            if (!isStillQueued(item.id)) {
+              setSyncLeft((left) => left - 1);
+              continue;
+            }
+            uploadingRef.current.add(item.id);
             uploading += 1;
             counted = true;
             const documentId = await uploadDocument(
@@ -797,6 +821,7 @@ export function DocumentsCard({
             failed += 1;
             setSyncLeft((left) => left - 1);
           } finally {
+            uploadingRef.current.delete(item.id);
             if (counted) uploading -= 1;
           }
         }
