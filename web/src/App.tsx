@@ -384,7 +384,8 @@ export default function App(): React.JSX.Element {
       try {
         const data = await request(
           "GET",
-          `/documents/${encodeURIComponent(documentId)}`,
+          // file=1 adds the signed link the sheet previews the file from.
+          `/documents/${encodeURIComponent(documentId)}?file=1`,
         );
         if (requestId === documentRequest.current) {
           setSelectedDocumentData(data);
