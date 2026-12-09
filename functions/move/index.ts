@@ -43,10 +43,12 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
           target,
         );
         const status = result.statusCode ?? 500;
-        if (status === 404) continue;
+        // The move's own write cleared movingTo, and a gone document needs nothing.
+        if (status === 404 || status < 400) continue;
         const { code } = JSON.parse(result.body ?? "{}") as { code?: string };
         const attempt = message.attempt ?? 0;
-        if (status >= 400 && code !== "NAME_TAKEN" && attempt < MAX_ATTEMPTS) {
+        // A coded refusal (name taken, not movable) is final; any other is a busy document.
+        if (!code && attempt < MAX_ATTEMPTS) {
           await sqs.send(
             new SendMessageCommand({
               QueueUrl: PipelineQueueUrl,
@@ -56,10 +58,7 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
           );
           continue;
         }
-        if (status >= 400) {
-          // An upload took the name since the move was checked, or the document stayed busy.
-          console.warn(`[move] ${message.documentId} stays: ${result.body}`);
-        }
+        console.warn(`[move] ${message.documentId} stays: ${result.body}`);
       }
       await clearMovingTo(document, target);
     } catch (error) {

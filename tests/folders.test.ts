@@ -5,6 +5,7 @@ import {
 } from "@aws-sdk/client-sqs";
 import {
   BatchGetCommand,
+  BatchWriteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -60,6 +61,7 @@ describe("PATCH /folders", () => {
     dynamoMock.on(GetCommand).resolves({});
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(BatchWriteCommand).resolves({});
     sqsMock.on(SendMessageBatchCommand).resolves({ Failed: [] });
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     // The index lags: it still shows doc-3 in Inbox/, while its row is moving into the folder.
@@ -141,7 +143,7 @@ describe("PATCH /folders", () => {
 
   it("refuses a target that already holds one of the names, before moving anything", async () => {
     dynamoMock
-      .on(GetCommand)
+      .on(GetCommand, { TableName: "meta" })
       .resolvesOnce({ Item: { documentId: "doc-9" } })
       .resolves({});
 
@@ -155,6 +157,47 @@ describe("PATCH /folders", () => {
     );
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
+  });
+
+  it("moves a document only the account's recent uploads list yet", async () => {
+    dynamoMock
+      .on(GetCommand, { TableName: "accounts" })
+      .resolves({ Item: { recentUploads: { "doc-5": 1 } } });
+    dynamoMock.on(BatchGetCommand).callsFake((input) => ({
+      Responses: {
+        meta: input.RequestItems.meta.Keys.filter(
+          (key: { pk: string }) => key.pk === "DOC#doc-5",
+        ).map(() => ({
+          pk: "DOC#doc-5",
+          userId: "owner",
+          folder: "Projects/acme/",
+          filename: "new.md",
+          mimeType: "text/markdown",
+        })),
+      },
+    }));
+
+    const response = await folders(
+      patchFolder({ from: "Projects/acme", to: "Clients/acme" }),
+    );
+
+    expect(JSON.parse(response.body!).movingDocuments).toBe(1);
+  });
+
+  it("keeps a marker a move into the parent recreates", async () => {
+    dynamoMock
+      .on(QueryCommand, {
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      })
+      .resolves({ Items: [{ sk: "FOLDER#a/b/b/" }] });
+
+    await folders(patchFolder({ from: "a/b", to: "a" }));
+
+    const deleted = dynamoMock
+      .commandCalls(BatchWriteCommand)
+      .flatMap((call) => call.args[0].input.RequestItems!.meta)
+      .map((request) => request.DeleteRequest!.Key!.sk);
+    expect(deleted).toEqual(["FOLDER#a/b/b/"]);
   });
 
   it("refuses two chosen files with the same name for one folder", async () => {
@@ -247,13 +290,13 @@ describe("move stage", () => {
 
     expect(stale.batchItemFailures).toEqual([]);
     expect(result.batchItemFailures).toEqual([]);
+    // The move's own write clears movingTo only while it still names this target.
     expect(edits.editDocument).toHaveBeenCalledTimes(1);
-    expect(edits.editDocument.mock.calls[0][2]).toBe("Clients/acme/notes/");
-    const clears = dynamoMock.commandCalls(UpdateCommand);
-    expect(clears).toHaveLength(1);
-    expect(clears[0].args[0].input.ExpressionAttributeValues).toEqual({
-      ":target": "Clients/acme/notes/",
-    });
+    expect(edits.editDocument.mock.calls[0].slice(2)).toEqual([
+      "Clients/acme/notes/",
+      "Clients/acme/notes/",
+    ]);
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
   it("skips a document with no move left, and asks a busy one again later", async () => {

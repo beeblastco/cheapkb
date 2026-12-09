@@ -443,8 +443,6 @@ export async function getDocument(
   return (result.Item as DocumentRow | undefined) ?? null;
 }
 
-/** Returns the user's account profile, creating it on the default plan once.
- * Used by getUsageSummary so every caller has an account row. */
 /** Reads document rows strongly, 100 per call, keyed by document id. A folder-limited search
  * and list check each result against its row, which a move updates before the index settles. */
 export async function getDocumentsById(
@@ -474,6 +472,8 @@ export async function getDocumentsById(
   return rows;
 }
 
+/** Returns the user's account profile, creating it on the default plan once.
+ * Used by getUsageSummary so every caller has an account row. */
 export async function getOrCreateAccount(
   userId: string,
   tableName: string,
@@ -1246,18 +1246,6 @@ export function hashMcpKey(apiKey: string): string {
 
 /** Whether a document counts against the in-flight limit: a pending replacement until it can
  * no longer land, UPLOADED for 15 minutes and other unsettled statuses for an hour. */
-/** Whether the caller owns the row and it sits in their key's folder ("" for the whole account).
- * A row outside answers as not found, so a folder key never learns of the rest. */
-export function isOwnedInScope(
-  document: DocumentRow | null | undefined,
-  userId: string,
-  scope: string,
-): document is DocumentRow {
-  return (
-    document?.userId === userId && (document.folder ?? "").startsWith(scope)
-  );
-}
-
 export function isDocumentInFlight(
   item: {
     status?: unknown;
@@ -1275,6 +1263,18 @@ export function isDocumentInFlight(
     item.status === "UPLOADED" ? REPLACEMENT_TTL_MS : IN_FLIGHT_WINDOW_MS;
 
   return nowMs - Date.parse(String(item.updatedAt ?? "")) < windowMs;
+}
+
+/** Whether the caller owns the row and it sits in their key's folder ("" for the whole account).
+ * A row outside answers as not found, so a folder key never learns of the rest. */
+export function isOwnedInScope(
+  document: DocumentRow | null | undefined,
+  userId: string,
+  scope: string,
+): document is DocumentRow {
+  return (
+    document?.userId === userId && (document.folder ?? "").startsWith(scope)
+  );
 }
 
 /** Checks a tags or authors list: at most 20 strings of at most 100 characters.

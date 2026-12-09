@@ -175,7 +175,10 @@ export async function editDocument(
 
   const move = moveKeys(document, folder);
   if (move && !document.filename) {
-    return json(409, { error: "Upload this document again to move it" });
+    return json(409, {
+      error: "Upload this document again to move it",
+      code: "NOT_MOVABLE",
+    });
   }
   // Checked before the lease, so a taken name costs no vector writes; the move's
   // transaction checks it again.
@@ -207,13 +210,7 @@ export async function editDocument(
       : await finalizeLease(document, lease, tags);
     if (!updatedAt) {
       // Another upload took the name mid-move, so the vectors go back where META says.
-      await rewriteDocumentVectors(
-        chunkItems,
-        documentFields(document, document.folder ?? "", document.tags ?? null),
-        vectors,
-        VectorBucketName,
-        VectorIndexName,
-      );
+      await restoreVectors(document, lease, chunkItems);
       await releaseLease(document, lease);
       // After the release, so a failure here must not reach the catch below, which rewrites.
       try {
@@ -236,13 +233,7 @@ export async function editDocument(
     console.error("[update]", error);
     // Some batches may hold the new folder or tags; putting them back keeps search on META's.
     try {
-      await rewriteDocumentVectors(
-        chunkItems,
-        documentFields(document, document.folder ?? "", document.tags ?? null),
-        vectors,
-        VectorBucketName,
-        VectorIndexName,
-      );
+      await restoreVectors(document, lease, chunkItems);
     } catch (restoreError) {
       console.error("[update] restore vectors:", restoreError);
     }
@@ -343,8 +334,8 @@ async function finalizeMove(
             Update: {
               TableName: TableName,
               Key: { pk: document.pk, sk: document.sk },
-              UpdateExpression:
-                "SET tags = :tags, folder = :folder, dedupeKey = :key, #s = :restoreTo, updatedAt = :now REMOVE previousStatus",
+              // A queued move's movingTo is done once this lands.
+              UpdateExpression: `SET tags = :tags, folder = :folder, dedupeKey = :key, #s = :restoreTo, updatedAt = :now REMOVE previousStatus${movingTo === undefined ? "" : ", movingTo"}`,
               ConditionExpression: `#s = :updating AND updatedAt = :heldSince${movingTo === undefined ? "" : " AND movingTo = :movingTo"}`,
               ExpressionAttributeNames: { "#s": "status" },
               ExpressionAttributeValues: {
@@ -394,7 +385,13 @@ async function finalizeMove(
       error instanceof TransactionCanceledException
         ? (error.CancellationReasons ?? [])
         : [];
-    if (reasons[1]?.Code === "ConditionalCheckFailed") return null;
+    // Only a lost name with the lease still held is a name conflict; a lost lease throws.
+    if (
+      reasons[0]?.Code === "None" &&
+      reasons[1]?.Code === "ConditionalCheckFailed"
+    ) {
+      return null;
+    }
     throw error;
   }
 }
@@ -481,13 +478,27 @@ async function removeWritesAfterDelete(
   }
 }
 
-/** An UPDATING row whose lease has outlived the function's own timeout belongs to
- * a handler that died before releasing it, so it is safe to take over. */
-function isLeaseExpired(document: DocumentRow): boolean {
-  if (document.status !== UPDATING_STATUS) return false;
-  const heldSince = Date.parse(document.updatedAt ?? "");
-
-  return !Number.isFinite(heldSince) || Date.now() - heldSince > LEASE_TTL_MS;
+/** Puts every vector back to META's folder and tags, only while this edit still holds the
+ * lease: once it expired, a newer edit owns the vectors. */
+async function restoreVectors(
+  document: DocumentRow,
+  lease: Lease,
+  chunkItems: ChunkItem[],
+): Promise<void> {
+  const current = await getDocument(docId(document.pk), dynamo, TableName);
+  if (
+    current?.status !== UPDATING_STATUS ||
+    current.updatedAt !== lease.heldSince
+  ) {
+    return;
+  }
+  await rewriteDocumentVectors(
+    chunkItems,
+    documentFields(document, document.folder ?? "", document.tags ?? null),
+    vectors,
+    VectorBucketName,
+    VectorIndexName,
+  );
 }
 
 /** The row fields every rewritten vector carries; title, authors and file link come back
@@ -504,6 +515,15 @@ function documentFields(
     authors: document.authors,
     sourceKey: document.sourceKey,
   };
+}
+
+/** An UPDATING row whose lease has outlived the function's own timeout belongs to
+ * a handler that died before releasing it, so it is safe to take over. */
+function isLeaseExpired(document: DocumentRow): boolean {
+  if (document.status !== UPDATING_STATUS) return false;
+  const heldSince = Date.parse(document.updatedAt ?? "");
+
+  return !Number.isFinite(heldSince) || Date.now() - heldSince > LEASE_TTL_MS;
 }
 
 function json(

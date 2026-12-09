@@ -50,7 +50,7 @@ export async function handler(
     };
   }
 
-  const doc = await getDocument(documentId, dynamo, TableName, false);
+  const doc = await getDocument(documentId, dynamo, TableName, Boolean(scope));
   if (!isOwnedInScope(doc, userId, scope)) {
     return {
       statusCode: 404,

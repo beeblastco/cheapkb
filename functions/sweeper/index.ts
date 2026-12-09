@@ -29,8 +29,6 @@ export async function handler(): Promise<void> {
   await drain(AdapterDlqUrl, redriveAdapterEvent);
 }
 
-/** Drains a dead-letter queue through handle, which returns false to leave
- * a message for the next run. */
 /** A move that kept failing is given up: its document stays where it is and stops saying it
  * is moving, unless a newer move replaced the target. */
 async function cancelMove(documentId: string, to: string): Promise<void> {
@@ -50,6 +48,8 @@ async function cancelMove(documentId: string, to: string): Promise<void> {
   console.error(`[sweeper] Gave up moving ${documentId} to ${to}`);
 }
 
+/** Drains a dead-letter queue through handle, which returns false to leave
+ * a message for the next run. */
 async function drain(
   queueUrl: string,
   handle: (body: string) => Promise<boolean>,

@@ -986,6 +986,8 @@ export default $config({
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
+        // Recent uploads name documents the index does not list yet.
+        { actions: ["dynamodb:GetItem"], resources: [accountsTable.arn] },
       ],
       transform: {
         function: (a) => {

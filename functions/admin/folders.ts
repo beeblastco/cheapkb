@@ -27,6 +27,7 @@ import {
 const s3 = new S3Client({});
 const sqs = new SQSClient({});
 const TableName = process.env.TABLE_NAME!;
+const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
 const RateLimitsTableName = process.env.RATE_LIMITS_TABLE_NAME!;
 const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
 const PipelineQueueUrl = process.env.PIPELINE_QUEUE_URL!;
@@ -128,11 +129,13 @@ async function deleteFolder(
   const documents = (await listDocuments(userId)).filter((document) =>
     placedIn(document).startsWith(folder),
   );
+  let deleting = 0;
   for (let start = 0; start < documents.length; start += BATCH_SIZE) {
     const batch = documents.slice(start, start + BATCH_SIZE);
     const marked = await Promise.all(
       batch.map((document) => markDeleting(document, folder)),
     );
+    deleting += marked.filter(Boolean).length;
     await Promise.all(
       batch
         .filter((document, index) => marked[index] && document.sourceKey)
@@ -146,13 +149,12 @@ async function deleteFolder(
         ),
     );
   }
-  await deleteMarkers(userId, folder);
+  await deleteMarkers(userId, await listMarkers(userId, folder));
 
-  return json(202, { folder: folder, deletingDocuments: documents.length });
+  return json(202, { folder: folder, deletingDocuments: deleting });
 }
 
-async function deleteMarkers(userId: string, folder: string): Promise<void> {
-  const markers = await listMarkers(userId, folder);
+async function deleteMarkers(userId: string, markers: string[]): Promise<void> {
   for (let start = 0; start < markers.length; start += BATCH_SIZE) {
     let requests = markers.slice(start, start + BATCH_SIZE).map((path) => ({
       DeleteRequest: { Key: { pk: `USER#${userId}`, sk: `FOLDER#${path}` } },
@@ -169,9 +171,21 @@ async function deleteMarkers(userId: string, folder: string): Promise<void> {
   }
 }
 
-/** Every document the user owns, read strongly: the index lags a move, and a rename or delete
- * must see where each document is going right now. */
+/** Every document the user owns, read strongly: the index lags a move and a new upload, and a
+ * rename or delete must see where each document is right now. The account's recent uploads
+ * name the documents the index does not list yet. */
 async function listDocuments(userId: string): Promise<DocumentRow[]> {
+  const account = await dynamo.send(
+    new GetCommand({
+      TableName: AccountsTableName,
+      Key: { pk: `ACCOUNT#${userId}`, sk: "PROFILE" },
+      ProjectionExpression: "recentUploads",
+      ConsistentRead: true,
+    }),
+  );
+  const documentIds = Object.keys(
+    (account.Item?.recentUploads ?? {}) as Record<string, number>,
+  );
   const documents: DocumentRow[] = [];
   let lastKey: Record<string, unknown> | undefined;
   do {
@@ -188,7 +202,7 @@ async function listDocuments(userId: string): Promise<DocumentRow[]> {
     lastKey = page.LastEvaluatedKey;
   } while (lastKey);
   const rows = await getDocumentsById(
-    documents.map((document) => docId(document.pk)),
+    [...documentIds, ...documents.map((document) => docId(document.pk))],
     TableName,
   );
 
@@ -298,7 +312,10 @@ async function moveFolder(
     listMarkers(userId, from),
   ]);
   const moves = documents
-    .filter((document) => placedIn(document).startsWith(from))
+    .filter(
+      (document) =>
+        document.status !== "DELETING" && placedIn(document).startsWith(from),
+    )
     .map((document) => ({
       document: document,
       to: to + placedIn(document).slice(from.length),
@@ -313,10 +330,16 @@ async function moveFolder(
   const response = await queueMoves(userId, moves, to);
   if (response.statusCode !== 202) return response;
 
-  for (const marker of new Set([from, ...markers])) {
-    await putMarker(userId, to + marker.slice(from.length));
-  }
-  await deleteMarkers(userId, from);
+  const previous = [...new Set([from, ...markers])];
+  const created = new Set(
+    previous.map((marker) => to + marker.slice(from.length)),
+  );
+  for (const marker of created) await putMarker(userId, marker);
+  // Moving into a parent can recreate one of the old paths, which then stays.
+  await deleteMarkers(
+    userId,
+    previous.filter((marker) => !created.has(marker)),
+  );
 
   return response;
 }
@@ -416,7 +439,7 @@ async function queueMoves(
   return json(202, { folder: folder, movingDocuments: recorded.length });
 }
 
-/** Records a document's move target. Returns false when the document was deleted meanwhile. */
+/** Records a document's move target. Returns false when the document is gone or being deleted. */
 async function recordMove(
   userId: string,
   document: DocumentRow,
@@ -428,8 +451,14 @@ async function recordMove(
         TableName: TableName,
         Key: { pk: document.pk, sk: "META" },
         UpdateExpression: "SET movingTo = :to",
-        ConditionExpression: "attribute_exists(pk) AND userId = :userId",
-        ExpressionAttributeValues: { ":to": to, ":userId": userId },
+        ConditionExpression:
+          "attribute_exists(pk) AND userId = :userId AND #s <> :deleting",
+        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeValues: {
+          ":deleting": "DELETING",
+          ":to": to,
+          ":userId": userId,
+        },
       }),
     );
     return true;
@@ -489,7 +518,7 @@ function readDocumentIds(value: unknown): string[] | null {
     value.length > 0 &&
     value.length <= MAX_DOCUMENTS &&
     value.every((id) => typeof id === "string")
-    ? (value as string[])
+    ? [...new Set(value as string[])]
     : null;
 }
 

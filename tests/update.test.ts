@@ -172,10 +172,16 @@ describe("PATCH /documents/{id}", () => {
     beforeEach(() => {
       dynamoMock.on(GetCommand).callsFake((input) => {
         if (input.Key?.pk?.startsWith("DOC#")) {
+          // Once the edit took its lease, a read sees the row it holds.
+          const lease = dynamoMock
+            .commandCalls(UpdateCommand)
+            .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
+            .find((values) => values[":updating"] && values[":restoreTo"]);
           return embeddedDocument({
             filename: "a.pdf",
             mimeType: "application/pdf",
             dedupeKey: fromKey,
+            ...(lease ? { status: "UPDATING", updatedAt: lease[":now"] } : {}),
           });
         }
         return {};
@@ -293,6 +299,35 @@ describe("PATCH /documents/{id}", () => {
       expect(puts[1].args[0].input.vectors![0].metadata).not.toHaveProperty(
         "folder",
       );
+    });
+  });
+
+  describe("after the edit lease expired", () => {
+    it("leaves the vectors to the newer edit that took it over", async () => {
+      dynamoMock.on(GetCommand).resolves(
+        embeddedDocument({
+          filename: "a.pdf",
+          mimeType: "application/pdf",
+          status: "EMBEDDED",
+          updatedAt: "2026-11-02T12:00:00.000Z",
+        }),
+      );
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+            { Code: "None" },
+          ],
+        }),
+      );
+
+      const response = await update(patchEvent({ folder: "Projects/acme" }));
+
+      expect(response.statusCode).toBe(500);
+      expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(1);
     });
   });
 
