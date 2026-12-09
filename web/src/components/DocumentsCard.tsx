@@ -1487,10 +1487,12 @@ export function DocumentsCard({
                   variant="outline"
                 >
                   <FilePlus2 data-icon="inline-start" />
-                  {/* A selection or an open search on a phone takes the label's room. */}
+                  {/* A selection, an open search or Sync on a phone takes the label's room. */}
                   <span
                     className={
-                      searchOpen || selectedCount ? "max-sm:sr-only" : undefined
+                      searchOpen || selectedCount || readyCount || syncing
+                        ? "max-sm:sr-only"
+                        : undefined
                     }
                   >
                     Add files
@@ -1502,13 +1504,8 @@ export function DocumentsCard({
                   variant="outline"
                 >
                   <FolderUp data-icon="inline-start" />
-                  <span
-                    className={
-                      searchOpen || selectedCount ? "max-sm:sr-only" : undefined
-                    }
-                  >
-                    Add folder
-                  </span>
+                  {/* On a phone it shows the icon only, so the buttons keep one line. */}
+                  <span className="max-sm:sr-only">Add folder</span>
                 </Button>
                 {readyCount || syncing ? (
                   <Button
