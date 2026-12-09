@@ -870,25 +870,35 @@ export function DocumentsCard({
     setFolderAction(null);
     if (openFolder.startsWith(path)) setOpenFolder(parentOf(path));
     const now = new Date().toISOString();
+    const before = new Map(
+      documentsRef.current
+        .filter((document) => placedIn(document).startsWith(path))
+        .map((document) => [document.documentId, document]),
+    );
     // The new updatedAt keeps the mark through polls until the server lists it, as a single delete does.
     setDocuments((current) =>
       current.map((document) =>
-        placedIn(document).startsWith(path)
+        before.has(document.documentId)
           ? { ...document, lastError: null, status: "DELETING", updatedAt: now }
           : document,
       ),
     );
+    try {
+      await deleteFolder(token, path);
+    } catch (error) {
+      // A refused delete puts the rows back as they were, or the mark would hold for minutes.
+      setDocuments((current) =>
+        current.map((document) => before.get(document.documentId) ?? document),
+      );
+      notify("Couldn't delete the folder", (error as Error).message);
+      return;
+    }
     // Staged files bound for the folder go with it; one already sending finishes.
     itemsRef.current = itemsRef.current.filter(
       (item) =>
         !item.folder.startsWith(path) || uploadingRef.current.has(item.id),
     );
     setItems(itemsRef.current);
-    try {
-      await deleteFolder(token, path);
-    } catch (error) {
-      notify("Couldn't delete the folder", (error as Error).message);
-    }
     await loadDocuments(false);
     onUsageChange();
   }
@@ -1036,6 +1046,8 @@ export function DocumentsCard({
             uploadingRef.current.add(item.id);
             uploading += 1;
             counted = true;
+            // A rename while it waited moved it, so it uploads to the folder's new path.
+            const folder = queuedFolder(item);
             const documentId = await uploadDocument(
               token,
               item.file,
@@ -1045,14 +1057,14 @@ export function DocumentsCard({
                 title: item.title.trim() || item.file.name,
                 year: Number(item.year) || undefined,
               },
-              item.folder,
+              folder,
               (progress) => updateItem(item.id, { progress: progress }),
             );
             const now = new Date().toISOString();
             const queued: Document = {
               createdAt: now,
               documentId: documentId,
-              folder: item.folder,
+              folder: folder,
               inFlight: true,
               mimeType: getFileMimeType(item.file),
               status: "QUEUED",
@@ -1272,6 +1284,14 @@ export function DocumentsCard({
   function closeSearch(): void {
     flushSync(() => setSearchOpen(false));
     searchButton.current?.focus();
+  }
+
+  /** Where a queued file uploads now; the worker's copy predates any rename since. */
+  function queuedFolder(item: UploadQueueItem): string {
+    return (
+      itemsRef.current.find((current) => current.id === item.id)?.folder ??
+      item.folder
+    );
   }
 
   function isStillQueued(itemId: string): boolean {

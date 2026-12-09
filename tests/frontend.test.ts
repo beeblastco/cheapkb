@@ -451,6 +451,9 @@ describe("frontend", () => {
       expect(validateFolderName("  ")).toBe("Enter a name.");
       expect(validateFolderName("a/b")).toBe("Names can't contain /.");
       expect(validateFolderName("..")).toBe("Pick another name.");
+      expect(validateFolderName("a\tb")).toBe(
+        "Names can't contain control characters.",
+      );
       expect(validateFolderName("a".repeat(101))).toBe("Up to 100 characters.");
       expect(validateFolderName(` ${"a".repeat(100)} `)).toBe("");
     });

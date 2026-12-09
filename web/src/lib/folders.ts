@@ -54,6 +54,7 @@ export function validateFolderName(name: string): string {
   if (!trimmed) return "Enter a name.";
   if (trimmed.includes("/")) return "Names can't contain /.";
   if (trimmed === "." || trimmed === "..") return "Pick another name.";
+  if (/\p{Cc}/u.test(trimmed)) return "Names can't contain control characters.";
   if (trimmed.length > MAX_FOLDER_NAME_LENGTH) {
     return `Up to ${MAX_FOLDER_NAME_LENGTH} characters.`;
   }
