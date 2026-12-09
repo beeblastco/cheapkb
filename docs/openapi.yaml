@@ -148,10 +148,15 @@ paths:
   /documents/{id}:
     get:
       operationId: getDocument
-      summary: Get a single document with chunk details
+      summary: Get a single document with chunk details and, on request, a short-lived file link
       tags: [documents]
       parameters:
         - { $ref: "#/components/parameters/DocumentId" }
+        - name: file
+          in: query
+          required: false
+          description: Pass 1 to include fileUrl
+          schema: { type: string, enum: ["1"] }
       responses:
         "200":
           description: Document with chunks
@@ -168,7 +173,7 @@ paths:
           $ref: "#/components/responses/NotFound"
     patch:
       operationId: updateDocument
-      summary: Update document tags or move it to another folder, in metadata and vectors
+      summary: Rename a document, update its tags or move it to another folder, in metadata and vectors
       description: Limited to 20 per hour per user. A move re-puts every vector with the same embedding and the new folder.
       tags: [documents]
       parameters:
@@ -611,8 +616,8 @@ paths:
         content is refused before the document is created; the 6 MB Lambda
         request cap limits it to files of about 4 MB), create_upload (the
         POST /upload form, for larger files), update_document (tags and
-        folder), reindex_document, create_folder, move_documents and
-        move_folder. Delete: delete_document and delete_folder. A key with no
+        folder), rename_document, reindex_document, create_folder,
+        move_documents and move_folder. Delete: delete_document and delete_folder. A key with no
         folder also gets list_tags, get_usage and get_account, create_tag and
         update_tag with write, and delete_tag with delete. Admin, only on a key
         with no folder: list_keys, create_key and revoke_key, and with delete
@@ -1056,6 +1061,10 @@ components:
           items: { $ref: "#/components/schemas/ChunkSummary" }
         chunkCount:
           type: integer
+        fileUrl:
+          type: string
+          nullable: true
+          description: Link to the stored file, valid 5 to 10 minutes, only when the request passes file=1. PDF, images, plain text and Markdown keep their type; anything else is served as plain text. Null otherwise, before the file lands, while the document is being deleted, or with no stored file.
 
     ChunkSummary:
       type: object
@@ -1078,7 +1087,13 @@ components:
       anyOf:
         - required: [tags]
         - required: [folder]
+        - required: [title]
       properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Trimmed. Changes the title search results show, not the file name.
         folder:
           $ref: "#/components/schemas/FolderPath"
         tags:
@@ -1090,10 +1105,13 @@ components:
 
     DocumentUpdateResponse:
       type: object
-      required: [documentId, tags, folder, updatedVectors, updatedAt]
+      required: [documentId, title, tags, folder, updatedVectors, updatedAt]
       properties:
         documentId:
           type: string
+        title:
+          type: string
+          nullable: true
         folder:
           type: string
         tags:

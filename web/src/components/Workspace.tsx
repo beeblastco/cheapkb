@@ -72,7 +72,7 @@ function WorkspaceContent({
   usage: UsageSummary | null;
 }): React.JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
-  // Lifted above DocumentsCard so the detail panel can color tags too.
+  // Lifted above DocumentsCard so the detail panel can edit tags too.
   const tagVocabulary = useTags(identity.token);
 
   useEffect(loadPostHog, []);
@@ -116,11 +116,21 @@ function WorkspaceContent({
           usage={usage}
         />
         <DocumentDialog
-          colorOf={tagVocabulary.colorOf}
           data={selectedDocumentData}
-          document={selectedDocument}
+          // The list row is live, so the sheet shows renames, retags and status changes.
+          document={
+            documents.find(
+              (document) =>
+                document.documentId === selectedDocument?.documentId,
+            ) ?? selectedDocument
+          }
           loading={loadingDocument}
+          notify={notify}
           onClose={closeDocument}
+          onDelete={deleteDocument}
+          setDocuments={setDocuments}
+          tagVocabulary={tagVocabulary}
+          token={identity.token}
         />
         <Notices notices={notices} onDismiss={dismissNotice} />
       </main>

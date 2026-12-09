@@ -54,6 +54,8 @@ import {
 // and authors share MAX_METADATA_BYTES of it, so the rest of a chunk's metadata fits.
 const MAX_FILTERABLE_METADATA_BYTES = 2048;
 export const MAX_METADATA_BYTES = 1200;
+// Upload and rename share the title limit.
+export const MAX_TITLE_LENGTH = 200;
 // A folder path rides on every vector as filterable metadata, so it is capped well under 2 KB.
 const MAX_FOLDER_BYTES = 512;
 const MAX_FOLDER_NAME_LENGTH = 100;

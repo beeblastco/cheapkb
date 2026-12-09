@@ -29,6 +29,7 @@
     "@aws-sdk/client-sqs": "^3.1184.0",
     "@aws-sdk/lib-dynamodb": "^3.1184.0",
     "@aws-sdk/s3-presigned-post": "^3.1184.0",
+    "@aws-sdk/s3-request-presigner": "^3.1187.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@pulumi/aws": "7.20.0",
     "@pulumi/pulumi": "^3.279.0",

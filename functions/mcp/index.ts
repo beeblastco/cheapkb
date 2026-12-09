@@ -35,6 +35,7 @@ import {
   dynamo,
   hashMcpKey,
   MAX_IMAGE_UPLOAD_BYTES,
+  MAX_TITLE_LENGTH,
   MAX_UPLOAD_BYTES,
   parseFolder,
   readMcpPermissions,
@@ -750,6 +751,28 @@ function registerWriteTools(
           withUser(event, caller, {
             pathParameters: { id: documentId },
             body: JSON.stringify({ tags: tags, folder: folder }),
+          }),
+        ),
+      ),
+  );
+  server.registerTool(
+    "rename_document",
+    {
+      title: "Rename document",
+      description:
+        "Change a document's title, which search results show. The file name stays the same.",
+      inputSchema: z.object({
+        documentId: z.string().describe("Document id"),
+        title: z.string().trim().min(1).max(MAX_TITLE_LENGTH),
+      }),
+      annotations: WRITE,
+    },
+    async ({ documentId, title }) =>
+      toToolResult(
+        await updateHandler(
+          withUser(event, caller, {
+            pathParameters: { id: documentId },
+            body: JSON.stringify({ title: title }),
           }),
         ),
       ),

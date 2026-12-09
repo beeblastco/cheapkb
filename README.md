@@ -67,12 +67,12 @@ defineMcp({
 
 Each agent gets its own named key, so making a new key never cuts off another agent. A key can be limited to one folder and has permissions, and an agent only sees the tools its key allows:
 
-| Permission        | Tools                                                                                                                                                                      |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| read (every key)  | `search`, `list_documents`, `get_document`; without a folder also `list_tags`, `get_usage`, `get_account`                                                                  |
-| write             | `add_document`, `create_upload`, `update_document`, `reindex_document`, `create_folder`, `move_documents`, `move_folder`; without a folder also `create_tag`, `update_tag` |
-| delete            | `delete_document`, `delete_folder`; without a folder also `delete_tag`                                                                                                     |
-| admin (no folder) | `list_keys`, `create_key`, `revoke_key`; with delete also `delete_all_data`                                                                                                |
+| Permission        | Tools                                                                                                                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| read (every key)  | `search`, `list_documents`, `get_document`; without a folder also `list_tags`, `get_usage`, `get_account`                                                                                     |
+| write             | `add_document`, `create_upload`, `update_document`, `rename_document`, `reindex_document`, `create_folder`, `move_documents`, `move_folder`; without a folder also `create_tag`, `update_tag` |
+| delete            | `delete_document`, `delete_folder`; without a folder also `delete_tag`                                                                                                                        |
+| admin (no folder) | `list_keys`, `create_key`, `revoke_key`; with delete also `delete_all_data`                                                                                                                   |
 
 New keys get read, write and delete unless you pick otherwise, and keys made before named keys keep exactly that. Admin is off by default: an agent with it, or text inside a document that steers it, can wipe the account or revoke your other keys, so give it only to agents you trust with that. A key an admin key makes never gets more than the admin key has, and `delete_all_data` needs both admin and delete plus `confirm: "delete all data"`. A folder key works only inside its folder and cannot move or delete the folder itself. `search` takes text, an image, or both. `add_document` refuses content you already stored under another name and takes files up to about 4 MB, since a Lambda request is capped at 6 MB and PDFs and images travel as base64; `create_upload` returns the web app's upload form for larger files.
 

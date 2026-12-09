@@ -152,6 +152,25 @@ describe("PATCH /documents/{id}", () => {
       expect(get.returnMetadata).toBe(true);
     });
 
+    it("renames the title in META and every vector, keeping the tags", async () => {
+      const response = await update(patchEvent({ title: "  Q3 plan  " }));
+
+      expect(response.statusCode).toBe(200);
+      expect(JSON.parse(response.body!)).toMatchObject({
+        title: "Q3 plan",
+        tags: ["old"],
+      });
+      const put = vectorsMock.commandCalls(PutVectorsCommand)[0].args[0].input;
+      expect(put.vectors![0].metadata).toMatchObject({
+        title: "Q3 plan",
+        tags: ["old"],
+        userId: "owner",
+      });
+      const meta = dynamoMock.commandCalls(UpdateCommand)[1].args[0].input;
+      expect(meta.ExpressionAttributeValues![":title"]).toBe("Q3 plan");
+      expect(meta.ExpressionAttributeValues![":tags"]).toEqual(["old"]);
+    });
+
     it("drops the tags key entirely when tags are cleared", async () => {
       await update(patchEvent({ tags: [] }));
 
@@ -288,8 +307,7 @@ describe("PATCH /documents/{id}", () => {
 
       const response = await editDocument(
         document,
-        ["old"],
-        "Projects/acme/",
+        { folder: "Projects/acme/", tags: ["old"], title: null },
         "Projects/acme/",
       );
 
@@ -326,8 +344,7 @@ describe("PATCH /documents/{id}", () => {
 
       const response = await editDocument(
         document,
-        ["old"],
-        "Projects/acme/",
+        { folder: "Projects/acme/", tags: ["old"], title: null },
         "Projects/acme/",
       );
 
@@ -680,6 +697,16 @@ describe("PATCH /documents/{id}", () => {
       expect(response.statusCode).toBe(400);
       expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     });
+
+    it.each([[""], ["   "], [7], ["x".repeat(201)]])(
+      "rejects the title %j",
+      async (title) => {
+        const response = await update(patchEvent({ title: title }));
+
+        expect(response.statusCode).toBe(400);
+        expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+      },
+    );
 
     it("rejects tags that are not strings", async () => {
       const response = await update(patchEvent({ tags: [1, 2] }));

@@ -163,7 +163,8 @@ export default $config({
       corsRules: [
         {
           allowedHeaders: ["*"],
-          allowedMethods: ["POST"],
+          // GET lets the web app read a previewed file through its signed link.
+          allowedMethods: ["GET", "POST"],
           allowedOrigins: [web.url],
           exposeHeaders: ["ETag"],
           maxAgeSeconds: 3600,
@@ -634,12 +635,18 @@ export default $config({
       runtime: "nodejs22.x",
       timeout: "10 seconds",
       memory: "128 MB",
-      description: "Get a single document with its chunk details",
+      description:
+        "Get a single document with its chunk details and a file preview link",
       environment: baseEnv,
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:Query"],
           resources: [table.arn],
+        },
+        // Signs the short-lived preview link; the handler checks ownership first.
+        {
+          actions: ["s3:GetObject"],
+          resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
       ],
       transform: {
@@ -732,7 +739,8 @@ export default $config({
       runtime: "nodejs22.x",
       timeout: "60 seconds",
       memory: "256 MB",
-      description: "Update document tags and folder in metadata and vectors",
+      description:
+        "Update document title, tags and folder in metadata and vectors",
       environment: baseEnv,
       permissions: [
         {
