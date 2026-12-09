@@ -5,6 +5,19 @@
 @import "@fontsource-variable/inter";
 
 @custom-variant dark (&:is(.dark *));
+/* Touch phones and tablets, where the main actions sit in a bar at the bottom. */
+@custom-variant thumb (@media (hover: none) and (width < 64rem));
+
+/* The bottom bar clears the phone's home indicator; content ends above the bar. */
+@utility pb-safe {
+  padding-bottom: max(--spacing(3), env(safe-area-inset-bottom));
+}
+
+@utility mb-bar {
+  margin-bottom: calc(
+    --spacing(11) + max(--spacing(3), env(safe-area-inset-bottom))
+  );
+}
 
 @theme inline {
   --font-sans: "Inter Variable", sans-serif;
@@ -17,7 +30,7 @@
   --color-popover-foreground: oklch(0.985 0.001 106.423);
   --color-primary: oklch(0.473 0.137 46.201);
   --color-primary-foreground: oklch(0.987 0.022 95.277);
-  --color-secondary: oklch(0.274 0.006 286.033);
+  --color-secondary: oklch(0.274 0.007 34.298);
   --color-secondary-foreground: oklch(0.985 0 0);
   --color-muted: oklch(0.268 0.007 34.298);
   --color-muted-foreground: oklch(0.709 0.01 56.259);
@@ -34,6 +47,8 @@
   --animate-accordion-up: accordion-up 0.2s ease-out;
   /* A document row that just finished indexing flashes the brand color once. */
   --animate-land: land 0.7s ease-out;
+  /* A pinned cell covers scrolled columns, so its flash starts from an opaque color. */
+  --animate-land-pinned: land-pinned 0.7s ease-out;
 
   @keyframes land {
     from {
@@ -41,6 +56,16 @@
         in oklch,
         var(--color-primary) 40%,
         transparent
+      );
+    }
+  }
+
+  @keyframes land-pinned {
+    from {
+      background-color: color-mix(
+        in oklch,
+        var(--color-primary) 40%,
+        var(--color-card)
       );
     }
   }
@@ -146,8 +171,14 @@
     @apply bg-background text-foreground;
   }
 
+  /* Scrolls focused rows clear of the bottom bar on touch phones and tablets. */
   html {
     @apply font-sans;
+    @variant thumb {
+      scroll-padding-bottom: calc(
+        --spacing(14) + max(--spacing(3), env(safe-area-inset-bottom))
+      );
+    }
   }
 }
 
@@ -169,8 +200,8 @@
   --popover-foreground: oklch(0.147 0.004 49.25);
   --primary: oklch(0.555 0.163 48.998);
   --primary-foreground: oklch(0.987 0.022 95.277);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --secondary: oklch(0.97 0.001 106.424);
+  --secondary-foreground: oklch(0.216 0.006 56.043);
   --muted: oklch(0.97 0.001 106.424);
   --muted-foreground: oklch(0.553 0.013 58.071);
   --accent: oklch(0.97 0.001 106.424);
@@ -232,7 +263,7 @@
   --popover-foreground: oklch(0.985 0.001 106.423);
   --primary: oklch(0.473 0.137 46.201);
   --primary-foreground: oklch(0.987 0.022 95.277);
-  --secondary: oklch(0.274 0.006 286.033);
+  --secondary: oklch(0.274 0.007 34.298);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.268 0.007 34.298);
   --muted-foreground: oklch(0.709 0.01 56.259);

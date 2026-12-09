@@ -31,6 +31,10 @@ const MAX_METADATA_BYTES = 1200;
 export const MAX_PROCESSING_DOCUMENTS = 10;
 // Built once: toLocaleString with options builds a new formatter on every call.
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+});
 const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
@@ -228,7 +232,7 @@ export async function updateDocumentTags(
   token: string,
   documentId: string,
   tags: string[],
-): Promise<string[]> {
+): Promise<{ tags: string[]; updatedAt?: string }> {
   const data = await apiCall(
     token,
     "PATCH",
@@ -236,7 +240,10 @@ export async function updateDocumentTags(
     { tags: tags },
   );
 
-  return Array.isArray(data.tags) ? (data.tags as string[]) : [];
+  return {
+    tags: Array.isArray(data.tags) ? (data.tags as string[]) : [],
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : undefined,
+  };
 }
 
 /** Changes a tag's color and returns the updated tag. */
@@ -323,7 +330,7 @@ export function countProcessingDocuments(documents: Document[]): number {
   return documents.filter((document) => document.inFlight).length;
 }
 
-/** The table shows the date only; the details sheet adds the time. */
+/** Settings shows the date only; the document details add the time. */
 export function formatDate(
   value: string | undefined,
   withTime = false,
@@ -334,6 +341,28 @@ export function formatDate(
   if (Number.isNaN(date.getTime())) return "Invalid Date";
 
   return withTime ? DATE_TIME_FORMAT.format(date) : DATE_FORMAT.format(date);
+}
+
+/** Table date: time since for the last week, then the date, with the year only when
+ * it is not this year's, or "" when missing. `now` comes from useNowMinute. */
+export function formatRelativeDate(
+  value: string | undefined,
+  now: number,
+): string {
+  const time = Date.parse(value ?? "");
+  if (Number.isNaN(time)) return "";
+  const minutes = Math.floor((now - time) / 60_000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const date = new Date(time);
+
+  return date.getFullYear() === new Date(now).getFullYear()
+    ? SHORT_DATE_FORMAT.format(date)
+    : DATE_FORMAT.format(date);
 }
 
 /** Returns the file's MIME type, falling back to its extension. */
@@ -387,10 +416,20 @@ export function getStatusBadgeVariant(
   status: string,
 ): React.ComponentProps<typeof Badge>["variant"] {
   if (status === "FAILED") return "destructive";
-  if (status === "EMBEDDED") return "default";
-  if (isActiveStatus(status) || status === "DELETING") return "secondary";
+  // A staged file waits on the Sync button, so it shares the primary color.
+  if (status === "READY") return "default";
+  if (status === "EMBEDDED") return "outline";
 
-  return "outline";
+  return "secondary";
+}
+
+/** Sentence-case label for a document or staged upload status. EMBEDDED reads
+ * "Indexed" like its tab; pipeline steps keep their own name, such as "Parsing". */
+export function getStatusLabel(status: string): string {
+  if (status === "EMBEDDED") return "Indexed";
+  if (status === "EXTRACTING") return "Reading";
+
+  return status.charAt(0) + status.slice(1).toLowerCase();
 }
 
 /** Builds the header profile (name, initials, email, picture) from the token. */

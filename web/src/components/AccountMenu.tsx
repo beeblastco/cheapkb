@@ -1,5 +1,6 @@
 import type { SettingsTab } from "@/components/SettingsDialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -16,7 +17,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getUserProfile } from "@/lib/client";
-import type { ShooIdentity } from "@/lib/types";
+import type { ShooIdentity, UsageSummary } from "@/lib/types";
+import { formatPercent } from "@/lib/utils";
 import {
   HelpCircle,
   LogOut,
@@ -40,16 +42,18 @@ const POLICIES = {
   },
 } as const;
 
-/** Avatar menu at the end of the documents toolbar. Opens Settings on a tab, the
- * policy dialogs, help, and sign-out. */
+/** Avatar menu in the documents toolbar. Shows plan usage and opens Settings on a tab,
+ * the policy dialogs, help, and sign-out. */
 export function AccountMenu({
   identity,
   onOpenSettings,
   onSignOut,
+  usage,
 }: {
   identity: ShooIdentity;
   onOpenSettings: (tab: SettingsTab) => void;
   onSignOut: () => void;
+  usage: UsageSummary | null;
 }): React.JSX.Element {
   const [policy, setPolicy] = useState<keyof typeof POLICIES | null>(null);
   const profile = getUserProfile(identity);
@@ -60,8 +64,9 @@ export function AccountMenu({
         <DropdownMenuTrigger
           aria-label="Account menu"
           className="cursor-pointer"
+          render={<Button size="icon-sm" variant="ghost" />}
         >
-          <Avatar size="sm">
+          <Avatar>
             {profile.picture ? (
               <AvatarImage alt={profile.name} src={profile.picture} />
             ) : null}
@@ -76,6 +81,12 @@ export function AccountMenu({
                 <span className="truncate font-normal text-muted-foreground">
                   {profile.email || "Google account"}
                 </span>
+                {usage ? (
+                  <span className="truncate font-normal text-muted-foreground">
+                    {formatPercent(usage.pctUsed)} of {usage.planLabel} plan
+                    used
+                  </span>
+                ) : null}
               </div>
             </DropdownMenuLabel>
             <DropdownMenuItem onClick={() => onOpenSettings("usage")}>

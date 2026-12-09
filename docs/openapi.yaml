@@ -852,6 +852,14 @@ components:
         inFlight:
           type: boolean
           description: GET /documents only. True while the document counts toward the 10 documents one account can process at once.
+        sizeBytes:
+          type: integer
+          nullable: true
+          description: GET /documents only. Size of the stored file in bytes; null until the upload lands.
+        chunkCount:
+          type: integer
+          nullable: true
+          description: GET /documents only. Number of search chunks; null until the document is chunked.
 
     DocumentDetailResponse:
       type: object

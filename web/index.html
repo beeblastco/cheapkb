@@ -2,7 +2,10 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
+    />
     <meta name="color-scheme" content="dark" />
     <meta
       http-equiv="Content-Security-Policy"
@@ -15,12 +18,12 @@
          It hides once React renders into #root, and matches the card header's brand row. -->
     <style>
       html {
-        background: oklch(0.141 0.005 285.823);
+        background: oklch(0.147 0.004 49.25);
       }
       #boot {
         position: fixed;
         inset: 12px 12px 0;
-        padding: 24px 24px 0;
+        padding: 16px 16px 0;
         border-radius: 36.4px 36.4px 0 0;
         background: oklch(0.216 0.006 56.043);
         box-shadow:
@@ -44,7 +47,9 @@
     </style>
   </head>
 
-  <body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased scheme-dark">
+  <body
+    class="min-h-screen bg-background text-foreground antialiased scheme-dark"
+  >
     <div id="root"></div>
     <div id="boot" aria-hidden="true">
       <div>

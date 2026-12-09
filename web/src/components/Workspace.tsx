@@ -83,10 +83,9 @@ function WorkspaceContent({
               identity={identity}
               onOpenSettings={setSettingsTab}
               onSignOut={signOut}
+              usage={usage}
             />
           }
-          usage={usage}
-          onOpenUsage={() => setSettingsTab("usage")}
           documents={documents}
           loading={loadingDocuments}
           token={identity.token}

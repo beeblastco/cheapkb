@@ -74,6 +74,9 @@ export interface Document {
   dedupeKey?: string;
   // Set by GET /documents: the upload cap counts this document as processing.
   inFlight?: boolean;
+  // Set by GET /documents: stored file size and chunk count, null before ingest and chunking.
+  sizeBytes?: number | null;
+  chunkCount?: number | null;
 }
 
 export interface DocumentRow {

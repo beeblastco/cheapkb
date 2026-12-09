@@ -454,7 +454,7 @@ function Guest({ onSignIn }: { onSignIn: () => void }): React.JSX.Element {
 
   return (
     <main className="flex min-h-dvh flex-col px-3 pt-3">
-      <Card className="flex-1" variant="page">
+      <Card className="flex-1" size="sm" variant="page">
         <CardHeader>
           <div className="flex h-9 items-center gap-2">
             <img alt="" className="size-6" src="/icon.svg" />

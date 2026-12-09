@@ -50,6 +50,8 @@ export async function handler(
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
     inFlight: isDocumentInFlight(doc, nowMs),
+    sizeBytes: doc.countedBytes ?? null,
+    chunkCount: doc.chunkCount ?? null,
   }));
 
   return {

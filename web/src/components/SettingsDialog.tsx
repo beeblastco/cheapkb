@@ -39,7 +39,7 @@ const LANGUAGES = { shell: shell, typescript: typescript };
 export type SettingsTab = "usage" | "agent" | "account";
 
 /** Settings dialog with usage, MCP agent connection and account data tabs.
- * App opens it from the account menu and the usage line in the documents footer. */
+ * App opens it from the account menu's Settings item. */
 export function SettingsDialog({
   tab,
   usage,

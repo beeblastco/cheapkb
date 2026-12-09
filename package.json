@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "sst dev",
     "build": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "LC_ALL=en_US.UTF-8 TZ=UTC vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "oxlint --report-unused-disable-directives-severity=error",
