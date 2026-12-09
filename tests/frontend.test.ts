@@ -17,6 +17,12 @@ import {
   validateUploadFile,
 } from "../web/src/lib/client";
 
+import {
+  folderCounts,
+  folderPaths,
+  parentOf,
+  validateFolderName,
+} from "../web/src/lib/folders";
 import type { Document } from "../web/src/lib/types";
 import { formatPercent } from "../web/src/lib/utils";
 
@@ -246,7 +252,7 @@ describe("frontend", () => {
 
       expect(validateUploadFile(file)).toBe("Image exceeds the 5 MB limit");
       await expect(
-        uploadDocument("token", file, { title: "Large" }, vi.fn()),
+        uploadDocument("token", file, { title: "Large" }, "", vi.fn()),
       ).rejects.toThrow("Image exceeds the 5 MB limit");
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -269,12 +275,21 @@ describe("frontend", () => {
       });
 
       await expect(
-        uploadDocument("token", file, { title: "File" }, vi.fn()),
+        uploadDocument(
+          "token",
+          file,
+          { title: "File" },
+          "reports/2026/",
+          vi.fn(),
+        ),
       ).resolves.toBe("doc-1");
-      // The upload request carries the SHA-256 of "hello" for the duplicate check.
-      expect(JSON.parse(fetchMock.mock.calls[0][1].body).contentSha256).toBe(
+      // The upload request carries the SHA-256 of "hello" for the duplicate check, and the
+      // folder the file lands in.
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(body.contentSha256).toBe(
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
       );
+      expect(body.folder).toBe("reports/2026/");
       expect(fetchMock).toHaveBeenNthCalledWith(
         2,
         "https://storage.example.com",
@@ -302,7 +317,7 @@ describe("frontend", () => {
       });
 
       await expect(
-        uploadDocument("token", file, { title: "File" }, vi.fn()),
+        uploadDocument("token", file, { title: "File" }, "", vi.fn()),
       ).rejects.toMatchObject({
         message: "Failed to upload file to S3",
         documentId: "doc-1",
@@ -333,6 +348,7 @@ describe("frontend", () => {
             title: ` ${"t".repeat(250)} `,
             year: 12,
           },
+          "",
           vi.fn(),
         ),
       ).rejects.toThrow();
@@ -364,6 +380,7 @@ describe("frontend", () => {
             tags: ["research"],
             title: "Title",
           },
+          "",
           vi.fn(),
         ),
       ).rejects.toThrow();
@@ -395,9 +412,47 @@ describe("frontend", () => {
       });
 
       await expect(
-        uploadDocument("token", file, { title: "File" }, vi.fn()),
+        uploadDocument("token", file, { title: "File" }, "", vi.fn()),
       ).rejects.toThrow("Failed to upload file to S3");
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("folders", () => {
+    it("lists every folder with its parents, each right before its children", () => {
+      const documents = [
+        { documentId: "1", folder: "projects/team/" },
+        { documentId: "2", folder: "b/", movingTo: "" },
+        { documentId: "3" },
+        { documentId: "4", folder: "projects/", movingTo: "a b/x/" },
+      ] as Document[];
+      expect(folderPaths(documents, ["projects/clients/acme/", "b/"])).toEqual([
+        "a b/",
+        "a b/x/",
+        "b/",
+        "projects/",
+        "projects/clients/",
+        "projects/clients/acme/",
+        "projects/team/",
+      ]);
+      // A move counts where it is going, so the top level holds documents 2 and 3.
+      expect(Object.fromEntries(folderCounts(documents))).toEqual({
+        "": 4,
+        "a b/": 1,
+        "a b/x/": 1,
+        "projects/": 1,
+        "projects/team/": 1,
+      });
+      expect(parentOf("projects/team/")).toBe("projects/");
+      expect(parentOf("projects/")).toBe("");
+    });
+
+    it("refuses folder names the API refuses", () => {
+      expect(validateFolderName("  ")).toBe("Enter a name.");
+      expect(validateFolderName("a/b")).toBe("Names can't contain /.");
+      expect(validateFolderName("..")).toBe("Pick another name.");
+      expect(validateFolderName("a".repeat(101))).toBe("Up to 100 characters.");
+      expect(validateFolderName(` ${"a".repeat(100)} `)).toBe("");
     });
   });
 

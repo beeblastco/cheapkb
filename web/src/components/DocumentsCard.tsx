@@ -1,3 +1,10 @@
+import {
+  DeleteFolderDialog,
+  type FolderAction,
+  FolderNameDialog,
+  FolderPanel,
+  FolderTree,
+} from "@/components/Folders";
 import { TagBadge } from "@/components/TagBadge";
 import { TagPicker } from "@/components/TagPicker";
 import {
@@ -57,10 +64,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useMoveDrag } from "@/hooks/use-move-drag";
 import { useNowMinute } from "@/hooks/use-now-minute";
 import type { TagVocabulary } from "@/hooks/use-tags";
 import {
   countProcessingDocuments,
+  createFolder,
+  deleteFolder,
   extractMetadata,
   formatRelativeDate,
   getFileMimeType,
@@ -68,11 +78,20 @@ import {
   getStatusLabel,
   isActiveStatus,
   MAX_PROCESSING_DOCUMENTS,
+  moveToFolder,
   updateDocumentTags,
   uploadDocument,
   validateUploadFile,
   writePendingDocuments,
 } from "@/lib/client";
+import {
+  folderCounts,
+  folderName,
+  folderPaths,
+  parentOf,
+  placedIn,
+  withAncestors,
+} from "@/lib/folders";
 import { posthog } from "@/lib/posthog";
 import type { Document, Tag, TagColor, UploadQueueItem } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
@@ -131,6 +150,8 @@ const VISIBLE_TAGS = 3;
 const ROW_TOOLTIP = TooltipPrimitive.createHandle<string>();
 const BULK_DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
+// How long a folder that took a move glows, as long as a row's landing flash.
+const LANDED_MS = 700;
 // A file waiting under the processing cap keeps its state, so this line is its only sign.
 const WAITING_FOR_SLOT = "Waiting for a processing slot";
 const PROCESSING_POLL_MS = 5000;
@@ -221,17 +242,28 @@ const DOCUMENT_COLUMNS: ColumnDef<typeof TABLE_FEATURES, DocumentTableRow>[] = [
 // Rows get stable props, so a poll or keystroke re-renders only the rows that changed.
 const MemoDocumentRow = memo(DocumentRow);
 const MemoUploadRow = memo(UploadRow);
+// The folder views skip a render when only the search, selection or rows changed.
+const MemoDeleteFolderDialog = memo(DeleteFolderDialog);
+const MemoFolderNameDialog = memo(FolderNameDialog);
+const MemoFolderPanel = memo(FolderPanel);
+const MemoFolderTree = memo(FolderTree);
 
 type DocumentTableRow =
   | { document: Document; kind: "document" }
   | { item: UploadQueueItem; kind: "upload" };
+// What a drag or a cut moves: chosen documents, or a folder with everything under it.
+type MovePayload = { documentIds: string[] } | { from: string };
+// A dropped file and the folders it sat in under what was dropped, "a/b/" or "".
+type DroppedFile = { dir: string; file: File };
 type StatusFilter = (typeof STATUS_FILTERS)[number]["value"];
 
 /** The whole workspace: one toolbar with status filters, search, upload actions and
- * the account menu, and the documents table, which loads more rows as you scroll. */
+ * the account menu, the folder tree (a folder panel on smaller screens), and the documents
+ * table, which lists the open folder and everything under it and loads more as you scroll. */
 export function DocumentsCard({
   accountMenu,
   documents,
+  folders,
   loading,
   token,
   setDocuments,
@@ -246,6 +278,8 @@ export function DocumentsCard({
 }: {
   accountMenu: React.ReactNode;
   documents: Document[];
+  // The empty folders the API lists; folders with documents come from the documents.
+  folders: string[];
   loading: boolean;
   token: string;
   setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
@@ -292,6 +326,15 @@ export function DocumentsCard({
   const [editingDocumentId, setEditingDocumentId] = useState<string | null>(
     null,
   );
+  // The folder the table lists, with everything under it; "" is every document.
+  const [openFolder, setOpenFolder] = useState("");
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  // The folder that just took a move, which glows once.
+  const [landedFolder, setLandedFolder] = useState<string | null>(null);
+  // Documents cut with ⌘X, waiting for ⌘V in another folder.
+  const [cut, setCut] = useState<string[]>([]);
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -299,6 +342,8 @@ export function DocumentsCard({
   const tableArea = useRef<HTMLDivElement>(null);
   const documentsRef = useRef(documents);
   const itemsRef = useRef(items);
+  const openFolderRef = useRef(openFolder);
+  const selectedIdsRef = useRef<string[]>([]);
   // Files a Sync worker is sending right now; removing one could no longer stop it.
   const uploadingRef = useRef(new Set<string>());
   const syncingRef = useRef(false);
@@ -310,6 +355,10 @@ export function DocumentsCard({
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
+
+  useEffect(() => {
+    openFolderRef.current = openFolder;
+  }, [openFolder]);
 
   const handleUpdateDocumentTags = useCallback(
     async (documentId: string, nextTags: string[]): Promise<void> => {
@@ -398,10 +447,15 @@ export function DocumentsCard({
     });
   }, []);
 
+  // Files land in the open folder; a dropped folder keeps its subfolders under it.
   const addFiles = useCallback(
-    async (files: File[]): Promise<void> => {
+    async (dropped: DroppedFile[]): Promise<void> => {
       if (syncingRef.current) return;
-      const supportedFiles = files.filter((file) =>
+      const files = dropped.map(({ dir, file }) => ({
+        file: file,
+        folder: openFolderRef.current + dir,
+      }));
+      const supportedFiles = files.filter(({ file }) =>
         SUPPORTED_EXTENSIONS.some((extension) =>
           file.name.toLowerCase().endsWith(extension),
         ),
@@ -413,7 +467,7 @@ export function DocumentsCard({
         );
       }
       const validFiles = supportedFiles.filter(
-        (file) => !validateUploadFile(file),
+        ({ file }) => !validateUploadFile(file),
       );
       const oversized = supportedFiles.length - validFiles.length;
       if (oversized > 0) {
@@ -426,18 +480,19 @@ export function DocumentsCard({
       const existing = new Set(
         itemsRef.current.map(
           (item) =>
-            `${item.file.name}:${item.file.size}:${item.file.lastModified}`,
+            `${item.folder}:${item.file.name}:${item.file.size}:${item.file.lastModified}`,
         ),
       );
       const queued: UploadQueueItem[] = [];
-      for (const file of validFiles) {
-        const fingerprint = `${file.name}:${file.size}:${file.lastModified}`;
+      for (const { file, folder } of validFiles) {
+        const fingerprint = `${folder}:${file.name}:${file.size}:${file.lastModified}`;
         if (existing.has(fingerprint)) continue;
         existing.add(fingerprint);
         queued.push({
           authors: "",
           error: "",
           file: file,
+          folder: folder,
           id: crypto.randomUUID(),
           progress: "Reading metadata",
           state: "EXTRACTING",
@@ -498,7 +553,12 @@ export function DocumentsCard({
       event.preventDefault();
       dragDepth.current = 0;
       setDragging(false);
-      void addFiles(Array.from(event.dataTransfer.files));
+      // Entries must be read during the event; the drop's items are gone after it.
+      const entries = Array.from(event.dataTransfer.items).map((item) =>
+        item.webkitGetAsEntry(),
+      );
+      const files = Array.from(event.dataTransfer.files);
+      void readDrop(entries, files).then(addFiles);
     }
 
     window.addEventListener("dragenter", dragEnter);
@@ -515,15 +575,37 @@ export function DocumentsCard({
 
   // Filters in a background render, so typing never waits on the table.
   const deferredQuery = useDeferredValue(query);
+  // Keyed by their contents, so a poll that changes no folder or count renders no folder view.
+  const folderKey = useMemo(
+    () => folderPaths(documents, folders).join("\n"),
+    [documents, folders],
+  );
+  const folderList = useMemo(
+    () => (folderKey ? folderKey.split("\n") : []),
+    [folderKey],
+  );
+  const countsKey = useMemo(
+    () => JSON.stringify([...folderCounts(documents)]),
+    [documents],
+  );
+  const counts = useMemo(
+    () => new Map<string, number>(JSON.parse(countsKey)),
+    [countsKey],
+  );
+  // The open folder lists everything under it, as search and agent keys do.
   const allRows = useMemo<DocumentTableRow[]>(
     () => [
-      ...items.map((item) => ({ item: item, kind: "upload" as const })),
-      ...documents.map((document) => ({
-        document: document,
-        kind: "document" as const,
-      })),
+      ...items
+        .filter((item) => item.folder.startsWith(openFolder))
+        .map((item) => ({ item: item, kind: "upload" as const })),
+      ...documents
+        .filter((document) => placedIn(document).startsWith(openFolder))
+        .map((document) => ({
+          document: document,
+          kind: "document" as const,
+        })),
     ],
-    [documents, items],
+    [documents, items, openFolder],
   );
   // Counts follow the search, so each tab shows how many rows it would list.
   const statusCounts = useMemo(() => {
@@ -618,6 +700,145 @@ export function DocumentsCard({
   ).length;
   // The first fetch says so instead of showing "0 documents" before it lands.
   const firstLoad = loading && !documents.length && !items.length;
+  const {
+    drag,
+    startDrag,
+    target: dropTarget,
+  } = useMoveDrag<MovePayload>(endMove, liftMove);
+  // Rows being dragged or cut dim until they land or the move is dropped.
+  const dimmed = new Set([
+    ...cut,
+    ...(drag && "documentIds" in drag.payload ? drag.payload.documentIds : []),
+  ]);
+
+  useEffect(() => {
+    selectedIdsRef.current = selectedDocumentIds;
+  });
+
+  // ⌘X cuts the selected documents and ⌘V moves them into the open folder; Escape drops the cut.
+  useEffect(() => {
+    function key(event: KeyboardEvent): void {
+      const target = event.target as Element | null;
+      // Typing and open dialogs keep their own keys.
+      if (
+        target?.closest(
+          "input, textarea, [contenteditable=true], [role=dialog], [role=alertdialog]",
+        )
+      ) {
+        return;
+      }
+      if (event.key === "Escape" && cut.length) return setCut([]);
+      if (!(event.metaKey || event.ctrlKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "x" && selectedIdsRef.current.length) {
+        event.preventDefault();
+        setCut(selectedIdsRef.current);
+      }
+      if (key === "v" && cut.length) {
+        event.preventDefault();
+        setCut([]);
+        void moveDocuments(cut, openFolderRef.current);
+      }
+    }
+    // Captured, since a row's checkbox stops its keys from bubbling to the row.
+    window.addEventListener("keydown", key, { capture: true });
+    return () => window.removeEventListener("keydown", key, { capture: true });
+  });
+
+  // Drags the selection when the row is in it, or else just that row.
+  const beginRowDrag = useCallback(
+    (event: React.PointerEvent, held: Document): void => {
+      const selected = selectedIdsRef.current;
+      const documentIds = selected.includes(held.documentId)
+        ? selected
+        : [held.documentId];
+      startDrag(
+        event,
+        { documentIds: documentIds },
+        documentIds.length === 1
+          ? held.title || held.documentId
+          : `${documentIds.length} documents`,
+      );
+    },
+    [selectedIdsRef, startDrag],
+  );
+
+  const beginFolderDrag = useCallback(
+    (event: React.PointerEvent, path: string): void => {
+      startDrag(event, { from: path }, folderName(path));
+    },
+    [startDrag],
+  );
+
+  const expandFolder = useCallback((path: string, expand: boolean): void => {
+    setExpanded((current) =>
+      expand
+        ? [...current, path]
+        : current.filter((open) => !open.startsWith(path)),
+    );
+  }, []);
+
+  // The glow plays once; a folder not on screen when it lands just skips it.
+  useEffect(() => {
+    if (!landedFolder) return;
+    const timer = window.setTimeout(() => setLandedFolder(null), LANDED_MS);
+    return () => window.clearTimeout(timer);
+  }, [landedFolder]);
+
+  // The folder views get stable callbacks that run the latest render's handlers.
+  const folderHandlers = useRef({
+    addFolder: addFolder,
+    moveFolder: moveFolder,
+    openFolderAt: openFolderAt,
+    removeFolder: removeFolder,
+  });
+  useEffect(() => {
+    folderHandlers.current = {
+      addFolder: addFolder,
+      moveFolder: moveFolder,
+      openFolderAt: openFolderAt,
+      removeFolder: removeFolder,
+    };
+  });
+
+  const closeFolderAction = useCallback((): void => setFolderAction(null), []);
+
+  const confirmDeleteFolder = useCallback(
+    (path: string): void => {
+      void folderHandlers.current.removeFolder(path);
+    },
+    [folderHandlers],
+  );
+
+  // The panel closes for the dialog it opens.
+  const panelAction = useCallback((action: FolderAction): void => {
+    setPanelOpen(false);
+    setFolderAction(action);
+  }, []);
+
+  const openAt = useCallback(
+    (path: string): void => folderHandlers.current.openFolderAt(path),
+    [folderHandlers],
+  );
+
+  // A drag keeps the panel up until it drops.
+  const changePanelOpen = useCallback(
+    (next: boolean): void => {
+      if (!drag) setPanelOpen(next);
+    },
+    [drag],
+  );
+
+  const submitFolderName = useCallback(
+    async (path: string): Promise<void> => {
+      if (folderAction?.kind === "rename") {
+        await folderHandlers.current.moveFolder(folderAction.path, path);
+      } else {
+        await folderHandlers.current.addFolder(path);
+      }
+    },
+    [folderAction, folderHandlers],
+  );
 
   // A tap outside the open row actions closes them, unless it lands in a popup layer
   // (a dialog or sheet they opened, or its tag picker).
@@ -635,6 +856,42 @@ export function DocumentsCard({
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
   }, [actionsRowId]);
+
+  /** Creates an empty folder from the name dialog and shows it in the tree. */
+  async function addFolder(path: string): Promise<void> {
+    await createFolder(token, path);
+    setExpanded((current) => [...current, ...withAncestors(parentOf(path))]);
+    await loadDocuments(false);
+  }
+
+  /** Deletes a folder with everything in it, from its delete confirm. Its documents show
+   * Deleting until the next poll drops them. */
+  async function removeFolder(path: string): Promise<void> {
+    setFolderAction(null);
+    if (openFolder.startsWith(path)) setOpenFolder(parentOf(path));
+    const now = new Date().toISOString();
+    // The new updatedAt keeps the mark through polls until the server lists it, as a single delete does.
+    setDocuments((current) =>
+      current.map((document) =>
+        placedIn(document).startsWith(path)
+          ? { ...document, lastError: null, status: "DELETING", updatedAt: now }
+          : document,
+      ),
+    );
+    // Staged files bound for the folder go with it; one already sending finishes.
+    itemsRef.current = itemsRef.current.filter(
+      (item) =>
+        !item.folder.startsWith(path) || uploadingRef.current.has(item.id),
+    );
+    setItems(itemsRef.current);
+    try {
+      await deleteFolder(token, path);
+    } catch (error) {
+      notify("Couldn't delete the folder", (error as Error).message);
+    }
+    await loadDocuments(false);
+    onUsageChange();
+  }
 
   /** Deletes the selected documents and drops the selected staged uploads. Wired to the
    * bulk delete confirm. */
@@ -710,6 +967,7 @@ export function DocumentsCard({
     setSyncLeft(pending.length);
     let succeeded = 0;
     let failed = 0;
+    const failures: Array<{ code?: string; message: string }> = [];
 
     let nextIndex = 0;
     let uploading = 0;
@@ -787,12 +1045,14 @@ export function DocumentsCard({
                 title: item.title.trim() || item.file.name,
                 year: Number(item.year) || undefined,
               },
+              item.folder,
               (progress) => updateItem(item.id, { progress: progress }),
             );
             const now = new Date().toISOString();
             const queued: Document = {
               createdAt: now,
               documentId: documentId,
+              folder: item.folder,
               inFlight: true,
               mimeType: getFileMimeType(item.file),
               status: "QUEUED",
@@ -854,6 +1114,7 @@ export function DocumentsCard({
               progress: "Sync failed",
               state: "FAILED",
             });
+            failures.push({ code: code, message: message });
             failed += 1;
             setSyncLeft((left) => left - 1);
           } finally {
@@ -869,12 +1130,129 @@ export function DocumentsCard({
     setSyncing(false);
     await loadDocuments();
     onUsageChange();
-    if (failed) {
+    // A file already stored is refused with where the stored copy is, so the notice says it.
+    const duplicates = failures
+      .filter((failure) => failure.code === "DUPLICATE_CONTENT")
+      .map((failure) => failure.message);
+    if (duplicates.length) {
       notify(
-        "Sync failed",
-        `${succeeded} synced, ${failed} failed. See the rows for details.`,
+        "Already uploaded",
+        duplicates.length === 1
+          ? `${duplicates[0]}.`
+          : `${duplicates[0]}, and ${duplicates.length - 1} more files are already stored. See the rows for where.`,
       );
     }
+    if (failed > duplicates.length) {
+      notify(
+        "Sync failed",
+        `${succeeded} synced, ${failed - duplicates.length} failed. See the rows for details.`,
+      );
+    }
+  }
+
+  /** Moves a drop onto a folder: documents into it, or a dragged folder under it. */
+  function endMove(payload: MovePayload, folder: string | null): void {
+    setPanelOpen(false);
+    if (folder === null) return;
+    if ("documentIds" in payload) {
+      void moveDocuments(payload.documentIds, folder);
+      return;
+    }
+    const to = `${folder}${folderName(payload.from)}/`;
+    // A folder cannot go into itself, and dropping it on its own parent changes nothing.
+    if (folder.startsWith(payload.from) || to === payload.from) return;
+    moveFolder(payload.from, to).catch((error: Error) =>
+      notify("Couldn't move the folder", error.message),
+    );
+  }
+
+  /** Below lg there is no tree, so lifting a row raises the folder panel as drop targets: under
+   * the thumb on touch, below the folder button with a mouse. */
+  function liftMove(): void {
+    if (window.matchMedia("(width < 64rem)").matches) setPanelOpen(true);
+  }
+
+  /** Moves documents into a folder. They show Moving at once; the folder glows when the
+   * API takes the move, and the rows return where they were when it refuses. */
+  async function moveDocuments(
+    documentIds: string[],
+    to: string,
+  ): Promise<void> {
+    const moving = documentsRef.current.filter(
+      (document) =>
+        documentIds.includes(document.documentId) &&
+        document.status !== "DELETING" &&
+        placedIn(document) !== to,
+    );
+    if (!moving.length) return;
+    const ids = moving.map((document) => document.documentId);
+    const before = new Map(
+      moving.map((document) => [document.documentId, document.movingTo]),
+    );
+    setDocuments((current) =>
+      current.map((document) =>
+        ids.includes(document.documentId)
+          ? { ...document, movingTo: to }
+          : document,
+      ),
+    );
+    setRowSelection({});
+    try {
+      await moveToFolder(token, { documentIds: ids }, to);
+      setLandedFolder(to);
+    } catch (error) {
+      setDocuments((current) =>
+        current.map((document) =>
+          before.has(document.documentId)
+            ? { ...document, movingTo: before.get(document.documentId) }
+            : document,
+        ),
+      );
+      notify("Couldn't move", (error as Error).message);
+    }
+    // No reload here: the list's index trails a move, so it would put the rows back for a
+    // moment. Their movingTo keeps the app polling until they land.
+  }
+
+  /** Moves or renames a folder with everything under it, keeping the open folder and the tree
+   * on it. Throws the API's refusal, so the rename dialog can show it. */
+  async function moveFolder(from: string, to: string): Promise<void> {
+    await moveToFolder(token, { from: from }, to);
+    const rebase = (path: string): string =>
+      path.startsWith(from) ? to + path.slice(from.length) : path;
+    const holdsDocuments = documentsRef.current.some((document) =>
+      placedIn(document).startsWith(from),
+    );
+    // Staged files follow the folder, so they upload to its new path.
+    itemsRef.current = itemsRef.current.map((item) =>
+      item.folder.startsWith(from)
+        ? { ...item, folder: rebase(item.folder) }
+        : item,
+    );
+    setItems(itemsRef.current);
+    setDocuments((current) =>
+      current.map((document) =>
+        placedIn(document).startsWith(from)
+          ? { ...document, movingTo: rebase(placedIn(document)) }
+          : document,
+      ),
+    );
+    setOpenFolder(rebase);
+    setExpanded((current) => [
+      ...current.map(rebase),
+      ...withAncestors(parentOf(to)),
+    ]);
+    setLandedFolder(to);
+    // Moving documents keep the app polling; an empty folder needs one reload to show its new path.
+    if (!holdsDocuments) await loadDocuments(false);
+  }
+
+  /** Opens a folder in the table and shows it in the tree; a new folder starts from the top. */
+  function openFolderAt(path: string): void {
+    setOpenFolder(path);
+    setExpanded((current) => [...current, ...withAncestors(parentOf(path))]);
+    setPanelOpen(false);
+    startOver();
   }
 
   /** Search input handler. */
@@ -961,6 +1339,18 @@ export function DocumentsCard({
             {/* Search and actions share a line; on phones search is an icon until tapped. On touch
                 phones and tablets the line is a bar at the bottom, under the thumbs. */}
             <div className="flex grow flex-wrap items-center gap-2 max-xl:order-2 max-xl:basis-full thumb:fixed thumb:inset-x-0 thumb:bottom-0 thumb:z-20 thumb:flex-nowrap thumb:border-t thumb:bg-card thumb:px-3 thumb:pt-2 thumb:pb-safe">
+              {/* Below lg the tree is a button whose panel opens above it. */}
+              <MemoFolderPanel
+                counts={counts}
+                current={openFolder}
+                dragging={Boolean(drag)}
+                dropTarget={dropTarget}
+                folders={folderList}
+                onAction={panelAction}
+                onOpen={openAt}
+                onOpenChange={changePanelOpen}
+                open={panelOpen}
+              />
               {searchOpen ? null : (
                 <Button
                   ref={searchButton}
@@ -984,7 +1374,11 @@ export function DocumentsCard({
                   ref={searchInput}
                   aria-label="Search documents"
                   onChange={(event) => changeQuery(event.target.value)}
-                  placeholder="Search"
+                  placeholder={
+                    openFolder
+                      ? `Search in ${folderName(openFolder)} and below`
+                      : "Search"
+                  }
                   value={query}
                 />
                 <InputGroupAddon>
@@ -1072,7 +1466,12 @@ export function DocumentsCard({
             className="hidden"
             multiple
             onChange={(event) => {
-              void addFiles(Array.from(event.target.files || []));
+              void addFiles(
+                Array.from(event.target.files || []).map((file) => ({
+                  dir: "",
+                  file: file,
+                })),
+              );
               event.target.value = "";
             }}
             type="file"
@@ -1080,142 +1479,188 @@ export function DocumentsCard({
         </CardHeader>
         {/* Keeps the last rows clear of the bottom bar on touch phones and tablets. */}
         <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col thumb:mb-bar">
-          <div
-            ref={tableArea}
-            className="min-h-0 min-w-0 flex-1 overflow-hidden *:data-[slot=table-container]:h-full"
-          >
-            {/* Document stays pinned left while the other columns scroll, taking the width left:
+          <div className="flex min-h-0 min-w-0 flex-1 gap-2">
+            <MemoFolderTree
+              counts={counts}
+              dropTarget={dropTarget}
+              expanded={expanded}
+              folders={folderList}
+              landed={landedFolder}
+              onAction={setFolderAction}
+              onExpand={expandFolder}
+              onOpen={openAt}
+              onStartDrag={beginFolderDrag}
+              open={openFolder}
+            />
+            <div
+              ref={tableArea}
+              className="min-h-0 min-w-0 flex-1 overflow-hidden *:data-[slot=table-container]:h-full"
+            >
+              {/* Document stays pinned left while the other columns scroll, taking the width left:
                 128px at 320px, 152px on touch phones, 248px on touch tablets, 288px with a mouse. */}
-            <Table className="max-[22.5rem]:min-w-286 min-w-292 table-fixed sm:min-w-316">
-              <TableHeader className="sticky top-0 z-10">
-                <TableRow>
-                  <SortableHead
-                    column={table.getColumn("title")!}
-                    label="Document"
-                    pinned
-                  >
-                    <Checkbox
-                      aria-label="Select loaded documents"
-                      checked={table.getIsAllPageRowsSelected()}
-                      disabled={!hasSelectablePageRows}
-                      indeterminate={
-                        table.getIsSomePageRowsSelected() &&
-                        !table.getIsAllPageRowsSelected()
-                      }
-                      // Unchecking clears every selection, including rows that turned unselectable.
-                      onCheckedChange={(checked) =>
-                        checked
-                          ? table.toggleAllPageRowsSelected(true)
-                          : setRowSelection({})
-                      }
+              <Table className="max-[22.5rem]:min-w-286 min-w-292 table-fixed sm:min-w-316">
+                <TableHeader className="sticky top-0 z-10">
+                  <TableRow>
+                    <SortableHead
+                      column={table.getColumn("title")!}
+                      label="Document"
+                      pinned
+                    >
+                      <Checkbox
+                        aria-label="Select loaded documents"
+                        checked={table.getIsAllPageRowsSelected()}
+                        disabled={!hasSelectablePageRows}
+                        indeterminate={
+                          table.getIsSomePageRowsSelected() &&
+                          !table.getIsAllPageRowsSelected()
+                        }
+                        // Unchecking clears every selection, including rows that turned unselectable.
+                        onCheckedChange={(checked) =>
+                          checked
+                            ? table.toggleAllPageRowsSelected(true)
+                            : setRowSelection({})
+                        }
+                      />
+                    </SortableHead>
+                    <SortableHead
+                      className="w-24"
+                      column={table.getColumn("status")!}
+                      label="Status"
                     />
-                  </SortableHead>
-                  <SortableHead
-                    className="w-24"
-                    column={table.getColumn("status")!}
-                    label="Status"
-                  />
-                  <TableHead className="w-16">Type</TableHead>
-                  <TableHead className="w-24">Size</TableHead>
-                  <TableHead className="w-20">Chunks</TableHead>
-                  <TableHead className="w-64">Tags</TableHead>
-                  <TableHead className="w-40">Authors</TableHead>
-                  <SortableHead
-                    className="w-28"
-                    column={table.getColumn("createdAt")!}
-                    label="Uploaded"
-                  />
-                  <SortableHead
-                    className="w-28"
-                    column={table.getColumn("updatedAt")!}
-                    label="Modified"
-                  />
-                  <TableHead data-pin="end">
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {firstLoad ? (
-                  <TableRow>
-                    <TableCell colSpan={10}>
-                      <div className="sticky left-2 w-fit text-muted-foreground">
-                        Loading documents
-                      </div>
-                    </TableCell>
+                    <TableHead className="w-16">Type</TableHead>
+                    <TableHead className="w-24">Size</TableHead>
+                    <TableHead className="w-20">Chunks</TableHead>
+                    <TableHead className="w-64">Tags</TableHead>
+                    <TableHead className="w-40">Authors</TableHead>
+                    <SortableHead
+                      className="w-28"
+                      column={table.getColumn("createdAt")!}
+                      label="Uploaded"
+                    />
+                    <SortableHead
+                      className="w-28"
+                      column={table.getColumn("updatedAt")!}
+                      label="Modified"
+                    />
+                    <TableHead data-pin="end">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
                   </TableRow>
-                ) : visible.length ? (
-                  visible.map((row) => {
-                    const { original } = row;
-                    return original.kind === "upload" ? (
-                      <MemoUploadRow
-                        actionsOpen={actionsRowId === row.id}
-                        colorOf={colorOf}
-                        item={original.item}
-                        key={row.id}
-                        onEdit={setSelectedItemId}
-                        onRemove={removeItem}
-                        onCloseActions={closeActions}
-                        onSelectedChange={selectRow}
-                        onToggleActions={toggleActions}
-                        rowId={row.id}
-                        selected={row.getIsSelected() && row.getCanSelect()}
-                      />
-                    ) : (
-                      <MemoDocumentRow
-                        actionsOpen={actionsRowId === row.id}
-                        colorOf={colorOf}
-                        document={original.document}
-                        key={row.id}
-                        onEditTags={setEditingDocumentId}
-                        onReindex={onReindex}
-                        onCloseActions={closeActions}
-                        onSelectedChange={selectRow}
-                        onToggleActions={toggleActions}
-                        onView={onView}
-                        rowId={row.id}
-                        selected={row.getIsSelected() && row.getCanSelect()}
-                      />
-                    );
-                  })
-                ) : (
-                  <TableRow>
-                    <TableCell colSpan={10}>
-                      {/* Centered in the visible width, not across every scrolled column. */}
-                      <div className="sticky left-2 w-[calc(100cqw-1rem)]">
-                        <Empty>
-                          <EmptyHeader>
-                            <EmptyTitle>
-                              {filtering
-                                ? "No matching documents"
-                                : "No documents"}
-                            </EmptyTitle>
-                            <EmptyDescription>
-                              {filtering
-                                ? "Try a different search or filter."
-                                : "Drop documents or images anywhere on this page."}
-                            </EmptyDescription>
-                          </EmptyHeader>
-                        </Empty>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )}
-                {hasMore ? (
-                  // Keyed by the row count, so each load re-arms the observer.
-                  <TableRow key={pagination.pageSize} ref={observeLoadMore}>
-                    <TableCell colSpan={10}>
-                      <div className="sticky left-2 w-fit text-muted-foreground">
-                        Loading more
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ) : null}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {firstLoad ? (
+                    <TableRow>
+                      <TableCell colSpan={10}>
+                        <div className="sticky left-2 w-fit text-muted-foreground">
+                          Loading documents
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ) : visible.length ? (
+                    visible.map((row) => {
+                      const { original } = row;
+                      return original.kind === "upload" ? (
+                        <MemoUploadRow
+                          actionsOpen={actionsRowId === row.id}
+                          colorOf={colorOf}
+                          item={original.item}
+                          key={row.id}
+                          path={original.item.folder.slice(openFolder.length)}
+                          onEdit={setSelectedItemId}
+                          onRemove={removeItem}
+                          onCloseActions={closeActions}
+                          onSelectedChange={selectRow}
+                          onToggleActions={toggleActions}
+                          rowId={row.id}
+                          selected={row.getIsSelected() && row.getCanSelect()}
+                        />
+                      ) : (
+                        <MemoDocumentRow
+                          actionsOpen={actionsRowId === row.id}
+                          colorOf={colorOf}
+                          dimmed={dimmed.has(original.document.documentId)}
+                          document={original.document}
+                          key={row.id}
+                          onDragStart={beginRowDrag}
+                          path={placedIn(original.document).slice(
+                            openFolder.length,
+                          )}
+                          onEditTags={setEditingDocumentId}
+                          onReindex={onReindex}
+                          onCloseActions={closeActions}
+                          onSelectedChange={selectRow}
+                          onToggleActions={toggleActions}
+                          onView={onView}
+                          rowId={row.id}
+                          selected={row.getIsSelected() && row.getCanSelect()}
+                        />
+                      );
+                    })
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={10}>
+                        {/* Centered in the visible width, not across every scrolled column. */}
+                        <div className="sticky left-2 w-[calc(100cqw-1rem)]">
+                          <Empty>
+                            <EmptyHeader>
+                              <EmptyTitle>
+                                {filtering
+                                  ? "No matching documents"
+                                  : openFolder
+                                    ? `No documents in ${folderName(openFolder)}`
+                                    : "No documents"}
+                              </EmptyTitle>
+                              <EmptyDescription>
+                                {filtering
+                                  ? "Try a different search or filter."
+                                  : openFolder
+                                    ? "Drop documents, images or folders here to add them to this folder."
+                                    : "Drop documents, images or folders anywhere on this page."}
+                              </EmptyDescription>
+                            </EmptyHeader>
+                          </Empty>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {hasMore ? (
+                    // Keyed by the row count, so each load re-arms the observer.
+                    <TableRow key={pagination.pageSize} ref={observeLoadMore}>
+                      <TableCell colSpan={10}>
+                        <div className="sticky left-2 w-fit text-muted-foreground">
+                          Loading more
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </TableBody>
+              </Table>
+            </div>
           </div>
         </CardContent>
       </Card>
+
+      {/* Follows the pointer through --drag-x and --drag-y, which the drag sets on the page; above
+          the folder panel, which rises under it on touch. */}
+      {drag ? (
+        <div className="pointer-events-none fixed top-0 left-0 z-60 translate-x-(--drag-x) translate-y-(--drag-y)">
+          <Badge>{drag.label}</Badge>
+        </div>
+      ) : null}
+
+      <MemoFolderNameDialog
+        action={folderAction}
+        folders={folderList}
+        onClose={closeFolderAction}
+        onSubmit={submitFolderName}
+      />
+
+      <MemoDeleteFolderDialog
+        action={folderAction}
+        counts={counts}
+        onClose={closeFolderAction}
+        onConfirm={confirmDeleteFolder}
+      />
 
       <Tooltip handle={ROW_TOOLTIP}>
         {({ payload }) => <TooltipContent>{payload}</TooltipContent>}
@@ -1363,25 +1808,32 @@ function CloseWhenGone({
 function DocumentRow({
   actionsOpen,
   colorOf,
+  dimmed,
   document,
   onCloseActions,
+  onDragStart,
   onEditTags,
   onReindex,
   onSelectedChange,
   onToggleActions,
   onView,
+  path,
   rowId,
   selected,
 }: {
   actionsOpen: boolean;
   colorOf: (name: string) => TagColor;
+  dimmed: boolean;
   document: Document;
   onCloseActions: () => void;
+  onDragStart: (event: React.PointerEvent, document: Document) => void;
   onEditTags: (documentId: string) => void;
   onReindex: (documentId: string) => void;
   onSelectedChange: (rowId: string, selected: boolean) => void;
   onToggleActions: (rowId: string) => void;
   onView: (documentId: string) => void;
+  // Where it sits under the open folder, "a/b/", or "" when directly in it.
+  path: string;
   rowId: string;
   selected: boolean;
 }): React.JSX.Element {
@@ -1419,6 +1871,7 @@ function DocumentRow({
       className="group/row h-10 cursor-pointer"
       data-actions-open={actionsOpen}
       data-state={selected ? "selected" : undefined}
+      dimmed={dimmed}
       landed={landed}
       // Cleared once played, so moving the row (a sort) cannot replay the flash.
       onAnimationEnd={(event) => {
@@ -1430,6 +1883,9 @@ function DocumentRow({
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         onView(document.documentId);
+      }}
+      onPointerDown={(event) => {
+        if (document.status !== "DELETING") onDragStart(event, document);
       }}
       role="button"
       tabIndex={0}
@@ -1444,11 +1900,16 @@ function DocumentRow({
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           />
+          {folderPath(path)}
           <span className="truncate font-medium">{title}</span>
         </div>
       </TableCell>
       <TableCell>
-        <StatusBadge error={document.lastError} status={document.status} />
+        {typeof document.movingTo === "string" ? (
+          <Badge variant="secondary">Moving</Badge>
+        ) : (
+          <StatusBadge error={document.lastError} status={document.status} />
+        )}
       </TableCell>
       {detailCell(formatKind(document.mimeType))}
       {detailCell(
@@ -1858,6 +2319,7 @@ function UploadRow({
   onRemove,
   onSelectedChange,
   onToggleActions,
+  path,
   rowId,
   selected,
 }: {
@@ -1869,6 +2331,8 @@ function UploadRow({
   onRemove: (id: string) => void;
   onSelectedChange: (rowId: string, selected: boolean) => void;
   onToggleActions: (rowId: string) => void;
+  // Where it uploads under the open folder, "a/b/", or "" when directly in it.
+  path: string;
   rowId: string;
   selected: boolean;
 }): React.JSX.Element {
@@ -1898,6 +2362,7 @@ function UploadRow({
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           />
+          {folderPath(path)}
           <span className="truncate font-medium">{item.title}</span>
           {item.state === "EXTRACTING" ||
           item.state === "SYNCING" ||
@@ -1952,6 +2417,50 @@ function UploadRow({
       })}
     </TableRow>
   );
+}
+
+/** Reads a drop into files with the folders they sat in, walking dropped folders. Without
+ * entries (an old browser), the drop's flat file list is used. */
+async function readDrop(
+  entries: Array<FileSystemEntry | null>,
+  files: File[],
+): Promise<DroppedFile[]> {
+  if (!entries.some(Boolean)) {
+    return files.map((file) => ({ dir: "", file: file }));
+  }
+  const read: DroppedFile[] = [];
+  for (const entry of entries) {
+    if (entry) await readEntry(entry, "", read);
+  }
+
+  return read;
+}
+
+/** Adds a dropped file, or every file under a dropped folder, to read. */
+async function readEntry(
+  entry: FileSystemEntry,
+  dir: string,
+  read: DroppedFile[],
+): Promise<void> {
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) => {
+      (entry as FileSystemFileEntry).file(resolve, reject);
+    });
+    read.push({ dir: dir, file: file });
+    return;
+  }
+  if (!entry.isDirectory) return;
+  const reader = (entry as FileSystemDirectoryEntry).createReader();
+  // A folder's entries arrive in batches until an empty one.
+  for (;;) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => {
+      reader.readEntries(resolve, reject);
+    });
+    if (!batch.length) return;
+    for (const child of batch) {
+      await readEntry(child, `${dir}${entry.name}/`, read);
+    }
+  }
 }
 
 /** Pinned last cell of a row. Its actions float over the row's right edge on hover, focus
@@ -2047,6 +2556,19 @@ function firstRows(current: PaginationState): PaginationState {
   return current.pageIndex === 0 && current.pageSize === PAGE_SIZE
     ? current
     : { pageIndex: 0, pageSize: PAGE_SIZE };
+}
+
+/** The muted folders a row sits in under the open folder, before its title. Phones leave it
+ * out, since their title cell is too narrow for both. A plain function, like detailCell, so
+ * rows get no extra render. */
+function folderPath(path: string): React.JSX.Element | null {
+  if (!path) return null;
+
+  return (
+    <span className="max-w-1/2 shrink-0 truncate text-muted-foreground max-sm:hidden">
+      {path.slice(0, -1).split("/").join(" / ")} /
+    </span>
+  );
 }
 
 /** Short file kind for a MIME type, such as PDF or MD, shown in the Type column. */

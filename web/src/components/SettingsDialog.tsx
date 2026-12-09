@@ -16,6 +16,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -25,9 +33,10 @@ import {
   revokeMcpKey,
   rotateMcpKey,
 } from "@/lib/client";
-import type { UsageSummary } from "@/lib/types";
+import { folderPaths } from "@/lib/folders";
+import type { Document, UsageSummary } from "@/lib/types";
 import { formatBytes, formatPercent } from "@/lib/utils";
-import { Copy, KeyRound, Trash2 } from "lucide-react";
+import { ChevronDown, Copy, Folder, KeyRound, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { parse, render } from "sugar-high/core";
 import * as shell from "sugar-high/lang/shell";
@@ -41,6 +50,8 @@ export type SettingsTab = "usage" | "agent" | "account";
 /** Settings dialog with usage, MCP agent connection and account data tabs.
  * App opens it from the account menu's Settings item. */
 export function SettingsDialog({
+  documents,
+  folders,
   tab,
   usage,
   onTabChange,
@@ -48,6 +59,9 @@ export function SettingsDialog({
   notify,
   token,
 }: {
+  documents: Document[];
+  // The empty folders the API lists, for the key's folder picker.
+  folders: string[];
   tab: SettingsTab | null;
   usage: UsageSummary | null;
   onTabChange: (tab: SettingsTab | null) => void;
@@ -60,6 +74,9 @@ export function SettingsDialog({
   const [keyCreatedAt, setKeyCreatedAt] = useState<string | null | undefined>(
     undefined,
   );
+  // The folder the current key is limited to, and the one the next key will be; "" is every folder.
+  const [keyFolder, setKeyFolder] = useState("");
+  const [pickedFolder, setPickedFolder] = useState("");
   const [newKey, setNewKey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const keyRequest = useRef(0);
@@ -69,6 +86,8 @@ export function SettingsDialog({
 
   const open = tab !== null;
   const mcpUrl = `${apiUrl()}/mcp`;
+  // Only built while open, since the dialog renders on every documents poll.
+  const folderChoices = open ? folderPaths(documents, folders) : [];
 
   // Loads the key state once per dialog open; a rotate or revoke since then wins.
   useEffect(() => {
@@ -76,11 +95,14 @@ export function SettingsDialog({
     keyRequest.current += 1;
     const requestId = keyRequest.current;
     getMcpKey(token)
-      .then((createdAt) =>
-        setKeyCreatedAt((current) =>
-          requestId === keyRequest.current ? createdAt : current,
-        ),
-      )
+      .then((key) => {
+        if (requestId === keyRequest.current) {
+          setKeyCreatedAt(key.createdAt);
+          setKeyFolder(key.folder);
+          setPickedFolder(key.folder);
+        }
+        return key;
+      })
       .catch((error: Error) => notify("Couldn't load MCP key", error.message));
   }, [notify, open, token]);
 
@@ -122,9 +144,10 @@ export function SettingsDialog({
     keyRequest.current += 1;
     setSavingKey(true);
     try {
-      const { apiKey, createdAt } = await rotateMcpKey(token);
+      const { apiKey, createdAt } = await rotateMcpKey(token, pickedFolder);
       setNewKey(apiKey);
       setKeyCreatedAt(createdAt);
+      setKeyFolder(pickedFolder);
     } catch (error) {
       notify("Couldn't create MCP key", (error as Error).message);
     } finally {
@@ -138,6 +161,8 @@ export function SettingsDialog({
         if (next) return;
         onTabChange(null);
         setKeyCreatedAt(undefined);
+        setKeyFolder("");
+        setPickedFolder("");
         setNewKey("");
       }}
       open={open}
@@ -190,14 +215,14 @@ export function SettingsDialog({
                   {keyCreatedAt === undefined
                     ? "Loading key"
                     : keyCreatedAt
-                      ? `Key created ${formatDate(keyCreatedAt)}`
+                      ? `Key created ${formatDate(keyCreatedAt)}${keyFolder ? ` · limited to ${keyFolder}` : ""}`
                       : "No key yet"}
                 </p>
                 {keyCreatedAt ? (
                   <>
                     <ConfirmButton
                       action="Rotate"
-                      description="Agents using the current key get 401 until you give them the new one."
+                      description={`Agents using the current key get 401 until you give them the new one, which reaches ${pickedFolder ? `${pickedFolder} and below` : "every folder"}.`}
                       disabled={savingKey}
                       onConfirm={rotateKey}
                       title="Replace the MCP key?"
@@ -230,6 +255,52 @@ export function SettingsDialog({
                   </Button>
                 )}
               </div>
+              {/* A key's folder is set when it is made, so a new pick applies on Create or Rotate. */}
+              <Field>
+                <FieldLabel>Folder access</FieldLabel>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        className="cursor-pointer justify-between"
+                        disabled={savingKey}
+                        variant="outline"
+                      />
+                    }
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Folder />
+                      <span className="truncate">
+                        {pickedFolder
+                          ? `${pickedFolder.slice(0, -1)} and below`
+                          : "Every folder"}
+                      </span>
+                    </span>
+                    <ChevronDown data-icon="inline-end" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuRadioGroup
+                      onValueChange={(value) => setPickedFolder(String(value))}
+                      value={pickedFolder}
+                    >
+                      {["", ...folderChoices].map((path) => (
+                        <DropdownMenuRadioItem
+                          closeOnClick
+                          key={path}
+                          value={path}
+                        >
+                          {path ? path.slice(0, -1) : "Every folder"}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <FieldDescription>
+                  {pickedFolder === keyFolder || !keyCreatedAt
+                    ? "Agents using this key can only search, list, upload and delete in this folder."
+                    : "Rotate the key to limit agents to this folder; the current key keeps its folder."}
+                </FieldDescription>
+              </Field>
               {newKey ? (
                 <CodeLine
                   lang="shell"

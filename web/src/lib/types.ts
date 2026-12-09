@@ -22,6 +22,8 @@ export interface UploadQueueItem {
   authors: string;
   error: string;
   file: File;
+  // Where it uploads to, "a/b/" like a document's folder; "" is the top level.
+  folder: string;
   id: string;
   progress: string;
   state: "EXTRACTING" | "READY" | "SYNCING" | "FAILED";

@@ -39,6 +39,8 @@ export default function App(): React.JSX.Element {
     window.location.pathname === SHOO_CALLBACK_PATH ? null : getIdentity(),
   );
   const [documents, setDocuments] = useState<Document[]>([]);
+  // Folders made on purpose or by a rename; folders holding documents come from their paths.
+  const [folders, setFolders] = useState<string[]>([]);
   const [loadingDocuments, setLoadingDocuments] = useState(false);
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(
     null,
@@ -63,6 +65,7 @@ export default function App(): React.JSX.Element {
   const hasInflight = documents.some(
     (document) =>
       document.inFlight ||
+      typeof document.movingTo === "string" ||
       isActiveStatus(document.status) ||
       (document.status === "DELETING" && !document.lastError),
   );
@@ -142,6 +145,13 @@ export default function App(): React.JSX.Element {
         if (requestId !== documentsRequest.current) return;
         setDocuments((current) =>
           mergeDocuments(current, (data.documents as Document[]) || []),
+        );
+        const nextFolders = Array.isArray(data.folders)
+          ? (data.folders as string[])
+          : [];
+        // A quiet poll keeps the same array, so nothing that reads it renders again.
+        setFolders((current) =>
+          current.join("\n") === nextFolders.join("\n") ? current : nextFolders,
         );
       } catch (error) {
         if (requestId !== documentsRequest.current) return;
@@ -430,6 +440,7 @@ export default function App(): React.JSX.Element {
       deleteDocuments={deleteDocuments}
       dismissNotice={dismissNotice}
       documents={documents}
+      folders={folders}
       identity={identity}
       loadDocuments={loadDocuments}
       loadingDocument={loadingDocument}

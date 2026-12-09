@@ -58,18 +58,21 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
 }
 
 /** Table row with hover and selected states; --row-tint repeats them for pinned cells. A landed
- * row flashes the brand color once when a document finishes indexing. */
+ * row flashes the brand color once when a document finishes indexing; a dimmed one is being
+ * moved. */
 function TableRow({
   className,
+  dimmed = false,
   landed = false,
   ...props
-}: React.ComponentProps<"tr"> & { landed?: boolean }) {
+}: React.ComponentProps<"tr"> & { dimmed?: boolean; landed?: boolean }) {
   return (
     <tr
       data-slot="table-row"
+      data-dimmed={dimmed || undefined}
       data-landed={landed || undefined}
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 hover:[--row-tint:color-mix(in_oklab,var(--color-muted)_50%,transparent)] has-aria-expanded:bg-muted/50 has-aria-expanded:[--row-tint:color-mix(in_oklab,var(--color-muted)_50%,transparent)] data-[state=selected]:bg-muted data-[state=selected]:[--row-tint:var(--color-muted)] data-landed:animate-land data-landed:motion-reduce:[animation-duration:0s]",
+        "border-b transition-colors data-dimmed:opacity-50 hover:bg-muted/50 hover:[--row-tint:color-mix(in_oklab,var(--color-muted)_50%,transparent)] has-aria-expanded:bg-muted/50 has-aria-expanded:[--row-tint:color-mix(in_oklab,var(--color-muted)_50%,transparent)] data-[state=selected]:bg-muted data-[state=selected]:[--row-tint:var(--color-muted)] data-landed:animate-land data-landed:motion-reduce:[animation-duration:0s]",
         className,
       )}
       {...props}

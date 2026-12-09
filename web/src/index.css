@@ -13,6 +13,14 @@
   padding-bottom: max(--spacing(3), env(safe-area-inset-bottom));
 }
 
+/* Holding a row lifts it to move, so touch must not select its text or open the callout. */
+@media (hover: none) {
+  [data-slot="table-row"] {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
 @utility mb-bar {
   margin-bottom: calc(
     --spacing(11) + max(--spacing(3), env(safe-area-inset-bottom))

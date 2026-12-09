@@ -33,6 +33,7 @@ function WorkspaceContent({
   deleteDocuments,
   dismissNotice,
   documents,
+  folders,
   identity,
   loadDocuments,
   loadingDocument,
@@ -53,6 +54,7 @@ function WorkspaceContent({
   deleteDocuments: (documentIds: string[]) => Promise<string[]>;
   dismissNotice: (id: string) => void;
   documents: Document[];
+  folders: string[];
   identity: ShooIdentity;
   loadDocuments: (showLoading?: boolean) => Promise<void>;
   loadingDocument: boolean;
@@ -87,6 +89,7 @@ function WorkspaceContent({
             />
           }
           documents={documents}
+          folders={folders}
           loading={loadingDocuments}
           token={identity.token}
           setDocuments={setDocuments}
@@ -100,6 +103,8 @@ function WorkspaceContent({
           tagVocabulary={tagVocabulary}
         />
         <SettingsDialog
+          documents={documents}
+          folders={folders}
           notify={notify}
           onDeleteAllData={deleteAllData}
           onTabChange={setSettingsTab}
