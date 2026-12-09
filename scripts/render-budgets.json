@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-09T20:28:14.383Z",
+  "recordedAt": "2026-12-09T22:16:51.638Z",
   "scenarios": {
     "signed-out-boot": {
       "commits": 1,
@@ -7,31 +7,31 @@
     },
     "signed-in-boot": {
       "commits": 7,
-      "fibers": 4333
+      "fibers": 4349
     },
     "changed-poll": {
       "commits": 2,
-      "fibers": 312
+      "fibers": 320
     },
     "search-type": {
       "commits": 16,
-      "fibers": 2372
+      "fibers": 2436
     },
     "select-all-on": {
       "commits": 2,
-      "fibers": 2114
+      "fibers": 2118
     },
     "select-all-off": {
       "commits": 2,
-      "fibers": 2108
+      "fibers": 2112
     },
     "document-open": {
       "commits": 10,
-      "fibers": 492
+      "fibers": 500
     },
     "document-close": {
       "commits": 6,
-      "fibers": 176
+      "fibers": 180
     }
   }
 }
