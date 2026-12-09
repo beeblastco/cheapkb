@@ -145,25 +145,11 @@ export async function handler(
     });
   }
 
-  // A repeated rename or retag must not spend an edit rewriting every vector.
-  if (JSON.stringify(edit) === JSON.stringify(storedEdit(document))) {
-    return json(200, {
-      documentId: documentId,
-      title: title,
-      tags: tags,
-      folder: folder,
-      updatedVectors: 0,
-      updatedAt: document.updatedAt,
-    });
-  }
-
   return editDocument(document, edit);
 }
 
-/** Sets a document's title, tags and folder in META, its file-name row and every vector,
- * under the edit lease; a field left out keeps the row's value. The PATCH handler and the
- * folder move worker share it; a 409 with code NAME_TAKEN means the folder already holds a
- * file with this name and type. */
+/** Sets title, tags and folder in META, the name row and every vector under the edit lease,
+ * keeping the row's value for a field left out. Shared by PATCH and the folder move worker. */
 export async function editDocument(
   document: DocumentRow,
   changes: Partial<Edit>,

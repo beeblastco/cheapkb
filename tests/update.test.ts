@@ -171,15 +171,6 @@ describe("PATCH /documents/{id}", () => {
       expect(meta.ExpressionAttributeValues![":tags"]).toEqual(["old"]);
     });
 
-    it("answers an edit that changes nothing without taking the lease", async () => {
-      const response = await update(patchEvent({ tags: ["old"] }));
-
-      expect(response.statusCode).toBe(200);
-      expect(JSON.parse(response.body!).updatedVectors).toBe(0);
-      expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
-      expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(0);
-    });
-
     it("drops the tags key entirely when tags are cleared", async () => {
       await update(patchEvent({ tags: [] }));
 

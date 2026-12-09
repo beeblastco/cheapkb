@@ -19,6 +19,8 @@ const TableName = process.env.TABLE_NAME!;
 const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
 // Long enough to open a preview, short enough that a leaked link soon stops working.
 const FILE_URL_TTL_SECONDS = 300;
+// An UPLOADED document's file has not landed yet, and a deleting one's is going.
+const NO_FILE_STATUSES = new Set(["DELETING", "UPLOADED"]);
 // The upload's allowed types, which the browser renders as themselves. Files stored before
 // that list, HTML included, read as plain text.
 const INLINE_MIME_TYPES = new Set([
@@ -72,7 +74,7 @@ export async function handler(
   const fileUrl =
     event.queryStringParameters?.file === "1" &&
     doc.sourceKey &&
-    doc.status !== "DELETING"
+    !NO_FILE_STATUSES.has(doc.status)
       ? await getSignedUrl(
           s3,
           new GetObjectCommand({

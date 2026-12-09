@@ -151,6 +151,7 @@ describe("document read APIs", () => {
     it.each([
       ["a request that did not ask for it", "EMBEDDED", undefined],
       ["a document being deleted", "DELETING", { file: "1" }],
+      ["a document whose file has not landed", "UPLOADED", { file: "1" }],
     ])("gives no file link to %s", async (_, status, query) => {
       dynamoMock.on(GetCommand).resolves({
         Item: {

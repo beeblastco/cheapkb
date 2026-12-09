@@ -1031,7 +1031,7 @@ components:
         fileUrl:
           type: string
           nullable: true
-          description: Link to the stored file, signed for 5 minutes, only when the request passes file=1. PDF, images, plain text and Markdown keep their type; anything else is served as plain text. Null otherwise, while the document is being deleted, or with no stored file.
+          description: Link to the stored file, signed for 5 minutes, only when the request passes file=1. PDF, images, plain text and Markdown keep their type; anything else is served as plain text. Null otherwise, before the file lands, while the document is being deleted, or with no stored file.
 
     ChunkSummary:
       type: object
