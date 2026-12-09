@@ -180,6 +180,32 @@ describe("PATCH /folders", () => {
     ]);
   });
 
+  it("sends again a cut-short move into the parent to its recorded target", async () => {
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          {
+            pk: "DOC#doc-1",
+            userId: "owner",
+            folder: "Work/Archive/Archive/",
+            movingTo: "Work/Archive/",
+            filename: "a.pdf",
+            mimeType: "application/pdf",
+          },
+        ],
+      },
+    });
+
+    const response = await folders(
+      patchFolder({ from: "Work/Archive", to: "Work" }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const entries = sqsMock.commandCalls(SendMessageBatchCommand)[0].args[0]
+      .input.Entries!;
+    expect(JSON.parse(entries[0].MessageBody!).to).toBe("Work/Archive/");
+  });
+
   it("refuses a target that already holds one of the names, before moving anything", async () => {
     dynamoMock
       .on(GetCommand, { TableName: "meta" })
@@ -368,6 +394,13 @@ describe("DELETE /folders", () => {
         input.ExpressionAttributeValues![":b"],
       ]),
     ).toEqual([["DOC#doc-1", 1234]]);
+    // Saved before the mark, so a retry after a cut-short request, which sees DELETING, has it.
+    const writes = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.Key!.pk === "DOC#doc-1")
+      .map((input) => input.UpdateExpression);
+    expect(writes[0]).toBe("SET countedBytes = :b");
     expect(
       s3Mock
         .commandCalls(DeleteObjectCommand)

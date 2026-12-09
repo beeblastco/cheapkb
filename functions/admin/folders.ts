@@ -136,14 +136,24 @@ async function deleteFolder(
   let deleting = 0;
   for (let start = 0; start < documents.length; start += BATCH_SIZE) {
     const batch = documents.slice(start, start + BATCH_SIZE);
+    // Saved before the mark, so a retry after a request cut short still refunds the size.
+    await Promise.all(batch.map(saveSourceSize));
     const marked = await Promise.all(
       batch.map((document) => markDeleting(document, folder)),
     );
     deleting += marked.filter(Boolean).length;
+    // A missing file still gets a delete, whose delete marker starts the cleanup.
     await Promise.all(
       batch
         .filter((document, index) => marked[index] && document.sourceKey)
-        .map(deleteSource),
+        .map((document) =>
+          s3.send(
+            new DeleteObjectCommand({
+              Bucket: StorageBucketName,
+              Key: document.sourceKey,
+            }),
+          ),
+        ),
     );
   }
   await deleteMarkers(userId, await listMarkers(userId, folder));
@@ -166,44 +176,6 @@ async function deleteMarkers(userId: string, markers: string[]): Promise<void> {
     }
     if (requests.length > 0) throw new Error("Failed to delete folders");
   }
-}
-
-/** Deletes a document's file. Ingest sets countedBytes before a document is EMBEDDED, so one
- * without it is older: its size is saved first and the cleanup refunds it, as a single delete does. */
-async function deleteSource(document: DocumentRow): Promise<void> {
-  if (
-    document.status === "EMBEDDED" &&
-    typeof document.countedBytes !== "number"
-  ) {
-    try {
-      const head = await s3.send(
-        new HeadObjectCommand({
-          Bucket: StorageBucketName,
-          Key: document.sourceKey,
-        }),
-      );
-      await dynamo.send(
-        new UpdateCommand({
-          TableName: TableName,
-          Key: { pk: document.pk, sk: "META" },
-          UpdateExpression: "SET countedBytes = :b",
-          ConditionExpression: "attribute_exists(pk)",
-          ExpressionAttributeValues: { ":b": head.ContentLength ?? 0 },
-        }),
-      );
-    } catch (error) {
-      // The row is gone, so the cleanup already ran.
-      if (error instanceof ConditionalCheckFailedException) return;
-      // A missing file still gets the delete below, whose delete marker starts the cleanup.
-      if ((error as Error).name !== "NotFound") throw error;
-    }
-  }
-  await s3.send(
-    new DeleteObjectCommand({
-      Bucket: StorageBucketName,
-      Key: document.sourceKey,
-    }),
-  );
 }
 
 /** Every document the user owns, read strongly: the index lags a move and a new upload, and a
@@ -349,14 +321,18 @@ async function moveFolder(
   const moves = documents
     .filter((document) => document.status !== "DELETING")
     .flatMap((document) => {
-      const placed = placedIn(document);
-      if (placed.startsWith(from)) {
-        return [{ document: document, to: to + placed.slice(from.length) }];
-      }
+      const folder = document.folder ?? "";
       // A retry sends again a move that a cut-short request recorded but never queued.
-      return document.movingTo?.startsWith(to) &&
-        (document.folder ?? "").startsWith(from)
-        ? [{ document: document, to: document.movingTo }]
+      if (
+        folder.startsWith(from) &&
+        document.movingTo === to + folder.slice(from.length)
+      ) {
+        return [{ document: document, to: document.movingTo }];
+      }
+      const placed = placedIn(document);
+
+      return placed.startsWith(from)
+        ? [{ document: document, to: to + placed.slice(from.length) }]
         : [];
     });
   const tooLong = [
@@ -502,6 +478,44 @@ async function recordMove(
     return true;
   } catch (error) {
     if (error instanceof ConditionalCheckFailedException) return false;
+    throw error;
+  }
+}
+
+/** Saves an older document's size for the cleanup to refund, as a single delete does. Ingest
+ * sets countedBytes before a document is EMBEDDED, so only an older one lacks it. */
+async function saveSourceSize(document: DocumentRow): Promise<void> {
+  if (
+    document.status !== "EMBEDDED" ||
+    typeof document.countedBytes === "number" ||
+    !document.sourceKey
+  ) {
+    return;
+  }
+  try {
+    const head = await s3.send(
+      new HeadObjectCommand({
+        Bucket: StorageBucketName,
+        Key: document.sourceKey,
+      }),
+    );
+    await dynamo.send(
+      new UpdateCommand({
+        TableName: TableName,
+        Key: { pk: document.pk, sk: "META" },
+        UpdateExpression: "SET countedBytes = :b",
+        ConditionExpression: "attribute_exists(pk)",
+        ExpressionAttributeValues: { ":b": head.ContentLength ?? 0 },
+      }),
+    );
+  } catch (error) {
+    // A file or row already gone has nothing to refund.
+    if (
+      error instanceof ConditionalCheckFailedException ||
+      (error as Error).name === "NotFound"
+    ) {
+      return;
+    }
     throw error;
   }
 }
