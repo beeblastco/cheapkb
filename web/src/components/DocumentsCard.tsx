@@ -844,7 +844,9 @@ export function DocumentsCard({
                 await delay(PROCESSING_POLL_MS);
                 dropRemoved();
               }
-              pending.push(item);
+              // A file removed while it waited leaves the count now, not when a worker reaches it.
+              if (isStillQueued(item.id)) pending.push(item);
+              else setSyncLeft((left) => left - 1);
               continue;
             }
             updateItem(item.id, {
@@ -1987,11 +1989,12 @@ function actionsCell({
       >
         <Ellipsis />
       </button>
-      {/* A click inside closes it, except one that opens a dialog: the strip stays so focus
-          can return to that button. */}
+      {/* A click inside closes it and hands keyboard focus back to the ⋯ it covered, except
+          one that opens a dialog: the strip stays so focus can return to that button. */}
       <TableRowActions
         onClick={(event) => {
           if (!(event.target as Element).closest("[aria-haspopup]")) {
+            event.currentTarget.closest("td")?.querySelector("button")?.focus();
             onCloseActions();
           }
         }}
@@ -2004,13 +2007,6 @@ function actionsCell({
               buttonVariants({ size: "icon-sm", variant: "ghost" }),
               "cursor-pointer",
             )}
-            // Hands keyboard focus back to the ⋯ it covered.
-            onClick={(event) =>
-              event.currentTarget
-                .closest("td")
-                ?.querySelector("button")
-                ?.focus()
-            }
             type="button"
           >
             <X />
