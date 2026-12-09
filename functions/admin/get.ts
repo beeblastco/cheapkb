@@ -17,8 +17,9 @@ import {
 const s3 = new S3Client({});
 const TableName = process.env.TABLE_NAME!;
 const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
-// Long enough to open a preview, short enough that a leaked link soon stops working.
-const FILE_URL_TTL_SECONDS = 300;
+// Links are signed at the start of a 5-minute window, so reopening a file in that window
+// gets the same URL and the browser's cached copy; each link lives 5 to 10 minutes.
+const FILE_URL_WINDOW_SECONDS = 300;
 // An UPLOADED document's file has not landed yet, and a deleting one's is going.
 const NO_FILE_STATUSES = new Set(["DELETING", "UPLOADED"]);
 // The upload's allowed types, which the browser renders as themselves. Files stored before
@@ -63,31 +64,33 @@ export async function handler(
     };
   }
 
-  // A large document's chunk rows span several 1 MB query pages.
-  const chunkItems = await listDocumentChunkItems(
-    documentId,
-    dynamo,
-    TableName,
-  );
   const mimeType = doc.mimeType ?? "";
-  // Only the web preview asks, so agents polling get_document never carry a file link.
-  const fileUrl =
+  const windowMs = FILE_URL_WINDOW_SECONDS * 1000;
+  // A large document's chunk rows span several 1 MB query pages; signing does not wait on them.
+  const [chunkItems, fileUrl] = await Promise.all([
+    listDocumentChunkItems(documentId, dynamo, TableName),
+    // Only the web preview asks, so agents polling get_document never carry a file link.
     event.queryStringParameters?.file === "1" &&
     doc.sourceKey &&
     !NO_FILE_STATUSES.has(doc.status)
-      ? await getSignedUrl(
+      ? getSignedUrl(
           s3,
           new GetObjectCommand({
             Bucket: StorageBucketName,
             Key: doc.sourceKey,
+            ResponseCacheControl: `private, max-age=${FILE_URL_WINDOW_SECONDS}`,
             ResponseContentDisposition: "inline",
             ResponseContentType: INLINE_MIME_TYPES.has(mimeType)
               ? mimeType
               : "text/plain; charset=utf-8",
           }),
-          { expiresIn: FILE_URL_TTL_SECONDS },
+          {
+            expiresIn: 2 * FILE_URL_WINDOW_SECONDS,
+            signingDate: new Date(Math.floor(Date.now() / windowMs) * windowMs),
+          },
         )
-      : null;
+      : null,
+  ]);
 
   return {
     statusCode: 200,

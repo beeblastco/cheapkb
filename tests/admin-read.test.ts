@@ -141,7 +141,9 @@ describe("document read APIs", () => {
         "storage-bucket.s3.us-east-1.amazonaws.com",
       );
       expect(fileUrl.pathname).toBe("/raw/doc-1/page.html");
-      expect(fileUrl.searchParams.get("X-Amz-Expires")).toBe("300");
+      expect(fileUrl.searchParams.get("X-Amz-Expires")).toBe("600");
+      // Signed at the window's start, so a reopen within it reuses the cached file.
+      expect(fileUrl.searchParams.get("X-Amz-Date")).toMatch(/T\d\d\d[05]00Z$/);
       // Stored HTML must never run as a page on the storage origin.
       expect(fileUrl.searchParams.get("response-content-type")).toBe(
         "text/plain; charset=utf-8",
