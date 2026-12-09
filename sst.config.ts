@@ -986,6 +986,8 @@ export default $config({
           actions: ["s3:DeleteObject", "s3:GetObject"],
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
+        // Without it, HeadObject on a missing file answers 403 instead of NotFound.
+        { actions: ["s3:ListBucket"], resources: [storage.arn] },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
         // Recent uploads name documents the index does not list yet.
         { actions: ["dynamodb:GetItem"], resources: [accountsTable.arn] },

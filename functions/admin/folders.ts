@@ -168,10 +168,13 @@ async function deleteMarkers(userId: string, markers: string[]): Promise<void> {
   }
 }
 
-/** Deletes a document's file. An older document has no countedBytes, so its size is saved
- * first and the cleanup refunds it, as a single delete does. */
+/** Deletes a document's file. Ingest sets countedBytes before a document is EMBEDDED, so one
+ * without it is older: its size is saved first and the cleanup refunds it, as a single delete does. */
 async function deleteSource(document: DocumentRow): Promise<void> {
-  if (typeof document.countedBytes !== "number") {
+  if (
+    document.status === "EMBEDDED" &&
+    typeof document.countedBytes !== "number"
+  ) {
     try {
       const head = await s3.send(
         new HeadObjectCommand({
@@ -348,14 +351,18 @@ async function moveFolder(
     listMarkers(userId, from),
   ]);
   const moves = documents
-    .filter(
-      (document) =>
-        document.status !== "DELETING" && placedIn(document).startsWith(from),
-    )
-    .map((document) => ({
-      document: document,
-      to: to + placedIn(document).slice(from.length),
-    }));
+    .filter((document) => document.status !== "DELETING")
+    .flatMap((document) => {
+      const placed = placedIn(document);
+      if (placed.startsWith(from)) {
+        return [{ document: document, to: to + placed.slice(from.length) }];
+      }
+      // A retry sends again a move that a cut-short request recorded but never queued.
+      return document.movingTo?.startsWith(to) &&
+        (document.folder ?? "").startsWith(from)
+        ? [{ document: document, to: document.movingTo }]
+        : [];
+    });
   const tooLong = [
     ...moves.map((move) => move.to),
     ...markers.map((path) => to + path.slice(from.length)),

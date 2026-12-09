@@ -147,6 +147,39 @@ describe("PATCH /folders", () => {
     expect(cleared.map((input) => input.Key!.pk)).toEqual(["DOC#doc-2"]);
   });
 
+  it("sends again a move a cut-short rename recorded but never queued", async () => {
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          {
+            pk: "DOC#doc-1",
+            userId: "owner",
+            folder: "Projects/acme/",
+            movingTo: "Clients/acme/",
+            filename: "a.pdf",
+            mimeType: "application/pdf",
+          },
+        ],
+      },
+    });
+
+    const response = await folders(
+      patchFolder({ from: "Projects/acme", to: "Clients/acme" }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const entries = sqsMock.commandCalls(SendMessageBatchCommand)[0].args[0]
+      .input.Entries!;
+    expect(entries.map((entry) => JSON.parse(entry.MessageBody!))).toEqual([
+      {
+        stage: "move",
+        documentId: "doc-1",
+        userId: "owner",
+        to: "Clients/acme/",
+      },
+    ]);
+  });
+
   it("refuses a target that already holds one of the names, before moving anything", async () => {
     dynamoMock
       .on(GetCommand, { TableName: "meta" })
@@ -285,7 +318,15 @@ describe("DELETE /folders", () => {
             pk: "DOC#doc-1",
             userId: "owner",
             folder: "Old/",
+            status: "EMBEDDED",
             sourceKey: "raw/doc-1/a.pdf",
+          },
+          {
+            pk: "DOC#doc-3",
+            userId: "owner",
+            folder: "Old/",
+            status: "QUEUED",
+            sourceKey: "raw/doc-3/c.pdf",
           },
           {
             pk: "DOC#doc-2",
@@ -298,13 +339,13 @@ describe("DELETE /folders", () => {
       },
     });
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [{ pk: "DOC#doc-1" }, { pk: "DOC#doc-2" }],
+      Items: [{ pk: "DOC#doc-1" }, { pk: "DOC#doc-2" }, { pk: "DOC#doc-3" }],
     });
     s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 1234 });
     s3Mock.on(DeleteObjectCommand).resolves({});
   });
 
-  it("saves an older document's size before deleting its file, so the cleanup refunds it", async () => {
+  it("saves an older document's size before deleting its file, but not one ingest has yet to charge", async () => {
     const response = await folders(
       apiEvent({
         queryStringParameters: { path: "Old" },
@@ -332,7 +373,7 @@ describe("DELETE /folders", () => {
         .commandCalls(DeleteObjectCommand)
         .map((call) => call.args[0].input.Key)
         .sort(),
-    ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf"]);
+    ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
   });
 });
 
