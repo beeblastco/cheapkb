@@ -714,6 +714,14 @@ export function DocumentsCard({
     let nextIndex = 0;
     let uploading = 0;
     const retries = new Map<string, number>();
+    // Files removed before a worker reached them leave the count now, not when a slot opens.
+    const dropRemoved = (): void => {
+      const waiting = pending.slice(nextIndex);
+      const kept = waiting.filter((queued) => isStillQueued(queued.id));
+      if (kept.length === waiting.length) return;
+      pending.splice(nextIndex, waiting.length, ...kept);
+      setSyncLeft((left) => left - (waiting.length - kept.length));
+    };
     const workers = Array.from(
       { length: Math.min(UPLOAD_CONCURRENCY, pending.length) },
       async () => {
@@ -730,16 +738,21 @@ export function DocumentsCard({
           try {
             // Each queued file keeps counting until it finishes, so wait for room
             // under the server's cap rather than spend upload requests on 429s.
-            // A waiting file keeps its state, so it stays selectable and removable.
-            while (
+            // A waiting file is READY, so it stays selectable and removable, a retried
+            // failure included.
+            const isFull = (): boolean =>
               countProcessingDocuments(documentsRef.current) + uploading >=
-                MAX_PROCESSING_DOCUMENTS &&
-              isStillQueued(item.id)
-            ) {
+              MAX_PROCESSING_DOCUMENTS;
+            if (isFull()) {
               updateItem(item.id, {
+                error: "",
                 progress: WAITING_FOR_SLOT,
+                state: "READY",
               });
+            }
+            while (isFull() && isStillQueued(item.id)) {
               await delay(PROCESSING_POLL_MS);
+              dropRemoved();
               // The app's poll pauses in hidden tabs, so only then does the wait refresh the list.
               if (window.document.hidden) await loadDocuments(false);
             }
@@ -829,6 +842,7 @@ export function DocumentsCard({
                 waited += PROCESSING_POLL_MS
               ) {
                 await delay(PROCESSING_POLL_MS);
+                dropRemoved();
               }
               pending.push(item);
               continue;
@@ -1388,7 +1402,7 @@ function DocumentRow({
     );
   }
   const title = document.title || document.documentId;
-  const updatedAt = Date.parse(document.updatedAt ?? document.createdAt ?? "");
+  const updatedAt = Date.parse(document.updatedAt || document.createdAt || "");
   // Only rows whose actions unlock with time, or whose dates read as time since,
   // re-render on the minute tick.
   const recent = useNowMinute(false) - updatedAt < WEEK_MS;
@@ -1763,7 +1777,9 @@ function UploadMetadataSheet({
             <SheetTitle>{item.file.name}</SheetTitle>
             <SheetDescription>
               {getFileMimeType(item.file)} · {formatBytes(item.file.size)}
-              {item.state === "EXTRACTING" || item.state === "SYNCING"
+              {item.state === "EXTRACTING" ||
+              item.state === "SYNCING" ||
+              item.progress === WAITING_FOR_SLOT
                 ? ` · ${item.progress}`
                 : ""}
               {item.error ? ` · ${item.error}` : ""}
