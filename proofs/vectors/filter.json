@@ -35,4 +35,11 @@
   [["embeddingModel", "$eq", "us.cohere.embed-v4:0"],
    ["userId", "$eq", "user-7"],
    ["mimeType", "$eq", true],
-   ["year", "$eq", 2021]]}]
+   ["year", "$eq", 2021]]},
+ {"filters":
+  [["folder", "ops", [["$startsWith", "Projects/acme/"]]], ["userId", "scalar", "attacker"]],
+  "expected":
+  [["embeddingModel", "$eq", "us.cohere.embed-v4:0"],
+   ["userId", "$eq", "user-7"],
+   ["folder", "$startsWith", "Projects/acme/"]]},
+ {"filters": [["folder", "ops", [["$startsWith", 1]]]], "expected": {"error": true}}]

@@ -27,13 +27,15 @@ const bedrock = new BedrockRuntimeClient({});
 const FILTER_KEYS = new Set([
   "authors",
   "documentId",
+  "folder",
   "mimeType",
   "modality",
   "tags",
   "title",
   "year",
 ]);
-const FILTER_OPERATORS = new Set(["$eq", "$gte", "$lte", "$in"]);
+// $startsWith limits a search to a folder and its subfolders, like an S3 prefix.
+const FILTER_OPERATORS = new Set(["$eq", "$gte", "$lte", "$in", "$startsWith"]);
 // S3 Vectors caps a filter at 100 constraints, counting each $in value
 const MAX_FILTER_CONSTRAINTS = 100;
 const IMAGE_DATA_URI =
@@ -51,6 +53,7 @@ interface VectorMetadata {
   text?: string;
   documentId?: string;
   embeddingModel?: string;
+  folder?: string;
   title?: string;
   pageStart?: number;
   pageEnd?: number;
@@ -238,6 +241,7 @@ export async function handler(
         documentId: metadata.documentId ?? "",
         chunkId: match.key ?? "",
         score: 1 - (match.distance ?? 0),
+        folder: metadata.folder ?? "",
         title: metadata.title,
         pageStart: metadata.pageStart,
         pageEnd: metadata.pageEnd,
@@ -394,6 +398,7 @@ function isValidOperatorValue(operator: string, value: unknown): boolean {
   if (operator === "$gte" || operator === "$lte") {
     return typeof value === "number" && Number.isFinite(value);
   }
+  if (operator === "$startsWith") return typeof value === "string";
   if (operator === "$in") {
     return (
       Array.isArray(value) &&

@@ -50,6 +50,7 @@ interface ChunkMetadata {
   userId: string;
   chunkId: string;
   embeddingModel?: string;
+  folder?: string;
   tokenCount?: number;
   title?: string;
   tags?: string[];
@@ -270,6 +271,7 @@ async function batchProcess(
           chunkId: chunk.chunkId,
           modality: modality,
           ...(tokenCount ? { tokenCount: tokenCount } : {}),
+          ...(doc.folder ? { folder: doc.folder } : {}),
           ...(doc.title ? { title: doc.title } : {}),
           ...(doc.tags ? { tags: doc.tags } : {}),
           ...(doc.authors ? { authors: doc.authors } : {}),

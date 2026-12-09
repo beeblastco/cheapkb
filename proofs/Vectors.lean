@@ -276,6 +276,7 @@ def isScalar : Json → Bool
 
 def validOperator (op : String) (v : Json) : Bool :=
   if op = "$gte" ∨ op = "$lte" then (match v with | .num _ => true | _ => false)
+  else if op = "$startsWith" then (match v with | .str _ => true | _ => false)
   else if op = "$in" then (match v with
     | .arr xs => 0 < xs.size && xs.size ≤ 100 && xs.all isScalar
     | _ => false)
@@ -285,7 +286,7 @@ def validOperator (op : String) (v : Json) : Bool :=
 def validEntry (_ : String) : Proofs.QueryFilter.Entry Json → Bool
   | .scalar v => isScalar v
   | .ops os => !os.isEmpty && os.all fun (o, v) =>
-      ["$eq", "$gte", "$lte", "$in"].contains o && validOperator o v
+      ["$eq", "$gte", "$lte", "$in", "$startsWith"].contains o && validOperator o v
 
 def filterCases : List Json := Id.run do
   let cases : List (List (String × Proofs.QueryFilter.Entry Json)) :=
@@ -300,7 +301,9 @@ def filterCases : List Json := Id.run do
       [("year", .ops [("$gte", .str "2020")])],
       [("tags", .ops [("$in", strs [])])],
       [("authors", .ops [])],
-      [("mimeType", .scalar (.bool true)), ("year", .scalar (toJson (2021 : Nat)))] ]
+      [("mimeType", .scalar (.bool true)), ("year", .scalar (toJson (2021 : Nat)))],
+      [("folder", .ops [("$startsWith", .str "Projects/acme/")]), ("userId", .scalar (.str "attacker"))],
+      [("folder", .ops [("$startsWith", toJson (1 : Nat))])] ]
   let entryJson : Proofs.QueryFilter.Entry Json → Json
     | .scalar v => v
     | .ops os => Json.arr (os.map fun (o, v) => Json.arr #[.str o, v]).toArray

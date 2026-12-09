@@ -25,12 +25,15 @@ import { handler as updateTagHandler } from "../tags/update";
 import { TAG_COLORS } from "../types";
 import {
   dynamo,
+  getDocument,
   hashMcpKey,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
+  parseFolder,
 } from "../utils";
 
 const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
+const TableName = process.env.TABLE_NAME!;
 const BASE64 = /^[A-Za-z0-9+/\s]+={0,2}\s*$/;
 const MIME_TYPES = [
   "application/pdf",
@@ -59,7 +62,11 @@ const mcp = createMcpHandler(
     if (!event || !authInfo?.clientId)
       throw new Error("MCP request without a user");
 
-    return createServer(event, authInfo.clientId);
+    return createServer(
+      event,
+      authInfo.clientId,
+      String(authInfo.extra?.scope ?? ""),
+    );
   },
   // Only MCP 2026-07-28: stateless by design, so there is no 2025 session fallback.
   { legacy: "reject", responseMode: "json" },
@@ -71,10 +78,10 @@ export async function handler(
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const authorization = event.headers.authorization ?? "";
-  const userId = await verifyMcpKey(
+  const key = await verifyMcpKey(
     /^bearer /i.test(authorization) ? authorization.slice(7).trim() : "",
   );
-  if (!userId) {
+  if (!key) {
     return {
       statusCode: 401,
       headers: {
@@ -107,9 +114,10 @@ export async function handler(
     {
       authInfo: {
         token: "",
-        clientId: userId,
+        clientId: key.userId,
         scopes: [],
         extra: {
+          scope: key.folder,
           event: {
             ...event,
             headers: { ...event.headers, authorization: undefined },
@@ -136,6 +144,7 @@ async function addDocument(
     filename: string;
     mimeType: string;
     content: string;
+    folder: string;
     title?: string;
     tags?: string[];
     authors?: string[];
@@ -205,9 +214,12 @@ async function addDocument(
   };
 }
 
-/** Returns the user id a well-formed, current MCP key belongs to, or null.
- * A key is ckb_<base64url user id>.<secret>; a rotated or revoked key no longer matches. */
-async function verifyMcpKey(apiKey: string): Promise<string | null> {
+/** Returns the user a well-formed, current MCP key belongs to and the folder it is limited to
+ * ("" for all), or null. A key is ckb_<base64url user id>.<secret>; a rotated or revoked key
+ * no longer matches. */
+async function verifyMcpKey(
+  apiKey: string,
+): Promise<{ userId: string; folder: string } | null> {
   const match = /^ckb_([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}$/.exec(apiKey);
   if (!match) return null;
   const userId = Buffer.from(match[1], "base64url").toString();
@@ -220,14 +232,32 @@ async function verifyMcpKey(apiKey: string): Promise<string | null> {
     }),
   );
 
-  return result.Item?.keyHash === hashMcpKey(apiKey) ? userId : null;
+  return result.Item?.keyHash === hashMcpKey(apiKey)
+    ? { userId: userId, folder: String(result.Item.folder ?? "") }
+    : null;
 }
 
-/** Builds the per-request server bound to the key's user: everything the web app does except
- * deleting all data and managing the MCP key, which stay in the web app. */
+/** Whether a document is inside the key's folder. One outside it answers as not found,
+ * so a folder key cannot read, change or delete the rest of the account. */
+async function isInScope(
+  documentId: string,
+  userId: string,
+  scope: string,
+): Promise<boolean> {
+  if (!scope) return true;
+  const document = await getDocument(documentId, dynamo, TableName);
+
+  return (
+    document?.userId === userId && (document.folder ?? "").startsWith(scope)
+  );
+}
+
+/** Builds the per-request server bound to the key's user and folder: everything the web app does
+ * except deleting all data, managing folders and managing the MCP key, which stay in the web app. */
 function createServer(
   event: APIGatewayProxyEventV2,
   userId: string,
+  scope: string,
 ): McpServer {
   const server = new McpServer({ name: "cheapkb", version: "1.0.0" });
   server.registerTool(
@@ -258,7 +288,7 @@ function createServer(
           .record(z.string(), z.unknown())
           .optional()
           .describe(
-            'Metadata filters on authors, documentId, mimeType, modality, tags, title or year, e.g. {"tags": {"$in": ["work"]}}. {"modality": "image"} returns only images and {"modality": "text"} only document text',
+            'Metadata filters on authors, documentId, folder, mimeType, modality, tags, title or year, e.g. {"tags": {"$in": ["work"]}}. {"folder": {"$startsWith": "projects/acme/"}} searches one folder and its subfolders. {"modality": "image"} returns only images and {"modality": "text"} only document text',
           ),
       }),
       annotations: READ_ONLY,
@@ -267,7 +297,10 @@ function createServer(
       toToolResult(
         await queryHandler(
           withUser(event, userId, {
-            body: JSON.stringify(args),
+            body: JSON.stringify({
+              ...args,
+              filters: scopeFilters(args.filters, scope),
+            }),
           }),
         ),
       ),
@@ -277,11 +310,28 @@ function createServer(
     {
       title: "List documents",
       description:
-        "List every document in the user's cheapkb with its id, title, status, tags and dates.",
-      inputSchema: z.object({}),
+        "List every document in the user's cheapkb with its id, folder, title, status, tags and dates, and the empty folders.",
+      inputSchema: z.object({
+        folder: z
+          .string()
+          .optional()
+          .describe(
+            'Only this folder and its subfolders, e.g. "projects/acme"',
+          ),
+      }),
       annotations: READ_ONLY,
     },
-    async () => toToolResult(await listHandler(withUser(event, userId, {}))),
+    async (args) => {
+      const folder = resolveFolder(args.folder, scope);
+      if ("error" in folder) return toolError(folder.error);
+      return toToolResult(
+        await listHandler(
+          withUser(event, userId, {
+            queryStringParameters: { folder: folder.folder },
+          }),
+        ),
+      );
+    },
   );
   server.registerTool(
     "get_document",
@@ -295,23 +345,31 @@ function createServer(
       annotations: READ_ONLY,
     },
     async ({ documentId }) =>
-      toToolResult(
-        await getHandler(
-          withUser(event, userId, { pathParameters: { id: documentId } }),
-        ),
-      ),
+      (await isInScope(documentId, userId, scope))
+        ? toToolResult(
+            await getHandler(
+              withUser(event, userId, { pathParameters: { id: documentId } }),
+            ),
+          )
+        : toolError("Document not found"),
   );
   server.registerTool(
     "add_document",
     {
       title: "Add document",
       description:
-        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type replaces the old one; the same content under another name is refused with the id of the document that already holds it. Indexing runs in the background; check it with get_document.",
+        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
       inputSchema: z.object({
         filename: z
           .string()
           .describe('File name with extension, e.g. "notes.md"'),
         mimeType: z.enum(MIME_TYPES),
+        folder: z
+          .string()
+          .optional()
+          .describe(
+            'Folder path such as "projects/acme"; the top level, or the key\'s folder, by default',
+          ),
         content: z
           .string()
           .describe("UTF-8 text for text/*, base64 for PDF and images"),
@@ -326,10 +384,16 @@ function createServer(
           .optional()
           .describe("Publication year"),
       }),
-      // A file with the same name and type replaces the old one.
+      // A file with the same name and type in the same folder replaces the old one.
       annotations: DESTRUCTIVE,
     },
-    async (args) => toToolResult(await addDocument(event, userId, args)),
+    async (args) => {
+      const folder = resolveFolder(args.folder, scope);
+      if ("error" in folder) return toolError(folder.error);
+      return toToolResult(
+        await addDocument(event, userId, { ...args, folder: folder.folder }),
+      );
+    },
   );
   server.registerTool(
     "update_document_tags",
@@ -344,14 +408,16 @@ function createServer(
       annotations: DESTRUCTIVE,
     },
     async ({ documentId, tags }) =>
-      toToolResult(
-        await updateHandler(
-          withUser(event, userId, {
-            pathParameters: { id: documentId },
-            body: JSON.stringify({ tags: tags }),
-          }),
-        ),
-      ),
+      (await isInScope(documentId, userId, scope))
+        ? toToolResult(
+            await updateHandler(
+              withUser(event, userId, {
+                pathParameters: { id: documentId },
+                body: JSON.stringify({ tags: tags }),
+              }),
+            ),
+          )
+        : toolError("Document not found"),
   );
   server.registerTool(
     "reindex_document",
@@ -365,11 +431,13 @@ function createServer(
       annotations: WRITE,
     },
     async ({ documentId }) =>
-      toToolResult(
-        await reindexHandler(
-          withUser(event, userId, { pathParameters: { id: documentId } }),
-        ),
-      ),
+      (await isInScope(documentId, userId, scope))
+        ? toToolResult(
+            await reindexHandler(
+              withUser(event, userId, { pathParameters: { id: documentId } }),
+            ),
+          )
+        : toolError("Document not found"),
   );
   server.registerTool(
     "delete_document",
@@ -383,11 +451,13 @@ function createServer(
       annotations: DESTRUCTIVE,
     },
     async ({ documentId }) =>
-      toToolResult(
-        await deleteHandler(
-          withUser(event, userId, { pathParameters: { id: documentId } }),
-        ),
-      ),
+      (await isInScope(documentId, userId, scope))
+        ? toToolResult(
+            await deleteHandler(
+              withUser(event, userId, { pathParameters: { id: documentId } }),
+            ),
+          )
+        : toolError("Document not found"),
   );
   server.registerTool(
     "list_tags",
@@ -473,6 +543,50 @@ function createServer(
   return server;
 }
 
+/** Picks the folder a tool works in: the one asked for, else the key's own. A folder outside
+ * the key's is refused. */
+function resolveFolder(
+  requested: string | undefined,
+  scope: string,
+): { folder: string } | { error: string } {
+  const parsed =
+    requested === undefined ? { folder: scope } : parseFolder(requested);
+  if ("error" in parsed) return parsed;
+  if (!parsed.folder.startsWith(scope)) {
+    return { error: `This key only reaches folder "${scope.slice(0, -1)}"` };
+  }
+
+  return parsed;
+}
+
+/** Narrows search filters to the key's folder. A $startsWith inside it is kept, and any other
+ * folder condition stays ANDed, so a caller can only narrow the search further. */
+function scopeFilters(
+  filters: Record<string, unknown> | undefined,
+  scope: string,
+): Record<string, unknown> | undefined {
+  if (!scope) return filters;
+  const requested = filters?.folder;
+  const conditions: Record<string, unknown> =
+    requested && typeof requested === "object" && !Array.isArray(requested)
+      ? { ...(requested as Record<string, unknown>) }
+      : requested === undefined
+        ? {}
+        : { $eq: requested };
+  const prefix = conditions.$startsWith;
+  conditions.$startsWith =
+    typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
+
+  return { ...filters, folder: conditions };
+}
+
+function toolError(message: string): CallToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+    isError: true,
+  };
+}
+
 /** Wraps an API handler response as an MCP tool result, an error for 4xx and 5xx. */
 function toToolResult(
   response: APIGatewayProxyStructuredResultV2,
@@ -493,11 +607,16 @@ function toToolResult(
 function withUser(
   event: APIGatewayProxyEventV2,
   userId: string,
-  input: Pick<APIGatewayProxyEventV2, "body" | "pathParameters">,
+  input: Pick<
+    APIGatewayProxyEventV2,
+    "body" | "pathParameters" | "queryStringParameters"
+  >,
 ): Parameters<typeof listHandler>[0] {
+  // The /mcp request's own query string never reaches a handler.
   return {
     ...event,
     pathParameters: {},
+    queryStringParameters: {},
     ...input,
     requestContext: {
       ...event.requestContext,

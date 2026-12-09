@@ -156,7 +156,10 @@ describe("MCP", () => {
       true,
     );
     expect(listed.content).toEqual([
-      { type: "text", text: JSON.stringify({ count: 0, documents: [] }) },
+      {
+        type: "text",
+        text: JSON.stringify({ count: 0, documents: [], folders: [] }),
+      },
     ]);
     expect(added.isError).toBe(false);
     // The document carries its metadata and the SHA-256 of "# Notes" for the duplicate check.
@@ -214,6 +217,77 @@ describe("MCP", () => {
         { modality: { $eq: "image" } },
       ],
     });
+  });
+
+  it("keeps a folder key inside its folder on search, read, add and list", async () => {
+    const apiKey = await trustIssuedKey();
+    const { keyHash } =
+      dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
+      .resolves({ Item: { keyHash: keyHash, folder: "Projects/acme/" } });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc_other", sk: "META" } })
+      .resolves({
+        Item: { pk: "DOC#doc_other", userId: "owner", folder: "Other/" },
+      });
+    dynamoMock.on(QueryCommand).resolves({
+      Items: [
+        { pk: "DOC#doc_in", userId: "owner", folder: "Projects/acme/x/" },
+        { pk: "DOC#doc_other", userId: "owner", folder: "Other/" },
+        { pk: "DOC#doc_top", userId: "owner" },
+      ],
+    });
+    dynamoMock.on(PutCommand).resolves({});
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 11));
+    vectorsMock.on(QueryVectorsCommand).resolves({ vectors: [] });
+    const client = await connect(apiKey, "2026-07-28");
+
+    await client.callTool({
+      name: "search",
+      arguments: {
+        query: "plans",
+        filters: { folder: { $startsWith: "Projects/" } },
+      },
+    });
+    const read = await client.callTool({
+      name: "get_document",
+      arguments: { documentId: "doc_other" },
+    });
+    const added = await client.callTool({
+      name: "add_document",
+      arguments: {
+        filename: "notes.md",
+        mimeType: "text/markdown",
+        content: "# Notes",
+        folder: "Other",
+      },
+    });
+    const listed = await client.callTool({
+      name: "list_documents",
+      arguments: {},
+    });
+    await client.close();
+
+    expect(
+      vectorsMock.commandCalls(QueryVectorsCommand).at(-1)!.args[0].input
+        .filter,
+    ).toEqual({
+      $and: [
+        { embeddingModel: { $eq: "us.cohere.embed-v4:0" } },
+        { userId: { $eq: "owner" } },
+        { folder: { $startsWith: "Projects/acme/" } },
+      ],
+    });
+    expect(read.isError).toBe(true);
+    expect(added.isError).toBe(true);
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+    const { documents } = JSON.parse(
+      (listed.content as Array<{ text: string }>)[0].text,
+    ) as { documents: Array<{ documentId: string }> };
+    expect(documents.map((document) => document.documentId)).toEqual([
+      "doc_in",
+    ]);
   });
 
   it("refuses to delete another user's document", async () => {

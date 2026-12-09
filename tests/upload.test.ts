@@ -255,6 +255,44 @@ describe("upload validation", () => {
     expect(mapping.sk).toBe(`DOCUMENT#${expected}`);
   });
 
+  it("keys a document in a folder by its full path, case and all", async () => {
+    await handler(
+      jsonApiEvent({
+        filename: "report.pdf",
+        mimeType: "application/pdf",
+        folder: "Projects/acme",
+      }),
+    );
+
+    const [mapping, meta] =
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems!;
+    const expected = createHash("sha256")
+      .update("user-1\0Projects/acme/report.pdf\0application/pdf")
+      .digest("hex");
+    expect(mapping.Put!.Item!.sk).toBe(`DOCUMENT#${expected}`);
+    expect(meta.Put!.Item!.folder).toBe("Projects/acme/");
+  });
+
+  it.each([
+    ["/projects", "Folder must not start with /"],
+    ["projects//acme", "Folder names must not be blank, . or .."],
+    ["projects/../acme", "Folder names must not be blank, . or .."],
+    ["a".repeat(101), "Each folder name must be 100 characters or fewer"],
+    [Array(200).fill("ab").join("/"), "Folder path must be 512 bytes or fewer"],
+  ])("refuses the folder %s", async (folder, error) => {
+    const response = await handler(
+      jsonApiEvent({
+        filename: "report.pdf",
+        mimeType: "application/pdf",
+        folder: folder,
+      }),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body!).error).toBe(error);
+  });
+
   it("rejects a new document while ten are still processing", async () => {
     const now = new Date().toISOString();
     dynamoMock.on(QueryCommand).resolves({
@@ -588,6 +626,7 @@ describe("upload validation", () => {
           userId: "user-1",
           status: "EMBEDDED",
           title: "Photo",
+          folder: "Projects/acme/",
           contentSha256: SHA,
         },
       });
@@ -602,9 +641,10 @@ describe("upload validation", () => {
 
     expect(response.statusCode).toBe(409);
     expect(JSON.parse(response.body!)).toEqual({
-      error: 'This file is already stored as "Photo"',
+      error: 'This file is already stored as "Photo" in folder "Projects/acme"',
       code: "DUPLICATE_CONTENT",
       documentId: "doc-a",
+      folder: "Projects/acme/",
     });
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
     expect(createPresignedPost).not.toHaveBeenCalled();

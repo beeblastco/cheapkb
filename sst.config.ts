@@ -505,7 +505,7 @@ export default $config({
         // chunking a 2,000-page PDF, so 1 GB keeps about 1.8x headroom.
         memory: "1024 MB",
         description:
-          "Route pipeline messages to the parse, chunk and embed stages",
+          "Route pipeline messages to the parse, chunk, embed and move stages",
         environment: {
           ...embedEnv,
           VECTOR_BATCH: process.env.VECTOR_BATCH!,
@@ -523,18 +523,25 @@ export default $config({
             actions: ["s3:PutObject"],
             resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
           },
+          // The move stage lists chunks and swaps the file-name row as PATCH /documents/{id} does.
           {
             actions: [
               "dynamodb:BatchWriteItem",
+              "dynamodb:DeleteItem",
               "dynamodb:GetItem",
               "dynamodb:PutItem",
+              "dynamodb:Query",
               "dynamodb:TransactWriteItems",
               "dynamodb:UpdateItem",
             ],
             resources: [table.arn, accountsTable.arn],
           },
           {
-            actions: ["s3vectors:DeleteVectors", "s3vectors:PutVectors"],
+            actions: [
+              "s3vectors:DeleteVectors",
+              "s3vectors:GetVectors",
+              "s3vectors:PutVectors",
+            ],
             resources: [vectorIndexArn],
           },
           embeddingInvocationPermission,
@@ -725,13 +732,16 @@ export default $config({
       runtime: "nodejs22.x",
       timeout: "60 seconds",
       memory: "256 MB",
-      description: "Update document tags in metadata and vectors",
+      description: "Update document tags and folder in metadata and vectors",
       environment: baseEnv,
       permissions: [
         {
           actions: [
+            "dynamodb:DeleteItem",
             "dynamodb:GetItem",
+            "dynamodb:PutItem",
             "dynamodb:Query",
+            "dynamodb:TransactWriteItems",
             "dynamodb:UpdateItem",
           ],
           resources: [table.arn],
@@ -933,6 +943,45 @@ export default $config({
       transform: {
         function: (a) => {
           a.name = name("account-reset");
+        },
+      },
+    });
+
+    const adminFoldersFn = new sst.aws.Function("AdminFolders", {
+      handler: "./functions/admin/folders.handler",
+      runtime: "nodejs22.x",
+      timeout: "30 seconds",
+      memory: "256 MB",
+      description: "Create, move, rename or delete a folder of documents",
+      environment: baseEnv,
+      permissions: [
+        {
+          actions: [
+            "dynamodb:BatchWriteItem",
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:Query",
+            "dynamodb:UpdateItem",
+          ],
+          resources: [table.arn, pulumi.interpolate`${table.arn}/index/*`],
+        },
+        {
+          actions: [
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:UpdateItem",
+          ],
+          resources: [rateLimitsTable.arn],
+        },
+        {
+          actions: ["s3:DeleteObject"],
+          resources: [pulumi.interpolate`${storage.arn}/raw/*`],
+        },
+        { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
+      ],
+      transform: {
+        function: (a) => {
+          a.name = name("admin-folders");
         },
       },
     });
@@ -1227,6 +1276,9 @@ export default $config({
     api.route("POST /documents/{id}/reindex", adminReindexFn.arn, auth);
     api.route("PATCH /documents/{id}", adminUpdateFn.arn, auth);
     api.route("DELETE /documents/{id}", adminDeleteFn.arn, auth);
+    api.route("POST /folders", adminFoldersFn.arn, auth);
+    api.route("PATCH /folders", adminFoldersFn.arn, auth);
+    api.route("DELETE /folders", adminFoldersFn.arn, auth);
     api.route("GET /tags", tagsListFn.arn, auth);
     api.route("POST /tags", tagsCreateFn.arn, auth);
     api.route("PATCH /tags/{name}", tagsUpdateFn.arn, auth);

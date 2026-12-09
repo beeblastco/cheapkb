@@ -34,6 +34,16 @@ No sonner or other toast libraries. Errors go through `notify()` in App.tsx, whi
 
 Don't try to add custom gap an stuff as the current shadcn/ui already include the theme and style itself. Try to use default first, only add custom gap, margin, padding when specifically asked.
 
+## Key features
+
+These make cheapkb different from its alternatives, so a change to one is long-term and its owner reviews it.
+
+- Cheap pay-per-use search: serverless only, no idle cost, aims for the free tier.
+- One-prompt setup: deploy and search from a single prompt or command.
+- Per-customer isolation: every read and write scoped to its owner, encrypted at rest.
+- MCP access: agents do what the web app does through one key at `/mcp`.
+- Folders: S3-style paths on documents that limit search, listing and agent keys.
+
 ## Checks and automation
 
 - Run `npm run check` (oxlint, knip, prettier, tsc, vitest) before calling work done. After `npm run web:build`, `npm run bundle:check` fails when the initial JavaScript (what `index.html` loads) or the total moves past `scripts/bundle-budgets.json` either way, and `npm run perf:check` boots the build in headless Chromium and fails on page errors or React renders that move off `scripts/render-budgets.json`. Re-record with `npm run bundle:record` or `npm run perf:record` and say why in the PR.

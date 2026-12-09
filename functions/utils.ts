@@ -51,6 +51,9 @@ import type {
 // and authors share MAX_METADATA_BYTES of it, so the rest of a chunk's metadata fits.
 const MAX_FILTERABLE_METADATA_BYTES = 2048;
 export const MAX_METADATA_BYTES = 1200;
+// A folder path rides on every vector as filterable metadata, so it is capped well under 2 KB.
+const MAX_FOLDER_BYTES = 512;
+const MAX_FOLDER_NAME_LENGTH = 100;
 // Upload, ingest and embed share these limits. Cohere embeds an image of at most
 // 5 MB, so a larger image setting is clamped here.
 export const MAX_UPLOAD_BYTES = parseInt(
@@ -797,11 +800,11 @@ export async function recordUsage(
   }
 }
 
-/** Swaps the tags on a document's vectors and returns how many were rewritten.
- * PutVectors replaces metadata, so each vector is fetched and re-put whole. */
-export async function retagDocumentVectors(
+/** Sets the tags and folder on a document's vectors and returns how many were rewritten.
+ * PutVectors replaces metadata, so each vector is fetched and re-put whole with its embedding. */
+export async function rewriteDocumentVectors(
   chunkItems: ChunkItem[],
-  tags: string[] | null,
+  fields: { folder: string; tags: string[] | null },
   vectorClient: S3VectorsClient,
   vectorBucketName: string,
   vectorIndexName: string,
@@ -827,12 +830,12 @@ export async function retagDocumentVectors(
       );
 
       const vectors = (existing.vectors ?? [])
-        // A chunk with no text is never embedded, so it has no vector to retag.
+        // A chunk with no text is never embedded, so it has no vector to rewrite.
         .filter((vector) => vector.key && vector.data)
         .map((vector) => ({
           key: vector.key!,
           data: vector.data!,
-          metadata: applyTags(vector.metadata, tags),
+          metadata: applyDocumentFields(vector.metadata, fields),
         }));
       if (vectors.length === 0) return 0;
 
@@ -1049,6 +1052,19 @@ export function accountId(pk: string): string {
 
 export function chunkId(sk: string): string {
   return sk.replace("CHUNK#", "");
+}
+
+/** The document's identity within its owner: folder, file name and type. Upload and move
+ * key the file-name row by it; a top-level document keeps the key it had before folders. */
+export function createDedupeKey(
+  userId: string,
+  folder: string,
+  filename: string,
+  mimeType: string,
+): string {
+  return createHash("sha256")
+    .update(`${userId}\0${folder}${filename}\0${mimeType}`)
+    .digest("hex");
 }
 
 /** Returns the billing cycle containing nowMs, from midnight UTC on the creation
@@ -1275,6 +1291,39 @@ export function normalizeTags(tags: unknown): string[] | null {
   return deduped.size > 0 ? [...deduped.values()] : null;
 }
 
+/** Reads a folder path into its stored form, "a/b/" or "" for the top level, like an S3 key prefix.
+ * Upload, move, the folder routes and the MCP key share it, so every path follows one rule. */
+export function parseFolder(
+  value: unknown,
+): { folder: string } | { error: string } {
+  if (value === undefined || value === null || value === "") {
+    return { folder: "" };
+  }
+  if (typeof value !== "string") return { error: "Folder must be a string" };
+  const path = value.normalize("NFC");
+  if (path.startsWith("/")) return { error: "Folder must not start with /" };
+  const names = (path.endsWith("/") ? path.slice(0, -1) : path).split("/");
+  for (const name of names) {
+    if (!name.trim() || name === "." || name === "..") {
+      return { error: "Folder names must not be blank, . or .." };
+    }
+    if (name.length > MAX_FOLDER_NAME_LENGTH) {
+      return {
+        error: `Each folder name must be ${MAX_FOLDER_NAME_LENGTH} characters or fewer`,
+      };
+    }
+    if (/\p{Cc}/u.test(name)) {
+      return { error: "Folder names must not contain control characters" };
+    }
+  }
+  const folder = `${names.join("/")}/`;
+  if (Buffer.byteLength(folder) > MAX_FOLDER_BYTES) {
+    return { error: `Folder path must be ${MAX_FOLDER_BYTES} bytes or fewer` };
+  }
+
+  return { folder: folder };
+}
+
 export function storageCostNanoUsd(bytes: number, seconds: number): number {
   const gb = bytes / (1024 * 1024 * 1024);
   const prorated = (seconds / SECONDS_PER_MONTH) * gb;
@@ -1314,19 +1363,21 @@ async function sumUsageNano(
   return total;
 }
 
-/** Returns vector metadata with its tags replaced, dropping the key when empty.
- * Used by retagDocumentVectors. */
-function applyTags(
+/** Returns vector metadata with its tags and folder replaced, dropping a key when empty.
+ * Used by rewriteDocumentVectors. */
+function applyDocumentFields(
   metadata: DocumentType | undefined,
-  tags: string[] | null,
+  fields: { folder: string; tags: string[] | null },
 ): DocumentType {
   const next: Record<string, DocumentType> = {
     ...(metadata as Record<string, DocumentType> | undefined),
   };
-  // The embed step omits the key rather than storing an empty value; match it so
-  // retagged vectors keep the same shape as freshly built ones.
-  if (tags && tags.length > 0) next.tags = tags;
+  // The embed step omits a key rather than storing an empty value; match it so
+  // rewritten vectors keep the same shape as freshly built ones.
+  if (fields.tags && fields.tags.length > 0) next.tags = fields.tags;
   else delete next.tags;
+  if (fields.folder) next.folder = fields.folder;
+  else delete next.folder;
 
   return fitFilterableMetadata(next);
 }

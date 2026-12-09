@@ -1,9 +1,16 @@
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from "@aws-sdk/client-dynamodb";
 import {
   DeleteVectorsCommand,
   S3VectorsClient,
 } from "@aws-sdk/client-s3vectors";
-import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  GetCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
 import type {
   APIGatewayProxyEventV2WithLambdaAuthorizer,
   APIGatewayProxyStructuredResultV2,
@@ -13,6 +20,8 @@ import {
   checkRateLimit,
   checkUsageLimit,
   chunkId,
+  createDedupeKey,
+  docId,
   dynamo,
   extractUserId,
   getDocument,
@@ -21,7 +30,8 @@ import {
   MAX_METADATA_BYTES,
   metadataBytes,
   normalizeTags,
-  retagDocumentVectors,
+  parseFolder,
+  rewriteDocumentVectors,
 } from "../utils";
 
 const vectors = new S3VectorsClient({});
@@ -49,7 +59,8 @@ interface Lease {
   heldSince: string;
 }
 
-/** PATCH /documents/{id}: replaces an owned document's tags in META and its vectors. */
+/** PATCH /documents/{id}: replaces an owned document's tags, moves it to another folder,
+ * or both, in META and its vectors. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
@@ -96,6 +107,40 @@ export async function handler(
   if (!document || document.userId !== userId) {
     return json(404, { error: "Document not found" });
   }
+
+  const tags =
+    body.tags === undefined
+      ? (document.tags ?? null)
+      : normalizeTags(body.tags);
+  const parsed = parseFolder(body.folder);
+  const folder =
+    body.folder === undefined || !("folder" in parsed)
+      ? (document.folder ?? "")
+      : parsed.folder;
+  // Only an edit that grows the metadata is held to the budget, so documents
+  // stored before it can still be retagged or cleared.
+  const nextBytes = metadataBytes(document.title, tags, document.authors);
+  if (
+    nextBytes > MAX_METADATA_BYTES &&
+    nextBytes > metadataBytes(document.title, document.tags, document.authors)
+  ) {
+    return json(400, {
+      error: `Title, tags and authors together must be ${MAX_METADATA_BYTES} bytes or fewer`,
+    });
+  }
+
+  return editDocument(document, tags, folder);
+}
+
+/** Sets a document's tags and folder in META, its file-name row and every vector, under the
+ * edit lease. The PATCH handler and the folder move worker share it; a 409 with code
+ * NAME_TAKEN means the folder already holds a file with this name and type. */
+export async function editDocument(
+  document: DocumentRow,
+  tags: string[] | null,
+  folder: string,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  const documentId = docId(document.pk);
   if (!EDITABLE_STATUSES.has(document.status) && !isLeaseExpired(document)) {
     return json(409, {
       error: `Cannot edit metadata while the document is ${document.status}`,
@@ -111,48 +156,60 @@ export async function handler(
     });
   }
 
-  const tags = normalizeTags(body.tags);
-  // Only an edit that grows the metadata is held to the budget, so documents
-  // stored before it can still be retagged or cleared.
-  const nextBytes = metadataBytes(document.title, tags, document.authors);
-  if (
-    nextBytes > MAX_METADATA_BYTES &&
-    nextBytes > metadataBytes(document.title, document.tags, document.authors)
-  ) {
-    return json(400, {
-      error: `Title, tags and authors together must be ${MAX_METADATA_BYTES} bytes or fewer`,
-    });
+  const move = moveKeys(document, folder);
+  if (move && !document.filename) {
+    return json(409, { error: "Upload this document again to move it" });
+  }
+  // Checked before the lease, so a taken name costs no vector writes; the move's
+  // transaction checks it again.
+  if (move && (await isNameTaken(document, move.to))) {
+    return nameTaken(document, folder);
   }
   // Held across propagation to serialize edits: a revision check alone lets one
   // that read mid-propagation pass and split chunks between two edits' tags.
-  const lease = await acquireLease(document, userId);
+  const lease = await acquireLease(document, document.userId);
   if (!lease) {
     return json(409, { error: "Document changed while updating; retry" });
   }
 
   let chunkItems: ChunkItem[] = [];
   try {
-    // Tags live in the META row a re-embed reads and the vector metadata search
-    // filters on. Both must agree or a reindex undoes this.
+    // Tags and folder live in the META row a re-embed reads and the vector metadata
+    // search filters on. Both must agree or a reindex undoes this.
     chunkItems = await listDocumentChunkItems(documentId, dynamo, TableName);
-    const updatedVectors = await retagDocumentVectors(
+    const updatedVectors = await rewriteDocumentVectors(
       chunkItems,
-      tags,
+      { folder: folder, tags: tags },
       vectors,
       VectorBucketName,
       VectorIndexName,
     );
 
-    const updatedAt = await finalizeLease(document, lease, tags);
+    const updatedAt = move
+      ? await finalizeMove(document, lease, tags, folder, move)
+      : await finalizeLease(document, lease, tags);
+    if (!updatedAt) {
+      // Another upload took the name mid-move, so the vectors go back where META says.
+      await rewriteDocumentVectors(
+        chunkItems,
+        { folder: document.folder ?? "", tags: document.tags ?? null },
+        vectors,
+        VectorBucketName,
+        VectorIndexName,
+      );
+      await releaseLease(document, lease);
+      return nameTaken(document, folder);
+    }
     return json(200, {
       documentId: documentId,
       tags: tags,
+      folder: folder,
       updatedVectors: updatedVectors,
       updatedAt: updatedAt,
     });
   } catch (error) {
-    // The META row still holds the old tags, so releasing the lease reports the
-    // edit as not applied. Retrying re-propagates and converges.
+    // The META row still holds the old tags and folder, so releasing the lease
+    // reports the edit as not applied. Retrying re-propagates and converges.
     console.error("[update]", error);
     await releaseLease(document, lease);
     try {
@@ -160,7 +217,7 @@ export async function handler(
     } catch (cleanupError) {
       console.error("[update] cleanup after delete:", cleanupError);
     }
-    return json(500, { error: "Failed to update document tags" });
+    return json(500, { error: "Failed to update document" });
   }
 }
 
@@ -228,6 +285,98 @@ async function finalizeLease(
   );
 
   return now;
+}
+
+/** Moves META and the file-name row to the new folder in one transaction, so the name
+ * is never held by two documents. Returns null when another document took the name. */
+async function finalizeMove(
+  document: DocumentRow,
+  lease: Lease,
+  tags: string[] | null,
+  folder: string,
+  move: { from: string; to: string },
+): Promise<string | null> {
+  const now = new Date().toISOString();
+  const documentId = docId(document.pk);
+  try {
+    await dynamo.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: TableName,
+              Key: { pk: document.pk, sk: document.sk },
+              UpdateExpression:
+                "SET tags = :tags, folder = :folder, dedupeKey = :key, #s = :restoreTo, updatedAt = :now REMOVE previousStatus",
+              ConditionExpression: "#s = :updating AND updatedAt = :heldSince",
+              ExpressionAttributeNames: { "#s": "status" },
+              ExpressionAttributeValues: {
+                ":tags": tags,
+                ":folder": folder,
+                ":key": move.to,
+                ":now": now,
+                ":restoreTo": lease.restoreTo,
+                ":updating": UPDATING_STATUS,
+                ":heldSince": lease.heldSince,
+              },
+            },
+          },
+          {
+            Put: {
+              TableName: TableName,
+              Item: {
+                pk: `USER#${document.userId}`,
+                sk: `DOCUMENT#${move.to}`,
+                documentId: documentId,
+                createdAt: now,
+              },
+              ConditionExpression:
+                "attribute_not_exists(pk) OR documentId = :documentId",
+              ExpressionAttributeValues: { ":documentId": documentId },
+            },
+          },
+          {
+            Delete: {
+              TableName: TableName,
+              Key: {
+                pk: `USER#${document.userId}`,
+                sk: `DOCUMENT#${move.from}`,
+              },
+              ConditionExpression:
+                "attribute_not_exists(pk) OR documentId = :documentId",
+              ExpressionAttributeValues: { ":documentId": documentId },
+            },
+          },
+        ],
+      }),
+    );
+    return now;
+  } catch (error) {
+    const reasons =
+      error instanceof TransactionCanceledException
+        ? (error.CancellationReasons ?? [])
+        : [];
+    if (reasons[1]?.Code === "ConditionalCheckFailed") return null;
+    throw error;
+  }
+}
+
+/** Whether another document already holds this folder, file name and type. */
+async function isNameTaken(
+  document: DocumentRow,
+  dedupeKey: string,
+): Promise<boolean> {
+  const mapping = await dynamo.send(
+    new GetCommand({
+      TableName: TableName,
+      Key: { pk: `USER#${document.userId}`, sk: `DOCUMENT#${dedupeKey}` },
+      ConsistentRead: true,
+    }),
+  );
+
+  return Boolean(
+    mapping.Item && mapping.Item.documentId !== docId(document.pk),
+  );
 }
 
 /** Restores the pre-edit status after a failed edit, keeping the old tags. */
@@ -314,6 +463,34 @@ function json(
   };
 }
 
+/** The old and new file-name row keys of a move, or null when the folder stays. */
+function moveKeys(
+  document: DocumentRow,
+  folder: string,
+): { from: string; to: string } | null {
+  const previousFolder = document.folder ?? "";
+  if (folder === previousFolder) return null;
+  const key = (path: string): string =>
+    createDedupeKey(
+      document.userId,
+      path,
+      document.filename ?? "",
+      document.mimeType ?? "",
+    );
+
+  return { from: document.dedupeKey ?? key(previousFolder), to: key(folder) };
+}
+
+function nameTaken(
+  document: DocumentRow,
+  folder: string,
+): APIGatewayProxyStructuredResultV2 {
+  return json(409, {
+    error: `"${document.filename}" already exists ${folder ? `in folder "${folder.slice(0, -1)}"` : "at the top level"}`,
+    code: "NAME_TAKEN",
+  });
+}
+
 /** Returns a validation message for a bad edit body, or null when it is valid. */
 function validateBody(body: unknown): string | null {
   // JSON.parse("null") and "[]" both succeed, so reading body.tags off the
@@ -322,10 +499,18 @@ function validateBody(body: unknown): string | null {
     return "Request body must be an object";
   }
   const fields = body as Record<string, unknown>;
-  if (fields.tags === undefined) return "Tags is required";
-  if (fields.tags !== null && !isShortStringArray(fields.tags)) {
+  if (fields.tags === undefined && fields.folder === undefined) {
+    return "Tags or folder is required";
+  }
+  if (
+    fields.tags !== undefined &&
+    fields.tags !== null &&
+    !isShortStringArray(fields.tags)
+  ) {
     return "Tags must be an array of at most 20 strings, each 100 characters or fewer";
   }
+  const folder = parseFolder(fields.folder);
+  if ("error" in folder) return folder.error;
 
   return null;
 }
