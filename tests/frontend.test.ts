@@ -158,16 +158,25 @@ describe("frontend", () => {
 
     it("saves document tags through the PATCH route", async () => {
       const fetchMock = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ tags: ["research"] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
+        new Response(
+          JSON.stringify({
+            tags: ["research"],
+            updatedAt: "2026-11-02T12:00:00.000Z",
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
       );
       globalThis.fetch = fetchMock as unknown as typeof fetch;
 
       await expect(
         updateDocumentTags("token", "doc 1", ["research"]),
-      ).resolves.toEqual(["research"]);
+      ).resolves.toEqual({
+        tags: ["research"],
+        updatedAt: "2026-11-02T12:00:00.000Z",
+      });
       expect(fetchMock).toHaveBeenCalledWith(
         // The id is encoded, so an id with a space cannot break the path.
         `${API_URL}/documents/doc%201`,

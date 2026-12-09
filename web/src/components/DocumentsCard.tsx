@@ -318,8 +318,13 @@ export function DocumentsCard({
       const saved = await updateDocumentTags(token, documentId, nextTags);
       setDocuments((current) =>
         current.map((document) => {
+          // The saved time moves the row in the Modified column and its sort.
           return document.documentId === documentId
-            ? { ...document, tags: saved }
+            ? {
+                ...document,
+                tags: saved.tags,
+                updatedAt: saved.updatedAt ?? document.updatedAt,
+              }
             : document;
         }),
       );
@@ -817,7 +822,14 @@ export function DocumentsCard({
                 progress: WAITING_FOR_SLOT,
                 state: "READY",
               });
-              await delay(PROCESSING_RETRY_MS);
+              // Polled rather than slept, so removing the file ends the wait within a poll.
+              for (
+                let waited = 0;
+                waited < PROCESSING_RETRY_MS && isStillQueued(item.id);
+                waited += PROCESSING_POLL_MS
+              ) {
+                await delay(PROCESSING_POLL_MS);
+              }
               pending.push(item);
               continue;
             }
