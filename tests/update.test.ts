@@ -26,7 +26,7 @@ vi.mock("../functions/utils", async (importOriginal) => ({
   checkUsageLimit: usage.checkUsageLimit,
 }));
 
-import { handler as update } from "../functions/admin/update";
+import { editDocument, handler as update } from "../functions/admin/update";
 import { apiEvent, jsonApiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -253,6 +253,46 @@ describe("PATCH /documents/{id}", () => {
         dynamoMock.commandCalls(UpdateCommand).at(-1)!.args[0].input
           .UpdateExpression,
       ).toBe("SET #s = :restoreTo, updatedAt = :now REMOVE previousStatus");
+    });
+
+    it("loses to a newer move recorded meanwhile and puts the vectors back", async () => {
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+            { Code: "None" },
+          ],
+        }),
+      );
+      const document = embeddedDocument({
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        dedupeKey: fromKey,
+        movingTo: "Projects/acme/",
+      }).Item as Parameters<typeof editDocument>[0];
+
+      const response = await editDocument(
+        document,
+        ["old"],
+        "Projects/acme/",
+        "Projects/acme/",
+      );
+
+      expect(response.statusCode).toBe(500);
+      const [meta] =
+        dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+          .TransactItems!;
+      expect(meta.Update!.ExpressionAttributeValues![":movingTo"]).toBe(
+        "Projects/acme/",
+      );
+      const puts = vectorsMock.commandCalls(PutVectorsCommand);
+      expect(puts).toHaveLength(2);
+      expect(puts[1].args[0].input.vectors![0].metadata).not.toHaveProperty(
+        "folder",
+      );
     });
   });
 

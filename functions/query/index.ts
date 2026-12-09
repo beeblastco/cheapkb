@@ -430,6 +430,14 @@ function scopeFilters(
         ? {}
         : { $eq: requested };
   const prefix = conditions.$startsWith;
+  // A prefix above the key's folder narrows to it; one beside it is refused, not widened.
+  if (
+    typeof prefix === "string" &&
+    !prefix.startsWith(scope) &&
+    !scope.startsWith(prefix)
+  ) {
+    throw new Error(`This key only reaches folder "${scope.slice(0, -1)}"`);
+  }
   conditions.$startsWith =
     typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
 

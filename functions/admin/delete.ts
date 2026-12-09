@@ -163,15 +163,7 @@ export async function handler(
       `delete:${documentId}`,
     );
     await deleteDocumentChunkRecords(chunkItems, dynamo, TableName);
-    await dynamo.send(
-      new DeleteCommand({
-        TableName: TableName,
-        Key: {
-          pk: `USER#${doc.userId}`,
-          sk: `DOCUMENT#${doc.dedupeKey}`,
-        },
-      }),
-    );
+    await deleteNameRow(documentId, doc);
     await deleteContentClaims(
       doc,
       [doc.contentSha256, doc.pendingContentSha256],
@@ -203,6 +195,29 @@ export async function handler(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ documentId: documentId, deleted: true }),
   };
+}
+
+/** A move may have finished between the handler's read and the mark, which froze the row, so
+ * the name comes from the row now; the condition keeps a new upload's name row. */
+async function deleteNameRow(
+  documentId: string,
+  doc: DocumentRow,
+): Promise<void> {
+  const { dedupeKey } =
+    (await getDocument(documentId, dynamo, TableName)) ?? doc;
+  try {
+    await dynamo.send(
+      new DeleteCommand({
+        TableName: TableName,
+        Key: { pk: `USER#${doc.userId}`, sk: `DOCUMENT#${dedupeKey}` },
+        ConditionExpression:
+          "attribute_not_exists(pk) OR documentId = :documentId",
+        ExpressionAttributeValues: { ":documentId": documentId },
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+  }
 }
 
 /** A failed delete stays DELETING so in-flight pipeline work still cannot write

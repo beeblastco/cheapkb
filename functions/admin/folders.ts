@@ -20,6 +20,7 @@ import {
   dynamo,
   extractUserId,
   getDocument,
+  getDocumentsById,
   parseFolder,
 } from "../utils";
 
@@ -169,7 +170,8 @@ async function deleteMarkers(userId: string, folder: string): Promise<void> {
   }
 }
 
-/** Every document the user owns. */
+/** Every document the user owns, read strongly: the index lags a move, and a rename or delete
+ * must see where each document is going right now. */
 async function listDocuments(userId: string): Promise<DocumentRow[]> {
   const documents: DocumentRow[] = [];
   let lastKey: Record<string, unknown> | undefined;
@@ -186,8 +188,12 @@ async function listDocuments(userId: string): Promise<DocumentRow[]> {
     documents.push(...((page.Items as DocumentRow[] | undefined) ?? []));
     lastKey = page.LastEvaluatedKey;
   } while (lastKey);
+  const rows = await getDocumentsById(
+    documents.map((document) => docId(document.pk)),
+    TableName,
+  );
 
-  return documents;
+  return [...rows.values()].filter((row) => row.userId === userId);
 }
 
 /** The empty-folder markers at or under the prefix. */
@@ -302,11 +308,15 @@ async function moveFolder(
     .map(parseFolder)
     .find((parsed) => "error" in parsed);
   if (tooLong) return json(400, tooLong);
-  // What was already at the target before the move; a key never follows into it.
+  // What is at the target before the move, including documents still leaving it; a key never
+  // follows into it.
   const existing = [
-    ...documents.map(placedIn).filter((path) => path.startsWith(to)),
+    ...documents.flatMap((document) => [
+      document.folder ?? "",
+      document.movingTo ?? "",
+    ]),
     ...targetMarkers,
-  ];
+  ].filter((path) => path.startsWith(to));
   const response = await queueMoves(userId, moves, to);
   if (response.statusCode !== 202) return response;
 
@@ -413,36 +423,62 @@ async function queueMoves(
     });
   }
 
-  for (let start = 0; start < moves.length; start += BATCH_SIZE) {
-    await Promise.all(
-      moves.slice(start, start + BATCH_SIZE).map(({ document, to }) =>
-        dynamo.send(
-          new UpdateCommand({
-            TableName: TableName,
-            Key: { pk: document.pk, sk: "META" },
-            UpdateExpression: "SET movingTo = :to",
-            ConditionExpression: "attribute_exists(pk) AND userId = :userId",
-            ExpressionAttributeValues: { ":to": to, ":userId": userId },
-          }),
-        ),
-      ),
-    );
+  const recorded: MoveMessage[] = [];
+  try {
+    for (let start = 0; start < moves.length; start += BATCH_SIZE) {
+      const batch = moves.slice(start, start + BATCH_SIZE);
+      const results = await Promise.allSettled(
+        batch.map(({ document, to }) => recordMove(userId, document, to)),
+      );
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled" && result.value) {
+          const { document, to } = batch[index];
+          recorded.push({
+            stage: "move",
+            documentId: docId(document.pk),
+            userId: userId,
+            to: to,
+          });
+        }
+      });
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    }
+  } catch (error) {
+    await Promise.all(recorded.map(cancelMove));
+    throw error;
   }
-  const unsent = await sendMoves(
-    moves.map(({ document, to }) => ({
-      stage: "move",
-      documentId: docId(document.pk),
-      userId: userId,
-      to: to,
-    })),
-  );
+  const unsent = await sendMoves(recorded);
   // A move with no message would never run, so its row stops saying it is moving.
   if (unsent.length > 0) {
     await Promise.all(unsent.map(cancelMove));
     throw new Error(`Queueing ${unsent.length} moves failed`);
   }
 
-  return json(202, { folder: folder, movingDocuments: moves.length });
+  return json(202, { folder: folder, movingDocuments: recorded.length });
+}
+
+/** Records a document's move target. Returns false when the document was deleted meanwhile. */
+async function recordMove(
+  userId: string,
+  document: DocumentRow,
+  to: string,
+): Promise<boolean> {
+  try {
+    await dynamo.send(
+      new UpdateCommand({
+        TableName: TableName,
+        Key: { pk: document.pk, sk: "META" },
+        UpdateExpression: "SET movingTo = :to",
+        ConditionExpression: "attribute_exists(pk) AND userId = :userId",
+        ExpressionAttributeValues: { ":to": to, ":userId": userId },
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof ConditionalCheckFailedException) return false;
+    throw error;
+  }
 }
 
 /** Sends move messages 10 at a time, resending failed entries up to 3 times. Returns the

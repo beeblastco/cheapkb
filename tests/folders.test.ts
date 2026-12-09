@@ -4,6 +4,7 @@ import {
   SQSClient,
 } from "@aws-sdk/client-sqs";
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -61,34 +62,29 @@ describe("PATCH /folders", () => {
     dynamoMock.on(UpdateCommand).resolves({});
     sqsMock.on(SendMessageBatchCommand).resolves({ Failed: [] });
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    // The index lags: it still shows doc-3 in Inbox/, while its row is moving into the folder.
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [
-        {
-          pk: "DOC#doc-1",
-          folder: "Projects/acme/",
-          filename: "a.pdf",
-          mimeType: "application/pdf",
-        },
-        {
-          pk: "DOC#doc-2",
-          folder: "Projects/acme/notes/",
-          filename: "b.md",
-          mimeType: "text/markdown",
-        },
-        {
-          pk: "DOC#doc-3",
-          folder: "Inbox/",
-          movingTo: "Projects/acme/z/",
-          filename: "c.md",
-          mimeType: "text/markdown",
-        },
-        {
-          pk: "DOC#doc-4",
-          folder: "Projects/acmex/",
-          filename: "d.md",
-          mimeType: "text/markdown",
-        },
-      ],
+      Items: ["doc-1", "doc-2", "doc-3", "doc-4"].map((id) => ({
+        pk: `DOC#${id}`,
+        folder: "Inbox/",
+      })),
+    });
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          ["doc-1", "Projects/acme/", undefined, "a.pdf", "application/pdf"],
+          ["doc-2", "Projects/acme/notes/", undefined, "b.md", "text/markdown"],
+          ["doc-3", "Inbox/", "Projects/acme/z/", "c.md", "text/markdown"],
+          ["doc-4", "Projects/acmex/", undefined, "d.md", "text/markdown"],
+        ].map(([id, folder, movingTo, filename, mimeType]) => ({
+          pk: `DOC#${id}`,
+          userId: "owner",
+          folder: folder,
+          ...(movingTo ? { movingTo: movingTo } : {}),
+          filename: filename,
+          mimeType: mimeType,
+        })),
+      },
     });
   });
 
@@ -125,13 +121,14 @@ describe("PATCH /folders", () => {
     );
   });
 
-  it("leaves the agent key behind when its new path already held documents", async () => {
+  it("leaves the agent key behind when its new path still holds a document, even one moving out", async () => {
     dynamoMock
       .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
       .resolves({ Item: { folder: "Projects/acme/" } });
 
+    // doc-3 sits in Inbox/ until its queued move runs.
     const response = await folders(
-      patchFolder({ from: "Projects/acme", to: "Projects/acmex" }),
+      patchFolder({ from: "Projects/acme", to: "Inbox" }),
     );
 
     expect(response.statusCode).toBe(202);

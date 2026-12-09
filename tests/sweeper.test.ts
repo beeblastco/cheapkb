@@ -64,6 +64,22 @@ describe("dead-letter sweeper", () => {
     expect(sqsMock.commandCalls(DeleteMessageCommand)).toHaveLength(1);
   });
 
+  it("gives up a dead move by clearing only its own target", async () => {
+    queueOnce("pipeline-dlq", {
+      stage: "move",
+      documentId: "doc-1",
+      userId: "owner",
+      to: "B/",
+    });
+
+    await handler();
+
+    const clear = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(clear.UpdateExpression).toBe("REMOVE movingTo");
+    expect(clear.ExpressionAttributeValues).toEqual({ ":to": "B/" });
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+  });
+
   it("marks the document FAILED when the retry fails too", async () => {
     queueOnce("pipeline-dlq", {
       stage: "embed",

@@ -109,6 +109,38 @@ describe("document deletion", () => {
     ]);
   });
 
+  it("deletes the name a move gave the document before the mark, and only while it is still its own", async () => {
+    let metaReads = 0;
+    dynamoMock.on(GetCommand).callsFake(() => {
+      metaReads += 1;
+      return {
+        Item: {
+          userId: "owner",
+          pk: "DOC#doc-1",
+          dedupeKey: metaReads === 1 ? "dedupe-1" : "dedupe-moved",
+          countedBytes: 10,
+        },
+      };
+    });
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(DeleteCommand).resolves({});
+    s3Mock.on(ListObjectVersionsCommand).resolves({});
+
+    const response = await handler(
+      apiEvent({ pathParameters: { id: "doc-1" } }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    const nameDelete = dynamoMock.commandCalls(DeleteCommand)[0].args[0].input;
+    expect(nameDelete.Key).toEqual({
+      pk: "USER#owner",
+      sk: "DOCUMENT#dedupe-moved",
+    });
+    expect(nameDelete.ExpressionAttributeValues).toEqual({
+      ":documentId": "doc-1",
+    });
+  });
+
   it("saves a legacy document's source size before deleting its source", async () => {
     s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 10 });
     vectorsMock.on(DeleteVectorsCommand).rejects(new Error("vector failure"));

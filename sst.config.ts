@@ -964,6 +964,7 @@ export default $config({
       permissions: [
         {
           actions: [
+            "dynamodb:BatchGetItem",
             "dynamodb:BatchWriteItem",
             "dynamodb:GetItem",
             "dynamodb:PutItem",

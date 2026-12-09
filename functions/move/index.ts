@@ -40,6 +40,7 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
           document,
           document.tags ?? null,
           target,
+          target,
         );
         const status = result.statusCode ?? 500;
         if (status === 404) continue;

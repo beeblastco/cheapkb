@@ -155,6 +155,7 @@ export async function editDocument(
   document: DocumentRow,
   tags: string[] | null,
   folder: string,
+  movingTo?: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const documentId = docId(document.pk);
   if (!EDITABLE_STATUSES.has(document.status) && !isLeaseExpired(document)) {
@@ -202,7 +203,7 @@ export async function editDocument(
     );
 
     const updatedAt = move
-      ? await finalizeMove(document, lease, tags, folder, move)
+      ? await finalizeMove(document, lease, tags, folder, move, movingTo)
       : await finalizeLease(document, lease, tags);
     if (!updatedAt) {
       // Another upload took the name mid-move, so the vectors go back where META says.
@@ -214,7 +215,12 @@ export async function editDocument(
         VectorIndexName,
       );
       await releaseLease(document, lease);
-      await removeWritesAfterDelete(documentId, chunkItems);
+      // After the release, so a failure here must not reach the catch below, which rewrites.
+      try {
+        await removeWritesAfterDelete(documentId, chunkItems);
+      } catch (cleanupError) {
+        console.error("[update] cleanup after delete:", cleanupError);
+      }
       return nameTaken(document, folder);
     }
     return json(200, {
@@ -317,13 +323,15 @@ async function finalizeLease(
 }
 
 /** Moves META and the file-name row to the new folder in one transaction, so the name
- * is never held by two documents. Returns null when another document took the name. */
+ * is never held by two documents. Returns null when another document took the name. A queued
+ * move passes its movingTo, so a newer move recorded meanwhile makes this one fail. */
 async function finalizeMove(
   document: DocumentRow,
   lease: Lease,
   tags: string[] | null,
   folder: string,
   move: { from: string; to: string },
+  movingTo: string | undefined,
 ): Promise<string | null> {
   const now = new Date().toISOString();
   const documentId = docId(document.pk);
@@ -337,9 +345,10 @@ async function finalizeMove(
               Key: { pk: document.pk, sk: document.sk },
               UpdateExpression:
                 "SET tags = :tags, folder = :folder, dedupeKey = :key, #s = :restoreTo, updatedAt = :now REMOVE previousStatus",
-              ConditionExpression: "#s = :updating AND updatedAt = :heldSince",
+              ConditionExpression: `#s = :updating AND updatedAt = :heldSince${movingTo === undefined ? "" : " AND movingTo = :movingTo"}`,
               ExpressionAttributeNames: { "#s": "status" },
               ExpressionAttributeValues: {
+                ...(movingTo === undefined ? {} : { ":movingTo": movingTo }),
                 ":tags": tags,
                 ":folder": folder,
                 ":key": move.to,
