@@ -46,6 +46,7 @@ export function TagPicker({
   onCreate,
   onRecolor,
   onDeleteTag,
+  onOpenChange,
   disabled,
 }: {
   value: string[];
@@ -56,6 +57,7 @@ export function TagPicker({
   onCreate: (name: string) => Promise<Tag>;
   onRecolor: (name: string, color: TagColor) => Promise<void>;
   onDeleteTag: (name: string) => Promise<void>;
+  onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
 }) {
   const [inputValue, setInputValue] = useState("");
@@ -181,6 +183,7 @@ export function TagPicker({
         onItemHighlighted={(item) => setHighlighted(item ?? null)}
         onOpenChange={(open) => {
           if (!open) setRecoloring(null);
+          onOpenChange?.(open);
         }}
         onValueChange={handleValueChange}
         value={value}
