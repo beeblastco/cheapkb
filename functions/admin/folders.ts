@@ -319,22 +319,14 @@ async function moveFolder(
     listMarkers(userId, from),
   ]);
   const moves = documents
-    .filter((document) => document.status !== "DELETING")
-    .flatMap((document) => {
-      const folder = document.folder ?? "";
-      // A retry sends again a move that a cut-short request recorded but never queued.
-      if (
-        folder.startsWith(from) &&
-        document.movingTo === to + folder.slice(from.length)
-      ) {
-        return [{ document: document, to: document.movingTo }];
-      }
-      const placed = placedIn(document);
-
-      return placed.startsWith(from)
-        ? [{ document: document, to: to + placed.slice(from.length) }]
-        : [];
-    });
+    .filter(
+      (document) =>
+        document.status !== "DELETING" && placedIn(document).startsWith(from),
+    )
+    .map((document) => ({
+      document: document,
+      to: to + placedIn(document).slice(from.length),
+    }));
   const tooLong = [
     ...moves.map((move) => move.to),
     ...markers.map((path) => to + path.slice(from.length)),
@@ -504,7 +496,9 @@ async function saveSourceSize(document: DocumentRow): Promise<void> {
         TableName: TableName,
         Key: { pk: document.pk, sk: "META" },
         UpdateExpression: "SET countedBytes = :b",
-        ConditionExpression: "attribute_exists(pk)",
+        // A replacement's ingest may have counted its own size meanwhile; that one stands.
+        ConditionExpression:
+          "attribute_exists(pk) AND attribute_not_exists(countedBytes)",
         ExpressionAttributeValues: { ":b": head.ContentLength ?? 0 },
       }),
     );

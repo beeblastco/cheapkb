@@ -147,65 +147,6 @@ describe("PATCH /folders", () => {
     expect(cleared.map((input) => input.Key!.pk)).toEqual(["DOC#doc-2"]);
   });
 
-  it("sends again a move a cut-short rename recorded but never queued", async () => {
-    dynamoMock.on(BatchGetCommand).resolves({
-      Responses: {
-        meta: [
-          {
-            pk: "DOC#doc-1",
-            userId: "owner",
-            folder: "Projects/acme/",
-            movingTo: "Clients/acme/",
-            filename: "a.pdf",
-            mimeType: "application/pdf",
-          },
-        ],
-      },
-    });
-
-    const response = await folders(
-      patchFolder({ from: "Projects/acme", to: "Clients/acme" }),
-    );
-
-    expect(response.statusCode).toBe(202);
-    const entries = sqsMock.commandCalls(SendMessageBatchCommand)[0].args[0]
-      .input.Entries!;
-    expect(entries.map((entry) => JSON.parse(entry.MessageBody!))).toEqual([
-      {
-        stage: "move",
-        documentId: "doc-1",
-        userId: "owner",
-        to: "Clients/acme/",
-      },
-    ]);
-  });
-
-  it("sends again a cut-short move into the parent to its recorded target", async () => {
-    dynamoMock.on(BatchGetCommand).resolves({
-      Responses: {
-        meta: [
-          {
-            pk: "DOC#doc-1",
-            userId: "owner",
-            folder: "Work/Archive/Archive/",
-            movingTo: "Work/Archive/",
-            filename: "a.pdf",
-            mimeType: "application/pdf",
-          },
-        ],
-      },
-    });
-
-    const response = await folders(
-      patchFolder({ from: "Work/Archive", to: "Work" }),
-    );
-
-    expect(response.statusCode).toBe(202);
-    const entries = sqsMock.commandCalls(SendMessageBatchCommand)[0].args[0]
-      .input.Entries!;
-    expect(JSON.parse(entries[0].MessageBody!).to).toBe("Work/Archive/");
-  });
-
   it("refuses a target that already holds one of the names, before moving anything", async () => {
     dynamoMock
       .on(GetCommand, { TableName: "meta" })
