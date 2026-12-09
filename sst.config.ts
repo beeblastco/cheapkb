@@ -986,11 +986,6 @@ export default $config({
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
-        // A rename moves an agent key limited to the folder along with it.
-        {
-          actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
-          resources: [accountsTable.arn],
-        },
       ],
       transform: {
         function: (a) => {

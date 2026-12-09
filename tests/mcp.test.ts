@@ -245,7 +245,12 @@ describe("MCP", () => {
     dynamoMock.on(BatchGetCommand).resolves({
       Responses: {
         meta: [
-          { pk: "DOC#doc_in", userId: "owner", folder: "Projects/acme/x/" },
+          {
+            pk: "DOC#doc_in",
+            userId: "owner",
+            folder: "Projects/acme/x/",
+            movingTo: "Private/plans/",
+          },
           { pk: "DOC#doc_moved", userId: "owner", folder: "Other/" },
         ],
       },
@@ -306,10 +311,9 @@ describe("MCP", () => {
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
     const { documents } = JSON.parse(
       (listed.content as Array<{ text: string }>)[0].text,
-    ) as { documents: Array<{ documentId: string }> };
-    expect(documents.map((document) => document.documentId)).toEqual([
-      "doc_in",
-    ]);
+    ) as { documents: Array<{ documentId: string; movingTo: unknown }> };
+    // Where doc_in is going lies outside the key's folder, so the list does not say.
+    expect(documents).toMatchObject([{ documentId: "doc_in", movingTo: null }]);
   });
 
   it("refuses to delete another user's document", async () => {

@@ -436,7 +436,7 @@ paths:
     patch:
       operationId: moveFolder
       summary: Move or rename a folder with everything under it, or move chosen documents into a folder
-      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. A rename also moves an agent key limited to the folder, unless the key's new path already held documents or folders. A rename that would make a path longer than 512 bytes is refused with 400.
+      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. An agent key limited to a renamed folder stays on the old path; make a new key for the new one. A rename that would make a path longer than 512 bytes is refused with 400.
       tags: [documents]
       requestBody:
         required: true

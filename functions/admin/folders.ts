@@ -27,7 +27,6 @@ import {
 const s3 = new S3Client({});
 const sqs = new SQSClient({});
 const TableName = process.env.TABLE_NAME!;
-const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
 const RateLimitsTableName = process.env.RATE_LIMITS_TABLE_NAME!;
 const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
 const PipelineQueueUrl = process.env.PIPELINE_QUEUE_URL!;
@@ -271,15 +270,19 @@ async function moveDocuments(
 
   return queueMoves(
     userId,
+    // A move already recorded is sent again, so retrying recovers one whose message was lost.
     documents
-      .filter((document) => placedIn(document) !== to)
+      .filter(
+        (document) =>
+          (document.folder ?? "") !== to || document.movingTo !== undefined,
+      )
       .map((document) => ({ document: document, to: to })),
     to,
   );
 }
 
-/** Moves a folder with everything under it, including documents still moving into it, and
- * keeps an agent key limited to it pointing at its new path. */
+/** Moves a folder with everything under it, including documents still moving into it. An agent
+ * key limited to the folder stays on the old path, so a rename never widens what it reaches. */
 async function moveFolder(
   userId: string,
   from: string,
@@ -290,10 +293,9 @@ async function moveFolder(
     return json(400, { error: "A folder cannot move into itself" });
   }
 
-  const [documents, markers, targetMarkers] = await Promise.all([
+  const [documents, markers] = await Promise.all([
     listDocuments(userId),
     listMarkers(userId, from),
-    listMarkers(userId, to),
   ]);
   const moves = documents
     .filter((document) => placedIn(document).startsWith(from))
@@ -308,15 +310,6 @@ async function moveFolder(
     .map(parseFolder)
     .find((parsed) => "error" in parsed);
   if (tooLong) return json(400, tooLong);
-  // What is at the target before the move, including documents still leaving it; a key never
-  // follows into it.
-  const existing = [
-    ...documents.flatMap((document) => [
-      document.folder ?? "",
-      document.movingTo ?? "",
-    ]),
-    ...targetMarkers,
-  ].filter((path) => path.startsWith(to));
   const response = await queueMoves(userId, moves, to);
   if (response.statusCode !== 202) return response;
 
@@ -324,45 +317,8 @@ async function moveFolder(
     await putMarker(userId, to + marker.slice(from.length));
   }
   await deleteMarkers(userId, from);
-  await moveKeyScope(userId, from, to, existing);
 
   return response;
-}
-
-/** An agent key limited to the moved folder, or to one under it, follows it, unless its new
- * path already held documents or folders, which the key was never given. */
-async function moveKeyScope(
-  userId: string,
-  from: string,
-  to: string,
-  existing: string[],
-): Promise<void> {
-  const key = { pk: `ACCOUNT#${userId}`, sk: "MCP_KEY" };
-  const current = await dynamo.send(
-    new GetCommand({
-      TableName: AccountsTableName,
-      Key: key,
-      ConsistentRead: true,
-    }),
-  );
-  const scope = String(current.Item?.folder ?? "");
-  if (!scope.startsWith(from)) return;
-  const next = to + scope.slice(from.length);
-  if (existing.some((path) => path.startsWith(next))) return;
-  try {
-    await dynamo.send(
-      new UpdateCommand({
-        TableName: AccountsTableName,
-        Key: key,
-        UpdateExpression: "SET folder = :to",
-        ConditionExpression: "folder = :from",
-        ExpressionAttributeValues: { ":to": next, ":from": scope },
-      }),
-    );
-  } catch (error) {
-    // The key was rotated meanwhile, so its new folder stands.
-    if (!(error instanceof ConditionalCheckFailedException)) throw error;
-  }
 }
 
 async function putMarker(userId: string, folder: string): Promise<void> {
@@ -386,30 +342,32 @@ async function queueMoves(
   moves: Array<{ document: DocumentRow; to: string }>,
   folder: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const taken: string[] = [];
+  const keys = moves.map(({ document, to }) =>
+    createDedupeKey(
+      userId,
+      to,
+      document.filename ?? "",
+      document.mimeType ?? "",
+    ),
+  );
+  // Two chosen files with the same name and type cannot both land in one folder.
+  const taken = moves
+    .filter((_, index) => keys.indexOf(keys[index]) !== index)
+    .map(({ document }) => String(document.filename));
   for (let start = 0; start < moves.length; start += BATCH_SIZE) {
-    const batch = moves.slice(start, start + BATCH_SIZE);
     const mappings = await Promise.all(
-      batch.map(({ document, to }) =>
+      keys.slice(start, start + BATCH_SIZE).map((key) =>
         dynamo.send(
           new GetCommand({
             TableName: TableName,
-            Key: {
-              pk: `USER#${userId}`,
-              sk: `DOCUMENT#${createDedupeKey(
-                userId,
-                to,
-                document.filename ?? "",
-                document.mimeType ?? "",
-              )}`,
-            },
+            Key: { pk: `USER#${userId}`, sk: `DOCUMENT#${key}` },
             ConsistentRead: true,
           }),
         ),
       ),
     );
     mappings.forEach((mapping, index) => {
-      const { document } = batch[index];
+      const { document } = moves[start + index];
       if (mapping.Item && mapping.Item.documentId !== docId(document.pk)) {
         taken.push(String(document.filename));
       }

@@ -89,10 +89,6 @@ describe("PATCH /folders", () => {
   });
 
   it("records where each document under the folder is going, including one still moving in", async () => {
-    dynamoMock
-      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
-      .resolves({ Item: { folder: "Projects/acme/notes/" } });
-
     const response = await folders(
       patchFolder({ from: "Projects/acme", to: "Clients/acme" }),
     );
@@ -106,8 +102,6 @@ describe("PATCH /folders", () => {
       ["DOC#doc-1", "Clients/acme/"],
       ["DOC#doc-2", "Clients/acme/notes/"],
       ["DOC#doc-3", "Clients/acme/z/"],
-      // The agent key limited to a subfolder follows the rename.
-      ["ACCOUNT#owner", "Clients/acme/notes/"],
     ]);
     const entries = sqsMock.commandCalls(SendMessageBatchCommand)[0].args[0]
       .input.Entries!;
@@ -119,23 +113,6 @@ describe("PATCH /folders", () => {
         to: to,
       })),
     );
-  });
-
-  it("leaves the agent key behind when its new path still holds a document, even one moving out", async () => {
-    dynamoMock
-      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
-      .resolves({ Item: { folder: "Projects/acme/" } });
-
-    // doc-3 sits in Inbox/ until its queued move runs.
-    const response = await folders(
-      patchFolder({ from: "Projects/acme", to: "Inbox" }),
-    );
-
-    expect(response.statusCode).toBe(202);
-    const keyUpdates = dynamoMock
-      .commandCalls(UpdateCommand)
-      .filter((call) => call.args[0].input.Key!.pk === "ACCOUNT#owner");
-    expect(keyUpdates).toHaveLength(0);
   });
 
   it("resends failed moves, then clears the ones that never went out", async () => {
@@ -178,6 +155,39 @@ describe("PATCH /folders", () => {
     );
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
+  });
+
+  it("refuses two chosen files with the same name for one folder", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-1", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          userId: "owner",
+          folder: "A/",
+          filename: "r.pdf",
+          mimeType: "application/pdf",
+        },
+      });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-2", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-2",
+          userId: "owner",
+          folder: "B/",
+          filename: "r.pdf",
+          mimeType: "application/pdf",
+        },
+      });
+
+    const response = await folders(
+      patchFolder({ documentIds: ["doc-1", "doc-2"], to: "C" }),
+    );
+
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body!).names).toEqual(["r.pdf"]);
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
   it("refuses to move a folder into itself", async () => {

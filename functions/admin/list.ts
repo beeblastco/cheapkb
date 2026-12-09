@@ -68,7 +68,8 @@ export async function handler(
     documentId: docId(doc.pk),
     filename: doc.filename,
     folder: doc.folder ?? "",
-    movingTo: doc.movingTo ?? null,
+    // A folder key never learns a path outside its folder, even where a document is going.
+    movingTo: doc.movingTo?.startsWith(scope) ? doc.movingTo : null,
     title: doc.title,
     status: doc.status,
     userId: doc.userId,
