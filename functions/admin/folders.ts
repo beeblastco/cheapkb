@@ -1,5 +1,9 @@
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
-import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { SendMessageBatchCommand, SQSClient } from "@aws-sdk/client-sqs";
 import {
   BatchWriteCommand,
@@ -139,14 +143,7 @@ async function deleteFolder(
     await Promise.all(
       batch
         .filter((document, index) => marked[index] && document.sourceKey)
-        .map((document) =>
-          s3.send(
-            new DeleteObjectCommand({
-              Bucket: StorageBucketName,
-              Key: document.sourceKey,
-            }),
-          ),
-        ),
+        .map(deleteSource),
     );
   }
   await deleteMarkers(userId, await listMarkers(userId, folder));
@@ -169,6 +166,45 @@ async function deleteMarkers(userId: string, markers: string[]): Promise<void> {
     }
     if (requests.length > 0) throw new Error("Failed to delete folders");
   }
+}
+
+/** Deletes a document's file. An older document has no countedBytes, so its size is saved
+ * first and the cleanup refunds it, as a single delete does. */
+async function deleteSource(document: DocumentRow): Promise<void> {
+  if (typeof document.countedBytes !== "number") {
+    try {
+      const head = await s3.send(
+        new HeadObjectCommand({
+          Bucket: StorageBucketName,
+          Key: document.sourceKey,
+        }),
+      );
+      await dynamo.send(
+        new UpdateCommand({
+          TableName: TableName,
+          Key: { pk: document.pk, sk: "META" },
+          UpdateExpression: "SET countedBytes = :b",
+          ConditionExpression: "attribute_exists(pk)",
+          ExpressionAttributeValues: { ":b": head.ContentLength ?? 0 },
+        }),
+      );
+    } catch (error) {
+      // The file or row is already gone, so the cleanup has run or will run without it.
+      if (
+        (error as Error).name === "NotFound" ||
+        error instanceof ConditionalCheckFailedException
+      ) {
+        return;
+      }
+      throw error;
+    }
+  }
+  await s3.send(
+    new DeleteObjectCommand({
+      Bucket: StorageBucketName,
+      Key: document.sourceKey,
+    }),
+  );
 }
 
 /** Every document the user owns, read strongly: the index lags a move and a new upload, and a
@@ -404,39 +440,38 @@ async function queueMoves(
     });
   }
 
-  const recorded: MoveMessage[] = [];
-  try {
-    for (let start = 0; start < moves.length; start += BATCH_SIZE) {
-      const batch = moves.slice(start, start + BATCH_SIZE);
-      const results = await Promise.allSettled(
-        batch.map(({ document, to }) => recordMove(userId, document, to)),
-      );
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled" && result.value) {
-          const { document, to } = batch[index];
-          recorded.push({
-            stage: "move",
-            documentId: docId(document.pk),
-            userId: userId,
-            to: to,
-          });
-        }
-      });
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
-    }
-  } catch (error) {
-    await Promise.all(recorded.map(cancelMove));
-    throw error;
-  }
-  const unsent = await sendMoves(recorded);
-  // A move with no message would never run, so its row stops saying it is moving.
-  if (unsent.length > 0) {
+  // Each batch is queued before the next is recorded, so a request cut short leaves at most
+  // one batch marked without a message; moving again sends those.
+  let queued = 0;
+  for (let start = 0; start < moves.length; start += BATCH_SIZE) {
+    const batch = moves.slice(start, start + BATCH_SIZE);
+    const results = await Promise.allSettled(
+      batch.map(({ document, to }) => recordMove(userId, document, to)),
+    );
+    const recorded: MoveMessage[] = [];
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled" && result.value) {
+        const { document, to } = batch[index];
+        recorded.push({
+          stage: "move",
+          documentId: docId(document.pk),
+          userId: userId,
+          to: to,
+        });
+      }
+    });
+    const failed = results.find((result) => result.status === "rejected");
+    const unsent = failed ? recorded : await sendMoves(recorded);
+    // A move with no message would never run, so its row stops saying it is moving.
     await Promise.all(unsent.map(cancelMove));
-    throw new Error(`Queueing ${unsent.length} moves failed`);
+    if (failed) throw failed.reason;
+    if (unsent.length > 0) {
+      throw new Error(`Queueing ${unsent.length} moves failed`);
+    }
+    queued += recorded.length;
   }
 
-  return json(202, { folder: folder, movingDocuments: recorded.length });
+  return json(202, { folder: folder, movingDocuments: queued });
 }
 
 /** Records a document's move target. Returns false when the document is gone or being deleted. */

@@ -678,6 +678,8 @@ export async function listDocumentChunkItems(
           ":pk": `DOC#${documentId}`,
           ":prefix": "CHUNK#",
         },
+        // An edit or move right after indexing must see every chunk the row already counts.
+        ConsistentRead: true,
         ExclusiveStartKey: lastKey,
       }),
     );

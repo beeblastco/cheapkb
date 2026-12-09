@@ -180,9 +180,13 @@ export async function editDocument(
       code: "NOT_MOVABLE",
     });
   }
-  // Checked before the lease, so a taken name costs no vector writes; the move's
-  // transaction checks it again.
-  if (move && (await isNameTaken(document, move.to))) {
+  // Checked before the lease, so a taken name costs no vector writes; the move's transaction
+  // checks it again. An expired lease skips it, so the refusal puts back a dead edit's vectors.
+  if (
+    move &&
+    document.status !== UPDATING_STATUS &&
+    (await isNameTaken(document, move.to))
+  ) {
     return nameTaken(document, folder);
   }
   // Held across propagation to serialize edits: a revision check alone lets one

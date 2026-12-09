@@ -982,7 +982,8 @@ export default $config({
           resources: [rateLimitsTable.arn],
         },
         {
-          actions: ["s3:DeleteObject"],
+          // HeadObject reads an older document's size before its file is deleted.
+          actions: ["s3:DeleteObject", "s3:GetObject"],
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },

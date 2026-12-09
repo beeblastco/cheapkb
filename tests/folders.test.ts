@@ -1,4 +1,9 @@
 import {
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import {
   SendMessageBatchCommand,
   SendMessageCommand,
   SQSClient,
@@ -32,6 +37,7 @@ import { handler as move } from "../functions/move";
 import { apiEvent, sqsEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const s3Mock = mockClient(S3Client);
 const sqsMock = mockClient(SQSClient);
 const { requestContext } = apiEvent();
 
@@ -261,6 +267,72 @@ describe("PATCH /folders", () => {
     expect(
       dynamoMock.commandCalls(UpdateCommand)[0].args[0].input.Key!.pk,
     ).toBe("DOC#doc-1");
+  });
+});
+
+describe("DELETE /folders", () => {
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(BatchWriteCommand).resolves({});
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          {
+            pk: "DOC#doc-1",
+            userId: "owner",
+            folder: "Old/",
+            sourceKey: "raw/doc-1/a.pdf",
+          },
+          {
+            pk: "DOC#doc-2",
+            userId: "owner",
+            folder: "Old/",
+            sourceKey: "raw/doc-2/b.pdf",
+            countedBytes: 50,
+          },
+        ],
+      },
+    });
+    dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+      Items: [{ pk: "DOC#doc-1" }, { pk: "DOC#doc-2" }],
+    });
+    s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 1234 });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+  });
+
+  it("saves an older document's size before deleting its file, so the cleanup refunds it", async () => {
+    const response = await folders(
+      apiEvent({
+        queryStringParameters: { path: "Old" },
+        requestContext: {
+          ...requestContext,
+          http: { ...requestContext.http, method: "DELETE" },
+        },
+      }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(1);
+    const saved = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.UpdateExpression === "SET countedBytes = :b");
+    expect(
+      saved.map((input) => [
+        input.Key!.pk,
+        input.ExpressionAttributeValues![":b"],
+      ]),
+    ).toEqual([["DOC#doc-1", 1234]]);
+    expect(
+      s3Mock
+        .commandCalls(DeleteObjectCommand)
+        .map((call) => call.args[0].input.Key)
+        .sort(),
+    ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf"]);
   });
 });
 

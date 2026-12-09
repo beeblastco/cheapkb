@@ -261,6 +261,50 @@ describe("PATCH /documents/{id}", () => {
       ).toBe("SET #s = :restoreTo, updatedAt = :now REMOVE previousStatus");
     });
 
+    it("puts back the vectors a timed-out move left in a folder whose name was then taken", async () => {
+      dynamoMock
+        .on(GetCommand, { Key: { pk: "USER#owner", sk: `DOCUMENT#${toKey}` } })
+        .resolves({ Item: { documentId: "doc-2" } });
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "None" },
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+          ],
+        }),
+      );
+      const document = embeddedDocument({
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        dedupeKey: fromKey,
+        status: "UPDATING",
+        previousStatus: "EMBEDDED",
+        updatedAt: "2026-11-02T12:00:00.000Z",
+        movingTo: "Projects/acme/",
+      }).Item as Parameters<typeof editDocument>[0];
+
+      const response = await editDocument(
+        document,
+        ["old"],
+        "Projects/acme/",
+        "Projects/acme/",
+      );
+
+      expect(response.statusCode).toBe(409);
+      const puts = vectorsMock.commandCalls(PutVectorsCommand);
+      expect(puts).toHaveLength(2);
+      expect(puts[1].args[0].input.vectors![0].metadata).not.toHaveProperty(
+        "folder",
+      );
+      expect(
+        dynamoMock.commandCalls(UpdateCommand).at(-1)!.args[0].input
+          .UpdateExpression,
+      ).toBe("SET #s = :restoreTo, updatedAt = :now REMOVE previousStatus");
+    });
+
     it("loses to a newer move recorded meanwhile and puts the vectors back", async () => {
       dynamoMock.on(TransactWriteCommand).rejects(
         new TransactionCanceledException({

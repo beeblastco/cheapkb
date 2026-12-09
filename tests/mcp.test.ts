@@ -222,7 +222,7 @@ describe("MCP", () => {
     });
   });
 
-  it("keeps a folder key inside its folder on search, read, add and list, by the rows", async () => {
+  it("keeps a folder key inside its folder on search, read, add and list, by the rows, without account-wide tools", async () => {
     const apiKey = await trustIssuedKey();
     const { keyHash } =
       dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
@@ -266,6 +266,7 @@ describe("MCP", () => {
     });
     const client = await connect(apiKey, "2026-07-28");
 
+    const { tools } = await client.listTools();
     const searched = await client.callTool({
       name: "search",
       arguments: {
@@ -292,6 +293,16 @@ describe("MCP", () => {
     });
     await client.close();
 
+    // Tags and usage span the whole account, so the folder key does not list them.
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "search",
+      "list_documents",
+      "get_document",
+      "add_document",
+      "update_document_tags",
+      "reindex_document",
+      "delete_document",
+    ]);
     expect(
       vectorsMock.commandCalls(QueryVectorsCommand).at(-1)!.args[0].input
         .filter,

@@ -254,7 +254,7 @@ async function verifyMcpKey(
 }
 
 /** Builds the per-request server bound to the key's user and folder: everything the web app does
- * except deleting all data, managing folders and managing the MCP key, which stay in the web app. */
+ * except deleting all data, managing folders and the MCP key, and for a folder key, tags and usage. */
 function createServer(
   event: APIGatewayProxyEventV2,
   userId: string,
@@ -458,87 +458,90 @@ function createServer(
         ),
       ),
   );
-  server.registerTool(
-    "list_tags",
-    {
-      title: "List tags",
-      description: "List the user's tags with their colors.",
-      inputSchema: z.object({}),
-      annotations: READ_ONLY,
-    },
-    async () =>
-      toToolResult(await listTagsHandler(withUser(event, userId, scope, {}))),
-  );
-  server.registerTool(
-    "create_tag",
-    {
-      title: "Create tag",
-      description:
-        "Create a tag, or return the existing one with that name. Tags on documents are set with update_document_tags.",
-      inputSchema: z.object({
-        name: z.string(),
-        color: z.enum(TAG_COLORS).optional(),
-      }),
-      annotations: WRITE,
-    },
-    async (args) =>
-      toToolResult(
-        await createTagHandler(
-          withUser(event, userId, scope, { body: JSON.stringify(args) }),
+  // Tags and usage are account-wide, so a key limited to one folder does not get them.
+  if (!scope) {
+    server.registerTool(
+      "list_tags",
+      {
+        title: "List tags",
+        description: "List the user's tags with their colors.",
+        inputSchema: z.object({}),
+        annotations: READ_ONLY,
+      },
+      async () =>
+        toToolResult(await listTagsHandler(withUser(event, userId, scope, {}))),
+    );
+    server.registerTool(
+      "create_tag",
+      {
+        title: "Create tag",
+        description:
+          "Create a tag, or return the existing one with that name. Tags on documents are set with update_document_tags.",
+        inputSchema: z.object({
+          name: z.string(),
+          color: z.enum(TAG_COLORS).optional(),
+        }),
+        annotations: WRITE,
+      },
+      async (args) =>
+        toToolResult(
+          await createTagHandler(
+            withUser(event, userId, scope, { body: JSON.stringify(args) }),
+          ),
         ),
-      ),
-  );
-  server.registerTool(
-    "update_tag",
-    {
-      title: "Update tag color",
-      description: "Change a tag's color.",
-      inputSchema: z.object({
-        name: z.string(),
-        color: z.enum(TAG_COLORS),
-      }),
-      annotations: WRITE,
-    },
-    async ({ name, color }) =>
-      toToolResult(
-        await updateTagHandler(
-          withUser(event, userId, scope, {
-            pathParameters: { name: encodeURIComponent(name) },
-            body: JSON.stringify({ color: color }),
-          }),
+    );
+    server.registerTool(
+      "update_tag",
+      {
+        title: "Update tag color",
+        description: "Change a tag's color.",
+        inputSchema: z.object({
+          name: z.string(),
+          color: z.enum(TAG_COLORS),
+        }),
+        annotations: WRITE,
+      },
+      async ({ name, color }) =>
+        toToolResult(
+          await updateTagHandler(
+            withUser(event, userId, scope, {
+              pathParameters: { name: encodeURIComponent(name) },
+              body: JSON.stringify({ color: color }),
+            }),
+          ),
         ),
-      ),
-  );
-  server.registerTool(
-    "delete_tag",
-    {
-      title: "Delete tag",
-      description:
-        "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
-      inputSchema: z.object({ name: z.string() }),
-      annotations: DESTRUCTIVE,
-    },
-    async ({ name }) =>
-      toToolResult(
-        await deleteTagHandler(
-          withUser(event, userId, scope, {
-            pathParameters: { name: encodeURIComponent(name) },
-          }),
+    );
+    server.registerTool(
+      "delete_tag",
+      {
+        title: "Delete tag",
+        description:
+          "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
+        inputSchema: z.object({ name: z.string() }),
+        annotations: DESTRUCTIVE,
+      },
+      async ({ name }) =>
+        toToolResult(
+          await deleteTagHandler(
+            withUser(event, userId, scope, {
+              pathParameters: { name: encodeURIComponent(name) },
+            }),
+          ),
         ),
-      ),
-  );
-  server.registerTool(
-    "get_usage",
-    {
-      title: "Get usage",
-      description:
-        "This month's usage: spend against the plan allowance, storage, and the reset date.",
-      inputSchema: z.object({}),
-      annotations: READ_ONLY,
-    },
-    async () =>
-      toToolResult(await usageHandler(withUser(event, userId, scope, {}))),
-  );
+    );
+    server.registerTool(
+      "get_usage",
+      {
+        title: "Get usage",
+        description:
+          "This month's usage: spend against the plan allowance, storage, and the reset date.",
+        inputSchema: z.object({}),
+        annotations: READ_ONLY,
+      },
+      async () =>
+        toToolResult(await usageHandler(withUser(event, userId, scope, {}))),
+    );
+  }
 
   return server;
 }
