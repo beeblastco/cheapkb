@@ -33,6 +33,7 @@ function WorkspaceContent({
   deleteDocuments,
   dismissNotice,
   documents,
+  folders,
   identity,
   loadDocuments,
   loadingDocument,
@@ -44,6 +45,7 @@ function WorkspaceContent({
   selectedDocument,
   selectedDocumentData,
   setDocuments,
+  setFolders,
   showDocument,
   usage,
 }: {
@@ -53,6 +55,7 @@ function WorkspaceContent({
   deleteDocuments: (documentIds: string[]) => Promise<string[]>;
   dismissNotice: (id: string) => void;
   documents: Document[];
+  folders: string[];
   identity: ShooIdentity;
   loadDocuments: (showLoading?: boolean) => Promise<void>;
   loadingDocument: boolean;
@@ -64,6 +67,7 @@ function WorkspaceContent({
   selectedDocument: Document | null;
   selectedDocumentData: Record<string, unknown> | null;
   setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
+  setFolders: React.Dispatch<React.SetStateAction<string[]>>;
   showDocument: (documentId: string) => void;
   usage: UsageSummary | null;
 }): React.JSX.Element {
@@ -87,9 +91,11 @@ function WorkspaceContent({
             />
           }
           documents={documents}
+          folders={folders}
           loading={loadingDocuments}
           token={identity.token}
           setDocuments={setDocuments}
+          setFolders={setFolders}
           loadDocuments={loadDocuments}
           notify={notify}
           onDelete={deleteDocument}
@@ -100,6 +106,8 @@ function WorkspaceContent({
           tagVocabulary={tagVocabulary}
         />
         <SettingsDialog
+          documents={documents}
+          folders={folders}
           notify={notify}
           onDeleteAllData={deleteAllData}
           onTabChange={setSettingsTab}

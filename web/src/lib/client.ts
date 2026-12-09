@@ -115,6 +115,11 @@ export async function apiCall(
   return data;
 }
 
+/** Creates an empty folder; a folder with documents needs no call. */
+export async function createFolder(token: string, path: string): Promise<void> {
+  await apiCall(token, "POST", "/folders", { path: path });
+}
+
 export async function createTag(
   token: string,
   name: string,
@@ -126,6 +131,11 @@ export async function createTag(
   });
 
   return normalizeTag(data.tag as Tag);
+}
+
+/** Deletes a folder with every document in it or under it. */
+export async function deleteFolder(token: string, path: string): Promise<void> {
+  await apiCall(token, "DELETE", `/folders?path=${encodeURIComponent(path)}`);
 }
 
 export async function deleteTag(token: string, name: string): Promise<void> {
@@ -153,11 +163,17 @@ export async function extractMetadata(
   }
 }
 
-/** Returns when the caller's MCP key was created, or null when there is none. */
-export async function getMcpKey(token: string): Promise<string | null> {
+/** Returns when the caller's MCP key was created, or null when there is none, and the
+ * folder it is limited to ("" for every folder). */
+export async function getMcpKey(
+  token: string,
+): Promise<{ createdAt: string | null; folder: string }> {
   const data = await apiCall(token, "GET", "/account/mcp-key");
 
-  return typeof data.createdAt === "string" ? data.createdAt : null;
+  return {
+    createdAt: typeof data.createdAt === "string" ? data.createdAt : null,
+    folder: typeof data.folder === "string" ? data.folder : "",
+  };
 }
 
 export async function getUsageSummary(token: string): Promise<UsageSummary> {
@@ -193,15 +209,29 @@ export async function listTags(token: string): Promise<Tag[]> {
   return Array.isArray(data.tags) ? (data.tags as Tag[]).map(normalizeTag) : [];
 }
 
+/** Moves the chosen documents, or a folder with everything under it, into a folder. Moves run
+ * in the background; each document shows movingTo until it lands. */
+export async function moveToFolder(
+  token: string,
+  what: { documentIds: string[] } | { from: string },
+  to: string,
+): Promise<void> {
+  await apiCall(token, "PATCH", "/folders", { ...what, to: to });
+}
+
 export async function revokeMcpKey(token: string): Promise<void> {
   await apiCall(token, "DELETE", "/account/mcp-key");
 }
 
-/** Creates the caller's MCP key, replacing any previous one. The key is only returned here. */
+/** Creates the caller's MCP key limited to a folder ("" for every folder), replacing any
+ * previous one. The key is only returned here. */
 export async function rotateMcpKey(
   token: string,
+  folder: string,
 ): Promise<{ apiKey: string; createdAt: string }> {
-  const data = await apiCall(token, "POST", "/account/mcp-key");
+  const data = await apiCall(token, "POST", "/account/mcp-key", {
+    folder: folder,
+  });
 
   return { apiKey: String(data.apiKey), createdAt: String(data.createdAt) };
 }
@@ -270,12 +300,14 @@ export async function uploadDocument(
   token: string,
   file: File,
   values: { title: string; tags?: string[]; year?: number; authors?: string[] },
+  folder: string,
   onProgress: (status: string) => void,
 ): Promise<string> {
   const fileError = validateUploadFile(file);
   if (fileError) throw new Error(fileError);
   const metadata: UploadMetadata = (await apiCall(token, "POST", "/upload", {
     filename: file.name,
+    folder: folder,
     mimeType: getFileMimeType(file),
     // The API refuses bytes already stored under another name, and S3 checks the hash.
     contentSha256: await sha256Hex(file),

@@ -16,6 +16,7 @@ API: https://api.cheapkb.beeblast.co/v1
 - Track processing status, usage, and plan allowance
 - Search from Claude Code, Broods, or any MCP 2026-07-28 client
 - Replace, retry, edit, and delete uploaded content
+- Organize documents in folders, drag them between folders, and limit an agent key to one folder
 - Keep each user's content and search results isolated
 
 ## Quickstart

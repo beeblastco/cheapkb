@@ -1,0 +1,92 @@
+import type { Document } from "@/lib/types";
+
+// The API's cap on each name in a folder path.
+const MAX_FOLDER_NAME_LENGTH = 100;
+
+/** How many documents sit in each folder or anywhere under it; "" counts every document.
+ * A document being deleted counts nowhere, so a deleted folder empties at once. */
+export function folderCounts(documents: Document[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const document of documents) {
+    if (document.status === "DELETING") continue;
+    for (const path of withAncestors(placedIn(document))) {
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
+  }
+
+  return counts;
+}
+
+/** The last name in a path: "b" for "a/b/". */
+export function folderName(path: string): string {
+  return path.slice(0, -1).split("/").pop() ?? "";
+}
+
+/** Every folder in tree order, parents before children: the empty folders the API lists and
+ * the folders documents not being deleted sit in, with all their parents. */
+export function folderPaths(
+  documents: Document[],
+  markers: string[],
+): string[] {
+  const paths = new Set<string>();
+  const kept = documents.filter((document) => document.status !== "DELETING");
+  for (const folder of [...markers, ...kept.map(placedIn)]) {
+    for (const path of withAncestors(folder)) {
+      if (path) paths.add(path);
+    }
+  }
+
+  return [...paths].sort(comparePaths);
+}
+
+/** The folder that holds a path: "a/" for "a/b/", "" for "a/". */
+export function parentOf(path: string): string {
+  const names = path.split("/").slice(0, -2);
+
+  return names.length ? `${names.join("/")}/` : "";
+}
+
+/** Where a document is, counting a move still running as done, as the API does. */
+export function placedIn(document: Document): string {
+  return document.movingTo ?? document.folder ?? "";
+}
+
+/** Why a folder name is refused, or "" when it is fine. Mirrors the API's rule. */
+export function validateFolderName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "Enter a name.";
+  if (trimmed.includes("/")) return "Names can't contain /.";
+  if (trimmed === "." || trimmed === "..") return "Pick another name.";
+  if (/\p{Cc}/u.test(trimmed)) return "Names can't contain control characters.";
+  if (trimmed.length > MAX_FOLDER_NAME_LENGTH) {
+    return `Up to ${MAX_FOLDER_NAME_LENGTH} characters.`;
+  }
+
+  return "";
+}
+
+/** A path and every folder above it, top first: "", "a/", "a/b/" for "a/b/". */
+export function withAncestors(path: string): string[] {
+  const names = path.split("/").slice(0, -1);
+
+  return [
+    "",
+    ...names.map((_, index) => `${names.slice(0, index + 1).join("/")}/`),
+  ];
+}
+
+/** Orders paths name by name, so each folder comes right before its children. */
+function comparePaths(left: string, right: string): number {
+  const leftNames = left.split("/");
+  const rightNames = right.split("/");
+  for (
+    let index = 0;
+    index < Math.min(leftNames.length, rightNames.length);
+    index += 1
+  ) {
+    const order = leftNames[index].localeCompare(rightNames[index]);
+    if (order) return order;
+  }
+
+  return leftNames.length - rightNames.length;
+}

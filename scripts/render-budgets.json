@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-09T01:16:16.874Z",
+  "recordedAt": "2026-12-09T16:57:23.149Z",
   "scenarios": {
     "signed-out-boot": {
       "commits": 1,
@@ -7,7 +7,7 @@
     },
     "signed-in-boot": {
       "commits": 7,
-      "fibers": 4975
+      "fibers": 5037
     },
     "changed-poll": {
       "commits": 2,
