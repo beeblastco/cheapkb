@@ -31,7 +31,6 @@ import {
 import {
   Field,
   FieldDescription,
-  FieldError,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
@@ -79,7 +78,6 @@ import {
   isActiveStatus,
   MAX_PROCESSING_DOCUMENTS,
   moveToFolder,
-  updateDocumentTags,
   uploadDocument,
   validateUploadFile,
   writePendingDocuments,
@@ -125,7 +123,6 @@ import {
   Pencil,
   RefreshCw,
   Search,
-  Tag as TagIcon,
   Trash2,
   X,
 } from "lucide-react";
@@ -178,11 +175,6 @@ const STATUS_FILTERS = [
   { label: "Failed", value: "failed" },
   { label: "Ready", value: "ready" },
 ] as const;
-// Mirrors the statuses the update endpoint accepts; anything mid-pipeline would
-// have its tags overwritten by the run in progress.
-const EDITABLE_TAG_STATUSES = new Set(["EMBEDDED", "FAILED"]);
-// An edit whose handler died keeps UPDATING; the API takes it over after this.
-const EDIT_LEASE_TTL_MS = 5 * 60 * 1000;
 
 const TABLE_FEATURES = tableFeatures({
   columnFilteringFeature: columnFilteringFeature,
@@ -325,9 +317,6 @@ export function DocumentsCard({
     pageSize: PAGE_SIZE,
   });
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-  const [editingDocumentId, setEditingDocumentId] = useState<string | null>(
-    null,
-  );
   // The folder the table lists, with everything under it; "" is every document.
   const [openFolder, setOpenFolder] = useState("");
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -364,27 +353,6 @@ export function DocumentsCard({
   useEffect(() => {
     openFolderRef.current = openFolder;
   }, [openFolder]);
-
-  const handleUpdateDocumentTags = useCallback(
-    async (documentId: string, nextTags: string[]): Promise<void> => {
-      // Errors propagate to the sheet, which renders them next to the save
-      // button.
-      const saved = await updateDocumentTags(token, documentId, nextTags);
-      setDocuments((current) =>
-        current.map((document) => {
-          // The saved time moves the row in the Modified column and its sort.
-          return document.documentId === documentId
-            ? {
-                ...document,
-                tags: saved.tags,
-                updatedAt: saved.updatedAt ?? document.updatedAt,
-              }
-            : document;
-        }),
-      );
-    },
-    [setDocuments, token],
-  );
 
   // Row callbacks are shared by every row and keyed by id, so memoized rows stay memoized.
   const removeItem = useCallback(
@@ -696,9 +664,6 @@ export function DocumentsCard({
     .join(" ");
   const hasSelectablePageRows = visible.some((row) => row.getCanSelect());
   const selectedItem = items.find((item) => item.id === selectedItemId) || null;
-  const editingDocument =
-    documents.find((document) => document.documentId === editingDocumentId) ||
-    null;
   const filtering = query.trim() !== "" || statusFilter !== "all";
   const readyCount = items.filter((item) =>
     ["READY", "FAILED"].includes(item.state),
@@ -1672,7 +1637,6 @@ export function DocumentsCard({
                           path={placedIn(original.document).slice(
                             openFolder.length,
                           )}
-                          onEditTags={setEditingDocumentId}
                           onReindex={onReindex}
                           onCloseActions={closeActions}
                           onSelectedChange={selectRow}
@@ -1826,18 +1790,6 @@ export function DocumentsCard({
         tagError={tagError}
         tags={tags}
       />
-
-      <DocumentTagsSheet
-        colorOf={colorOf}
-        document={editingDocument}
-        onClose={() => setEditingDocumentId(null)}
-        onCreateTag={handleCreateTag}
-        onDeleteTag={handleDeleteTag}
-        onRecolorTag={handleRecolorTag}
-        onSave={handleUpdateDocumentTags}
-        tagError={tagError}
-        tags={tags}
-      />
     </>
   );
 }
@@ -1899,7 +1851,6 @@ function DocumentRow({
   document,
   onCloseActions,
   onDragStart,
-  onEditTags,
   onReindex,
   onSelectedChange,
   onToggleActions,
@@ -1914,7 +1865,6 @@ function DocumentRow({
   document: Document;
   onCloseActions: () => void;
   onDragStart: (event: React.PointerEvent, document: Document) => void;
-  onEditTags: (documentId: string) => void;
   onReindex: (documentId: string) => void;
   onSelectedChange: (rowId: string, selected: boolean) => void;
   onToggleActions: (rowId: string) => void;
@@ -1947,9 +1897,7 @@ function DocumentRow({
   // Only rows whose actions unlock with time, or whose dates read as time since,
   // re-render on the minute tick.
   const recent = useNowMinute(false) - updatedAt < WEEK_MS;
-  const now = useNowMinute(
-    recent || isActiveStatus(document.status) || document.status === "UPDATING",
-  );
+  const now = useNowMinute(recent || isActiveStatus(document.status));
   const stalled =
     isActiveStatus(document.status) && now - updatedAt > STALLED_AFTER_MS;
   return (
@@ -2016,14 +1964,6 @@ function DocumentRow({
         children: (
           <>
             <ActionButton
-              disabled={!canEditTags(document, now)}
-              label="Edit tags"
-              onClick={() => onEditTags(document.documentId)}
-              opensDialog
-            >
-              <TagIcon />
-            </ActionButton>
-            <ActionButton
               disabled={isActiveStatus(document.status) && !stalled}
               label="Reindex"
               onClick={() => onReindex(document.documentId)}
@@ -2057,105 +1997,6 @@ function DocumentRow({
         title: title,
       })}
     </TableRow>
-  );
-}
-
-/** Side sheet that edits a stored document's tags. Opens when `document` is set. */
-function DocumentTagsSheet({
-  colorOf,
-  document,
-  onClose,
-  onCreateTag,
-  onDeleteTag,
-  onRecolorTag,
-  onSave,
-  tagError,
-  tags,
-}: {
-  colorOf: (name: string) => TagColor;
-  document: Document | null;
-  onClose: () => void;
-  onCreateTag: (name: string) => Promise<Tag>;
-  onDeleteTag: (name: string) => Promise<void>;
-  onRecolorTag: (name: string, color: TagColor) => Promise<void>;
-  onSave: (documentId: string, tags: string[]) => Promise<void>;
-  tagError: string | null;
-  tags: Tag[];
-}): React.JSX.Element | null {
-  const [value, setValue] = useState<string[]>(document?.tags ?? []);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const seedKey = JSON.stringify([document?.documentId, document?.tags ?? []]);
-  const [seededKey, setSeededKey] = useState(seedKey);
-
-  // Re-seed when another document opens or its stored tags change; a poll that
-  // only updates its status or dates keeps the unsaved edits.
-  if (seededKey !== seedKey) {
-    setSeededKey(seedKey);
-    setValue(document?.tags ?? []);
-    setError("");
-  }
-
-  if (!document) return null;
-
-  const dirty = JSON.stringify(value) !== JSON.stringify(document.tags ?? []);
-
-  /** Saves the picked tags and closes the sheet, or shows the error inline. */
-  async function save(): Promise<void> {
-    if (!document || saving) return;
-    setSaving(true);
-    setError("");
-    try {
-      await onSave(document.documentId, value);
-      onClose();
-    } catch (caught) {
-      // Shown inline rather than thrown away: the sheet stays open holding the
-      // edit, and the reason is visible next to the button that failed.
-      setError((caught as Error).message || "Could not save tags.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <Sheet onOpenChange={(open) => !open && onClose()} open={Boolean(document)}>
-      <SheetContent className="overflow-y-auto">
-        <SheetHeader>
-          <SheetTitle>{document.title || document.documentId}</SheetTitle>
-          <SheetDescription>
-            Tags are reapplied to this document's search index when you save.
-          </SheetDescription>
-          <FieldGroup>
-            <Field data-disabled={saving || undefined}>
-              <FieldLabel>Tags</FieldLabel>
-              <TagPicker
-                colorOf={colorOf}
-                disabled={saving}
-                error={tagError}
-                onChange={setValue}
-                onCreate={onCreateTag}
-                onDeleteTag={onDeleteTag}
-                onRecolor={onRecolorTag}
-                tags={tags}
-                value={value}
-              />
-              <FieldDescription>
-                Select from your tags or create a new one.
-              </FieldDescription>
-            </Field>
-            {error ? <FieldError>{error}</FieldError> : null}
-            <div className="flex justify-end gap-2">
-              <Button disabled={saving} onClick={onClose} variant="outline">
-                Cancel
-              </Button>
-              <Button disabled={saving || !dirty} onClick={() => void save()}>
-                {saving ? "Saving…" : "Save tags"}
-              </Button>
-            </div>
-          </FieldGroup>
-        </SheetHeader>
-      </SheetContent>
-    </Sheet>
   );
 }
 
@@ -2611,13 +2452,6 @@ function actionsCell({
       </TableRowActions>
     </TableCell>
   );
-}
-
-function canEditTags(document: Document, now: number): boolean {
-  if (EDITABLE_TAG_STATUSES.has(document.status)) return true;
-  if (document.status !== "UPDATING") return false;
-
-  return now - Date.parse(document.updatedAt ?? "") > EDIT_LEASE_TTL_MS;
 }
 
 function delay(ms: number): Promise<void> {

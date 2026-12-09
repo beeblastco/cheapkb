@@ -147,6 +147,7 @@ describe("MCP", () => {
       "get_document",
       "add_document",
       "update_document_tags",
+      "rename_document",
       "reindex_document",
       "delete_document",
       "list_tags",
@@ -300,6 +301,7 @@ describe("MCP", () => {
       "get_document",
       "add_document",
       "update_document_tags",
+      "rename_document",
       "reindex_document",
       "delete_document",
     ]);

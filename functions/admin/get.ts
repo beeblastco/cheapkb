@@ -1,3 +1,5 @@
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type {
   APIGatewayProxyEventV2WithLambdaAuthorizer,
   APIGatewayProxyStructuredResultV2,
@@ -12,9 +14,28 @@ import {
   listDocumentChunkItems,
 } from "../utils";
 
+const s3 = new S3Client({});
 const TableName = process.env.TABLE_NAME!;
+const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
+// Links are signed at the start of a 5-minute window, so reopening a file in that window
+// gets the same URL and the browser's cached copy; each link lives 5 to 10 minutes.
+const FILE_URL_WINDOW_SECONDS = 300;
+// An UPLOADED document's file has not landed yet, and a deleting one's is going.
+const NO_FILE_STATUSES = new Set(["DELETING", "UPLOADED"]);
+// The upload's allowed types, which the browser renders as themselves. Files stored before
+// that list, HTML included, read as plain text.
+const INLINE_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/markdown",
+  "text/plain",
+]);
 
-/** GET /documents/{id}: returns one owned document and its chunk statuses. */
+/** GET /documents/{id}: returns one owned document and its chunk statuses; with ?file=1,
+ * also a short-lived link to its stored file that the web app previews. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
     userId: string;
@@ -43,12 +64,34 @@ export async function handler(
     };
   }
 
-  // A large document's chunk rows span several 1 MB query pages.
-  const chunkItems = await listDocumentChunkItems(
-    documentId,
-    dynamo,
-    TableName,
-  );
+  const mimeType = doc.mimeType ?? "";
+  const windowMs = FILE_URL_WINDOW_SECONDS * 1000;
+  // A large document's chunk rows span several 1 MB query pages; signing does not wait on them.
+  const [chunkItems, fileUrl] = await Promise.all([
+    listDocumentChunkItems(documentId, dynamo, TableName),
+    // Only the web preview asks, so agents polling get_document never carry a file link.
+    event.queryStringParameters?.file === "1" &&
+    doc.sourceKey &&
+    !NO_FILE_STATUSES.has(doc.status)
+      ? getSignedUrl(
+          s3,
+          new GetObjectCommand({
+            Bucket: StorageBucketName,
+            Key: doc.sourceKey,
+            ResponseCacheControl: `private, max-age=${FILE_URL_WINDOW_SECONDS}`,
+            ResponseContentDisposition: "inline",
+            ResponseContentType: INLINE_MIME_TYPES.has(mimeType)
+              ? mimeType
+              : "text/plain; charset=utf-8",
+          }),
+          {
+            expiresIn: 2 * FILE_URL_WINDOW_SECONDS,
+            signingDate: new Date(Math.floor(Date.now() / windowMs) * windowMs),
+          },
+        )
+      : null,
+  ]);
+
   return {
     statusCode: 200,
     headers: { "Content-Type": "application/json" },
@@ -76,6 +119,7 @@ export async function handler(
         status: c.status,
       })),
       chunkCount: chunkItems.length,
+      fileUrl: fileUrl,
     }),
   };
 }

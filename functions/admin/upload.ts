@@ -27,6 +27,7 @@ import {
   LATE_REPLACEMENT_GRACE_MS,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_METADATA_BYTES,
+  MAX_TITLE_LENGTH,
   MAX_STORAGE_BYTES,
   MAX_UPLOAD_BYTES,
   metadataBytes,
@@ -695,8 +696,8 @@ function validateBody(body: Record<string, unknown>): string | null {
   if (body.title !== undefined && typeof body.title !== "string") {
     return "Title must be a string";
   }
-  if (typeof body.title === "string" && body.title.length > 200) {
-    return "Title must be 200 characters or fewer";
+  if (typeof body.title === "string" && body.title.length > MAX_TITLE_LENGTH) {
+    return `Title must be ${MAX_TITLE_LENGTH} characters or fewer`;
   }
   if (body.tags !== undefined && !isShortStringArray(body.tags)) {
     return "Tags must be an array of at most 20 strings, each 100 characters or fewer";

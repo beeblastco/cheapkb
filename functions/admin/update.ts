@@ -29,6 +29,7 @@ import {
   isShortStringArray,
   listDocumentChunkItems,
   MAX_METADATA_BYTES,
+  MAX_TITLE_LENGTH,
   metadataBytes,
   normalizeTags,
   parseFolder,
@@ -60,8 +61,14 @@ interface Lease {
   heldSince: string;
 }
 
-/** PATCH /documents/{id}: replaces an owned document's tags, moves it to another folder,
- * or both, in META and its vectors. */
+interface Edit {
+  folder: string;
+  tags: string[] | null;
+  title: string | null;
+}
+
+/** PATCH /documents/{id}: renames an owned document, replaces its tags, moves it to another
+ * folder, or any of these at once, in META and its vectors. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
     userId: string;
@@ -119,15 +126,8 @@ export async function handler(
       error: "This document is moving; try again when it finishes",
     });
   }
-  const tags =
-    body.tags === undefined
-      ? (document.tags ?? null)
-      : normalizeTags(body.tags);
-  const parsed = parseFolder(body.folder);
-  const folder =
-    body.folder === undefined || !("folder" in parsed)
-      ? (document.folder ?? "")
-      : parsed.folder;
+  const edit = requestedEdit(body, document);
+  const { folder, tags, title } = edit;
   if (!folder.startsWith(scope)) {
     return json(403, {
       error: "This key cannot move documents out of its folder",
@@ -135,7 +135,7 @@ export async function handler(
   }
   // Only an edit that grows the metadata is held to the budget, so documents
   // stored before it can still be retagged or cleared.
-  const nextBytes = metadataBytes(document.title, tags, document.authors);
+  const nextBytes = metadataBytes(title, tags, document.authors);
   if (
     nextBytes > MAX_METADATA_BYTES &&
     nextBytes > metadataBytes(document.title, document.tags, document.authors)
@@ -145,18 +145,18 @@ export async function handler(
     });
   }
 
-  return editDocument(document, tags, folder);
+  return editDocument(document, edit);
 }
 
-/** Sets a document's tags and folder in META, its file-name row and every vector, under the
- * edit lease. The PATCH handler and the folder move worker share it; a 409 with code
- * NAME_TAKEN means the folder already holds a file with this name and type. */
+/** Sets title, tags and folder in META, the name row and every vector under the edit lease,
+ * keeping the row's value for a field left out. Shared by PATCH and the folder move worker. */
 export async function editDocument(
   document: DocumentRow,
-  tags: string[] | null,
-  folder: string,
+  changes: Partial<Edit>,
   movingTo?: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
+  const edit: Edit = { ...storedEdit(document), ...changes };
+  const { folder, tags, title } = edit;
   const documentId = docId(document.pk);
   if (!EDITABLE_STATUSES.has(document.status) && !isLeaseExpired(document)) {
     return json(409, {
@@ -198,20 +198,20 @@ export async function editDocument(
 
   let chunkItems: ChunkItem[] = [];
   try {
-    // Tags and folder live in the META row a re-embed reads and the vector metadata
-    // search filters on. Both must agree or a reindex undoes this.
+    // Title, tags and folder live in the META row a re-embed reads and the vector metadata
+    // search returns. Both must agree or a reindex undoes this.
     chunkItems = await listDocumentChunkItems(documentId, dynamo, TableName);
     const updatedVectors = await rewriteDocumentVectors(
       chunkItems,
-      documentFields(document, folder, tags),
+      documentFields(document, edit),
       vectors,
       VectorBucketName,
       VectorIndexName,
     );
 
     const updatedAt = move
-      ? await finalizeMove(document, lease, tags, folder, move, movingTo)
-      : await finalizeLease(document, lease, tags);
+      ? await finalizeMove(document, lease, edit, move, movingTo)
+      : await finalizeLease(document, lease, edit);
     if (!updatedAt) {
       // Another upload took the name mid-move, so the vectors go back where META says.
       await restoreVectors(document, lease, chunkItems);
@@ -226,6 +226,7 @@ export async function editDocument(
     }
     return json(200, {
       documentId: documentId,
+      title: title,
       tags: tags,
       folder: folder,
       updatedVectors: updatedVectors,
@@ -299,19 +300,19 @@ async function acquireLease(
   }
 }
 
-/** Tags land only once every store agreed, so a failure leaves the row reporting
- * the edit as not applied rather than advertising tags the vectors lack. */
+/** Title and tags land only once every store agreed, so a failure leaves the row reporting
+ * the edit as not applied rather than advertising values the vectors lack. */
 async function finalizeLease(
   document: DocumentRow,
   lease: Lease,
-  tags: string[] | null,
+  { tags, title }: Edit,
 ): Promise<string> {
   const now = new Date().toISOString();
   await releaseWith(
     document,
     lease,
-    "SET tags = :tags, #s = :restoreTo, updatedAt = :now REMOVE previousStatus",
-    { ":tags": tags, ":now": now },
+    "SET tags = :tags, title = :title, #s = :restoreTo, updatedAt = :now REMOVE previousStatus",
+    { ":tags": tags, ":title": title, ":now": now },
   );
 
   return now;
@@ -323,8 +324,7 @@ async function finalizeLease(
 async function finalizeMove(
   document: DocumentRow,
   lease: Lease,
-  tags: string[] | null,
-  folder: string,
+  { folder, tags, title }: Edit,
   move: { from: string; to: string },
   movingTo: string | undefined,
 ): Promise<string | null> {
@@ -339,12 +339,13 @@ async function finalizeMove(
               TableName: TableName,
               Key: { pk: document.pk, sk: document.sk },
               // A queued move's movingTo is done once this lands.
-              UpdateExpression: `SET tags = :tags, folder = :folder, dedupeKey = :key, #s = :restoreTo, updatedAt = :now REMOVE previousStatus${movingTo === undefined ? "" : ", movingTo"}`,
+              UpdateExpression: `SET tags = :tags, title = :title, folder = :folder, dedupeKey = :key, #s = :restoreTo, updatedAt = :now REMOVE previousStatus${movingTo === undefined ? "" : ", movingTo"}`,
               ConditionExpression: `#s = :updating AND updatedAt = :heldSince${movingTo === undefined ? "" : " AND movingTo = :movingTo"}`,
               ExpressionAttributeNames: { "#s": "status" },
               ExpressionAttributeValues: {
                 ...(movingTo === undefined ? {} : { ":movingTo": movingTo }),
                 ":tags": tags,
+                ":title": title,
                 ":folder": folder,
                 ":key": move.to,
                 ":now": now,
@@ -498,24 +499,21 @@ async function restoreVectors(
   }
   await rewriteDocumentVectors(
     chunkItems,
-    documentFields(document, document.folder ?? "", document.tags ?? null),
+    documentFields(document, storedEdit(document)),
     vectors,
     VectorBucketName,
     VectorIndexName,
   );
 }
 
-/** The row fields every rewritten vector carries; title, authors and file link come back
- * from the row in case an earlier rewrite trimmed them. */
+/** The row fields every rewritten vector carries; authors and file link come back from the
+ * row in case an earlier rewrite trimmed them. */
 function documentFields(
   document: DocumentRow,
-  folder: string,
-  tags: string[] | null,
+  edit: Edit,
 ): Parameters<typeof rewriteDocumentVectors>[1] {
   return {
-    folder: folder,
-    tags: tags,
-    title: document.title,
+    ...edit,
     authors: document.authors,
     sourceKey: document.sourceKey,
   };
@@ -569,6 +567,39 @@ function nameTaken(
   });
 }
 
+/** The folder, tags and title a validated PATCH body asks for, keeping the row's value for
+ * any field it leaves out. */
+function requestedEdit(
+  body: Record<string, unknown>,
+  document: DocumentRow,
+): Edit {
+  const parsed = parseFolder(body.folder);
+
+  return {
+    folder:
+      body.folder === undefined || !("folder" in parsed)
+        ? (document.folder ?? "")
+        : parsed.folder,
+    tags:
+      body.tags === undefined
+        ? (document.tags ?? null)
+        : normalizeTags(body.tags),
+    title:
+      typeof body.title === "string"
+        ? body.title.trim()
+        : (document.title ?? null),
+  };
+}
+
+/** The document's current folder, tags and title, which an edit starts from. */
+function storedEdit(document: DocumentRow): Edit {
+  return {
+    folder: document.folder ?? "",
+    tags: document.tags ?? null,
+    title: document.title ?? null,
+  };
+}
+
 /** Returns a validation message for a bad edit body, or null when it is valid. */
 function validateBody(body: unknown): string | null {
   // JSON.parse("null") and "[]" both succeed, so reading body.tags off the
@@ -577,8 +608,19 @@ function validateBody(body: unknown): string | null {
     return "Request body must be an object";
   }
   const fields = body as Record<string, unknown>;
-  if (fields.tags === undefined && fields.folder === undefined) {
-    return "Tags or folder is required";
+  if (
+    fields.tags === undefined &&
+    fields.folder === undefined &&
+    fields.title === undefined
+  ) {
+    return "Title, tags or folder is required";
+  }
+  const title = typeof fields.title === "string" ? fields.title.trim() : "";
+  if (
+    fields.title !== undefined &&
+    (!title || title.length > MAX_TITLE_LENGTH)
+  ) {
+    return `Title must be a non-empty string of ${MAX_TITLE_LENGTH} characters or fewer`;
   }
   if (
     fields.tags !== undefined &&

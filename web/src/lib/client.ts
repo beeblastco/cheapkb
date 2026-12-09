@@ -219,6 +219,25 @@ export async function moveToFolder(
   await apiCall(token, "PATCH", "/folders", { ...what, to: to });
 }
 
+/** Changes a document's title and returns the title and time the server saved. */
+export async function renameDocument(
+  token: string,
+  documentId: string,
+  title: string,
+): Promise<{ title: string; updatedAt?: string }> {
+  const data = await apiCall(
+    token,
+    "PATCH",
+    `/documents/${encodeURIComponent(documentId)}`,
+    { title: title },
+  );
+
+  return {
+    title: typeof data.title === "string" ? data.title : title,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : undefined,
+  };
+}
+
 export async function revokeMcpKey(token: string): Promise<void> {
   await apiCall(token, "DELETE", "/account/mcp-key");
 }

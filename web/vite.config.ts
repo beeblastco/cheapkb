@@ -102,10 +102,11 @@ export default defineConfig({
           groups: [
             // Libraries the first paint needs; their hash changes only on dependency bumps.
             { name: "vendor", tags: ["$initial"], test: /node_modules/ },
-            // Libraries only the workspace needs. PostHog and pdf.js keep their own lazy chunks.
+            // Libraries only the workspace needs. PostHog, pdf.js and the Markdown renderer
+            // (react-markdown and its unified tree) keep their own lazy chunks.
             {
               name: "vendor-workspace",
-              test: /node_modules[\\/](?!posthog-js[\\/]|pdfjs-dist[\\/])/,
+              test: /node_modules[\\/](?!posthog-js[\\/]|pdfjs-dist[\\/]|react-markdown[\\/]|(remark|micromark|mdast|hast|unist|estree-util|character)[-\\/]|(is-alphabetical|is-alphanumerical|is-decimal|is-hexadecimal|extend|unified|vfile|vfile-message|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|decode-named-character-reference|parse-entities|stringify-entities|is-plain-obj|longest-streak|trim-lines|trough|bail|ccount|devlop|zwitch|style-to-object|inline-style-parser)[\\/]|@ungap[\\/])/,
             },
           ],
         },

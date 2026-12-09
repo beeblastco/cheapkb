@@ -26,7 +26,7 @@ export function Notices({
   if (!notices.length) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-3 z-50 flex flex-col items-center gap-2 px-3">
+    <div className="pointer-events-none fixed inset-x-0 top-3 z-60 flex flex-col items-center gap-2 px-3">
       {notices.map((notice) => (
         <div
           className="pointer-events-auto w-full max-w-md rounded-2xl shadow-sm animate-in fade-in-0 slide-in-from-top-4"
