@@ -120,6 +120,7 @@ import {
   ArrowUp,
   Ellipsis,
   FilePlus2,
+  FolderUp,
   Pencil,
   RefreshCw,
   Search,
@@ -328,6 +329,7 @@ export function DocumentsCard({
   const [cut, setCut] = useState<string[]>([]);
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement | null>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const tableArea = useRef<HTMLDivElement>(null);
@@ -1494,6 +1496,20 @@ export function DocumentsCard({
                     Add files
                   </span>
                 </Button>
+                <Button
+                  disabled={syncing || deletingSelected}
+                  onClick={() => folderInput.current?.click()}
+                  variant="outline"
+                >
+                  <FolderUp data-icon="inline-start" />
+                  <span
+                    className={
+                      searchOpen || selectedCount ? "max-sm:sr-only" : undefined
+                    }
+                  >
+                    Add folder
+                  </span>
+                </Button>
                 {readyCount || syncing ? (
                   <Button
                     disabled={syncing || deletingSelected}
@@ -1524,6 +1540,19 @@ export function DocumentsCard({
                   file: file,
                 })),
               );
+              event.target.value = "";
+            }}
+            type="file"
+          />
+          {/* React has no webkitdirectory prop, so the ref sets it on the element. */}
+          <input
+            ref={(input) => {
+              folderInput.current = input;
+              if (input) input.webkitdirectory = true;
+            }}
+            className="hidden"
+            onChange={(event) => {
+              void addFiles(readPicked(event.target.files));
               event.target.value = "";
             }}
             type="file"
@@ -2364,12 +2393,14 @@ async function readDrop(
   return read;
 }
 
-/** Adds a dropped file, or every file under a dropped folder, to read. */
+/** Adds a dropped file, or every file under a dropped folder, to read. Hidden files such as
+ * .DS_Store are skipped. */
 async function readEntry(
   entry: FileSystemEntry,
   dir: string,
   read: DroppedFile[],
 ): Promise<void> {
+  if (entry.name.startsWith(".")) return;
   if (entry.isFile) {
     const file = await new Promise<File>((resolve, reject) => {
       (entry as FileSystemFileEntry).file(resolve, reject);
@@ -2527,6 +2558,21 @@ function getSearchValue(row: DocumentTableRow): string {
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
+}
+
+/** Reads a picked folder into files with the folders they sat in, from each file's path under
+ * the picked folder, skipping hidden files and folders. */
+function readPicked(files: FileList | null): DroppedFile[] {
+  return Array.from(files ?? [])
+    .map((file) => ({ file: file, parts: file.webkitRelativePath.split("/") }))
+    .filter(({ parts }) => !parts.some((part) => part.startsWith(".")))
+    .map(({ file, parts }) => ({
+      dir: parts
+        .slice(0, -1)
+        .map((part) => `${part}/`)
+        .join(""),
+      file: file,
+    }));
 }
 
 function splitList(value: string): string[] | undefined {
