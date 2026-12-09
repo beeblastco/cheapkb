@@ -42,11 +42,14 @@ const SEND_BATCH = 10;
 
 /** POST, PATCH and DELETE /folders: creates an empty folder, moves or renames a folder with
  * everything under it, moves chosen documents into a folder, or deletes a folder. Folders are
- * path prefixes on documents, like S3 keys. */
+ * path prefixes on documents, like S3 keys. A folder key works only below its own folder. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   const { allowed } = await checkRateLimit(
@@ -75,7 +78,7 @@ export async function handler(
     if (method === "DELETE") {
       const path = readPath(event.queryStringParameters?.path);
       if ("error" in path) return json(400, { error: path.error });
-      return await deleteFolder(userId, path.folder);
+      return await deleteFolder(userId, scope, path.folder);
     }
     if (method === "PATCH" && body.documentIds !== undefined) {
       const documentIds = readDocumentIds(body.documentIds);
@@ -86,24 +89,35 @@ export async function handler(
       }
       const to = parseFolder(body.to);
       if ("error" in to) return json(400, { error: to.error });
-      return await moveDocuments(userId, documentIds, to.folder);
+      return await moveDocuments(userId, scope, documentIds, to.folder);
     }
     if (method === "PATCH") {
       const from = readPath(body.from);
       if ("error" in from) return json(400, { error: from.error });
       const to = readPath(body.to);
       if ("error" in to) return json(400, { error: to.error });
-      return await moveFolder(userId, from.folder, to.folder);
+      return await moveFolder(userId, scope, from.folder, to.folder);
     }
 
     const path = readPath(body.path);
     if ("error" in path) return json(400, { error: path.error });
-    await putMarker(userId, path.folder);
-    return json(201, { folder: path.folder });
+    return await createFolder(userId, scope, path.folder);
   } catch (error) {
     console.error("[folders]", error);
     return json(500, { error: "Folder change failed. Try again." });
   }
+}
+
+/** Creates an empty folder; a folder key creates only inside its own folder. */
+async function createFolder(
+  userId: string,
+  scope: string,
+  folder: string,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!folder.startsWith(scope)) return outsideScope(scope);
+  await putMarker(userId, folder);
+
+  return json(201, { folder: folder });
 }
 
 /** Clears a move that was never queued, only while it still names this target. */
@@ -125,11 +139,13 @@ async function cancelMove(message: MoveMessage): Promise<void> {
 
 /** Marks every document under the folder deleting and deletes its source, as an account reset
  * does; the cleanup adapter then removes its data and subtracts its bytes. A document moving
- * into the folder counts as in it, one moving out does not. */
+ * into the folder counts as in it, one moving out does not. A folder key cannot delete its own. */
 async function deleteFolder(
   userId: string,
+  scope: string,
   folder: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!folder.startsWith(scope) || folder === scope) return outsideScope(scope);
   const documents = (await listDocuments(userId)).filter((document) =>
     placedIn(document).startsWith(folder),
   );
@@ -269,12 +285,15 @@ async function markDeleting(
   }
 }
 
-/** Moves the chosen documents into one folder, as a drag of selected rows does. */
+/** Moves the chosen documents into one folder, as a drag of selected rows does. A document
+ * outside the key's folder is skipped like one the caller does not own. */
 async function moveDocuments(
   userId: string,
+  scope: string,
   documentIds: string[],
   to: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!to.startsWith(scope)) return outsideScope(scope);
   const documents: DocumentRow[] = [];
   for (let start = 0; start < documentIds.length; start += BATCH_SIZE) {
     const found = await Promise.all(
@@ -283,7 +302,11 @@ async function moveDocuments(
         .map((id) => getDocument(id, dynamo, TableName)),
     );
     for (const document of found) {
-      if (document?.userId === userId && document.status !== "DELETING") {
+      if (
+        document?.userId === userId &&
+        document.status !== "DELETING" &&
+        placedIn(document).startsWith(scope)
+      ) {
         documents.push(document);
       }
     }
@@ -298,17 +321,22 @@ async function moveDocuments(
           (document.folder ?? "") !== to || document.movingTo !== undefined,
       )
       .map((document) => ({ document: document, to: to })),
+    scope,
     to,
   );
 }
 
-/** Moves a folder with everything under it, including documents still moving into it. An agent
- * key limited to the folder stays on the old path, so a rename never widens what it reaches. */
+/** Moves a folder with everything under it, including documents still moving into it. A key
+ * limited to a folder stays on its path, so a rename never widens it, and moves only below it. */
 async function moveFolder(
   userId: string,
+  scope: string,
   from: string,
   to: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!from.startsWith(scope) || from === scope || !to.startsWith(scope)) {
+    return outsideScope(scope);
+  }
   if (from === to) return json(202, { folder: to, movingDocuments: 0 });
   if (to.startsWith(from)) {
     return json(400, { error: "A folder cannot move into itself" });
@@ -334,7 +362,7 @@ async function moveFolder(
     .map(parseFolder)
     .find((parsed) => "error" in parsed);
   if (tooLong) return json(400, tooLong);
-  const response = await queueMoves(userId, moves, to);
+  const response = await queueMoves(userId, moves, scope, to);
   if (response.statusCode !== 202) return response;
 
   const previous = [...new Set([from, ...markers])];
@@ -370,6 +398,7 @@ async function putMarker(userId: string, folder: string): Promise<void> {
 async function queueMoves(
   userId: string,
   moves: Array<{ document: DocumentRow; to: string }>,
+  scope: string,
   folder: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const keys = moves.map(({ document, to }) =>
@@ -417,7 +446,7 @@ async function queueMoves(
   for (let start = 0; start < moves.length; start += BATCH_SIZE) {
     const batch = moves.slice(start, start + BATCH_SIZE);
     const results = await Promise.allSettled(
-      batch.map(({ document, to }) => recordMove(userId, document, to)),
+      batch.map(({ document, to }) => recordMove(userId, scope, document, to)),
     );
     const recorded: MoveMessage[] = [];
     results.forEach((result, index) => {
@@ -445,9 +474,11 @@ async function queueMoves(
   return json(202, { folder: folder, movingDocuments: queued });
 }
 
-/** Records a document's move target. Returns false when the document is gone or being deleted. */
+/** Records a document's move target. Returns false when the document is gone, being deleted,
+ * or no longer in or moving into the key's folder. */
 async function recordMove(
   userId: string,
+  scope: string,
   document: DocumentRow,
   to: string,
 ): Promise<boolean> {
@@ -457,13 +488,14 @@ async function recordMove(
         TableName: TableName,
         Key: { pk: document.pk, sk: "META" },
         UpdateExpression: "SET movingTo = :to",
-        ConditionExpression:
-          "attribute_exists(pk) AND userId = :userId AND #s <> :deleting",
+        // A top-level document has no folder attribute, so the whole account skips the check.
+        ConditionExpression: `attribute_exists(pk) AND userId = :userId AND #s <> :deleting${scope ? " AND ((attribute_not_exists(movingTo) AND begins_with(folder, :scope)) OR begins_with(movingTo, :scope))" : ""}`,
         ExpressionAttributeNames: { "#s": "status" },
         ExpressionAttributeValues: {
           ":deleting": "DELETING",
           ":to": to,
           ":userId": userId,
+          ...(scope ? { ":scope": scope } : {}),
         },
       }),
     );
@@ -552,6 +584,12 @@ function json(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+function outsideScope(scope: string): APIGatewayProxyStructuredResultV2 {
+  return json(403, {
+    error: `This key only works inside folder "${scope.slice(0, -1)}" and cannot move or delete that folder itself`,
+  });
 }
 
 /** Where a document is, or where it is going while a move is queued. */

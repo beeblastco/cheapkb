@@ -36,15 +36,18 @@ import type {
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
 import { createHash } from "node:crypto";
-import type {
-  Account,
-  AccountRow,
-  ChunkItem,
-  DocumentRow,
-  DocumentStatus,
-  Plan,
-  UsageCategory,
-  UsageSummary,
+import {
+  DEFAULT_MCP_PERMISSIONS,
+  MCP_PERMISSIONS,
+  type Account,
+  type AccountRow,
+  type ChunkItem,
+  type DocumentRow,
+  type DocumentStatus,
+  type McpPermission,
+  type Plan,
+  type UsageCategory,
+  type UsageSummary,
 } from "./types";
 
 // GetVectors caps at 100 keys per call; PutVectors and DeleteVectors allow 500.
@@ -1384,6 +1387,14 @@ export function parseFolder(
   }
 
   return { folder: folder };
+}
+
+/** A key row's permissions in their fixed order. A row from before permissions has none and
+ * keeps what such a key could always do. The key route and the MCP route share it. */
+export function readMcpPermissions(value: unknown): McpPermission[] {
+  return Array.isArray(value)
+    ? MCP_PERMISSIONS.filter((permission) => value.includes(permission))
+    : [...DEFAULT_MCP_PERMISSIONS];
 }
 
 export function storageCostNanoUsd(bytes: number, seconds: number): number {

@@ -1,6 +1,12 @@
-export { DEFAULT_TAG_COLOR, TAG_COLORS } from "../../../functions/types";
+export {
+  DEFAULT_TAG_COLOR,
+  MCP_PERMISSIONS,
+  TAG_COLORS,
+} from "../../../functions/types";
 export type {
   Document,
+  McpKey,
+  McpPermission,
   Tag,
   TagColor,
   UsageSummary,

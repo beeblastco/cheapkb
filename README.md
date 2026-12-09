@@ -45,11 +45,11 @@ Copy [.env.example](.env.example) to `.env` and provide the required values. See
 
 ## API
 
-The `/v1` API supports uploads, search, documents, tags, account usage, account details, and the MCP key. All routes except `/mcp` require a Shoo bearer token. See [OpenAPI](docs/openapi.yaml) for request and response examples.
+The `/v1` API supports uploads, search, documents, folders, tags, account usage, account details, and MCP keys. All routes except `/mcp` require a Shoo bearer token. See [OpenAPI](docs/openapi.yaml) for request and response examples.
 
 ## MCP
 
-Claude Code, Broods and other MCP clients can do what you do in the web app: search, add, retag, reindex and delete documents, manage tags, and read usage. The server speaks MCP 2026-07-28 only, so clients that still need the 2025 `initialize` handshake, such as Codex 0.166, can't connect yet. Create an MCP key in the web app under Settings, then:
+Claude Code, Broods and other MCP clients can do what you do in the web app: search, add, retag, move, reindex and delete documents, manage folders and tags, read usage, and, with an admin key, manage keys and delete all data. The server speaks MCP 2026-07-28 only, so clients that still need the 2025 `initialize` handshake, such as Codex 0.166, can't connect yet. Create an MCP key in the web app under Settings, then:
 
 ```bash
 claude mcp add --transport http cheapkb <API_URL>/mcp --header "Authorization: Bearer <MCP_KEY>"
@@ -65,7 +65,16 @@ defineMcp({
 });
 ```
 
-Tools: `search`, `list_documents`, `get_document`, `add_document`, `update_document_tags`, `reindex_document`, `delete_document`, `list_tags`, `create_tag`, `update_tag`, `delete_tag` and `get_usage`. Deleting all data and managing the MCP key stay in the web app, so an agent, or text inside a document, can't wipe the account or lock you out. `search` takes text, an image, or both. `add_document` refuses content you already stored under another name and takes files up to about 4 MB, since a Lambda request is capped at 6 MB and PDFs and images travel as base64; add larger files in the web app.
+Each agent gets its own named key, so making a new key never cuts off another agent. A key can be limited to one folder and has permissions, and an agent only sees the tools its key allows:
+
+| Permission        | Tools                                                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| read (every key)  | `search`, `list_documents`, `get_document`; without a folder also `list_tags`, `get_usage`, `get_account`                                                                  |
+| write             | `add_document`, `create_upload`, `update_document`, `reindex_document`, `create_folder`, `move_documents`, `move_folder`; without a folder also `create_tag`, `update_tag` |
+| delete            | `delete_document`, `delete_folder`; without a folder also `delete_tag`                                                                                                     |
+| admin (no folder) | `list_keys`, `create_key`, `revoke_key`, `delete_all_data`                                                                                                                 |
+
+New keys get read, write and delete unless you pick otherwise, and keys made before named keys keep exactly that. Admin is off by default: an agent with it, or text inside a document that steers it, can wipe the account or revoke your other keys, so give it only to agents you trust with that. A key an admin key makes never gets more than the admin key has, and `delete_all_data` needs `confirm: "delete all data"`. A folder key works only inside its folder and cannot move or delete the folder itself. `search` takes text, an image, or both. `add_document` refuses content you already stored under another name and takes files up to about 4 MB, since a Lambda request is capped at 6 MB and PDFs and images travel as base64; `create_upload` returns the web app's upload form for larger files.
 
 ## Verify changes
 

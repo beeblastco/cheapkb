@@ -10,9 +10,12 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -23,20 +26,43 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   apiUrl,
+  createMcpKey,
   formatDate,
-  getMcpKey,
+  listMcpKeys,
   revokeMcpKey,
-  rotateMcpKey,
 } from "@/lib/client";
 import { folderPaths } from "@/lib/folders";
-import type { Document, UsageSummary } from "@/lib/types";
+import {
+  type Document,
+  MCP_PERMISSIONS,
+  type McpKey,
+  type McpPermission,
+  type UsageSummary,
+} from "@/lib/types";
 import { formatBytes, formatPercent } from "@/lib/utils";
-import { ChevronDown, Copy, Folder, KeyRound, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  Copy,
+  Folder,
+  KeyRound,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { parse, render } from "sugar-high/core";
 import * as shell from "sugar-high/lang/shell";
@@ -44,6 +70,13 @@ import * as typescript from "sugar-high/lang/typescript";
 
 // Only the grammars the setup snippets use, not sugar-high's full registry.
 const LANGUAGES = { shell: shell, typescript: typescript };
+// One line under each permission in the new key dialog, so admin is picked knowingly.
+const PERMISSION_HINTS: Record<McpPermission, string> = {
+  read: "Search, list and open documents",
+  write: "Add, edit and move documents, folders and tags",
+  delete: "Delete documents, folders and tags",
+  admin: "Manage keys and delete all data. Every folder only",
+};
 
 export type SettingsTab = "usage" | "agent" | "account";
 
@@ -70,40 +103,39 @@ export function SettingsDialog({
   token: string;
 }): React.JSX.Element {
   const [deletingData, setDeletingData] = useState(false);
-  // undefined until the key status loads, so a failed load never offers "Create key".
-  const [keyCreatedAt, setKeyCreatedAt] = useState<string | null | undefined>(
-    undefined,
-  );
-  // The folder the current key is limited to, and the one the next key will be; "" is every folder.
-  const [keyFolder, setKeyFolder] = useState("");
-  const [pickedFolder, setPickedFolder] = useState("");
-  const [newKey, setNewKey] = useState("");
+  // undefined until the keys load, so a failed load never reads as "No keys yet".
+  const [keys, setKeys] = useState<McpKey[] | undefined>(undefined);
+  // The new key dialog's fields; created holds the key it made, shown once.
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<{
+    name: string;
+    apiKey: string;
+  } | null>(null);
+  const [draftName, setDraftName] = useState("");
+  const [draftFolder, setDraftFolder] = useState("");
+  const [draftPermissions, setDraftPermissions] = useState<McpPermission[]>([]);
   const [savingKey, setSavingKey] = useState(false);
   const keyRequest = useRef(0);
   // Null until usage loads, so the bar reads as unknown rather than 0%.
   const usagePct = usage ? Math.min(usage.pctUsed, 100) : null;
-  const shownKey = newKey || "<MCP_KEY>";
+  const shownKey = created?.apiKey || "<MCP_KEY>";
 
   const open = tab !== null;
   const mcpUrl = `${apiUrl()}/mcp`;
   // Only built while open, since the dialog renders on every documents poll.
   const folderChoices = open ? folderPaths(documents, folders) : [];
 
-  // Loads the key state once per dialog open; a rotate or revoke since then wins.
+  // Loads the keys once per dialog open; a create or revoke since then wins.
   useEffect(() => {
     if (!open) return;
     keyRequest.current += 1;
     const requestId = keyRequest.current;
-    getMcpKey(token)
-      .then((key) => {
-        if (requestId === keyRequest.current) {
-          setKeyCreatedAt(key.createdAt);
-          setKeyFolder(key.folder);
-          setPickedFolder(key.folder);
-        }
-        return key;
+    listMcpKeys(token)
+      .then((loaded) => {
+        if (requestId === keyRequest.current) setKeys(loaded);
+        return loaded;
       })
-      .catch((error: Error) => notify("Couldn't load MCP key", error.message));
+      .catch((error: Error) => notify("Couldn't load MCP keys", error.message));
   }, [notify, open, token]);
 
   async function copy(text: string): Promise<void> {
@@ -111,6 +143,24 @@ export function SettingsDialog({
       await navigator.clipboard.writeText(text);
     } catch {
       notify("Couldn't copy", "Select the text and copy it manually.");
+    }
+  }
+
+  async function createKey(): Promise<void> {
+    keyRequest.current += 1;
+    setSavingKey(true);
+    try {
+      const { apiKey, ...key } = await createMcpKey(token, {
+        name: draftName.trim(),
+        folder: draftFolder,
+        permissions: draftPermissions,
+      });
+      setKeys((current) => [...(current ?? []), key]);
+      setCreated({ name: key.name, apiKey: apiKey });
+    } catch (error) {
+      notify("Couldn't create MCP key", (error as Error).message);
+    } finally {
+      setSavingKey(false);
     }
   }
 
@@ -126,13 +176,12 @@ export function SettingsDialog({
     }
   }
 
-  async function revokeKey(): Promise<void> {
+  async function revokeKey(id: string): Promise<void> {
     keyRequest.current += 1;
     setSavingKey(true);
     try {
-      await revokeMcpKey(token);
-      setKeyCreatedAt(null);
-      setNewKey("");
+      await revokeMcpKey(token, id);
+      setKeys((current) => current?.filter((key) => key.id !== id));
     } catch (error) {
       notify("Couldn't revoke MCP key", (error as Error).message);
     } finally {
@@ -140,19 +189,30 @@ export function SettingsDialog({
     }
   }
 
-  async function rotateKey(): Promise<void> {
-    keyRequest.current += 1;
-    setSavingKey(true);
-    try {
-      const { apiKey, createdAt } = await rotateMcpKey(token, pickedFolder);
-      setNewKey(apiKey);
-      setKeyCreatedAt(createdAt);
-      setKeyFolder(pickedFolder);
-    } catch (error) {
-      notify("Couldn't create MCP key", (error as Error).message);
-    } finally {
-      setSavingKey(false);
+  function openNewKey(): void {
+    setDraftName("");
+    setDraftFolder("");
+    setDraftPermissions(["read", "write", "delete"]);
+    setCreated(null);
+    setCreating(true);
+  }
+
+  // An admin key reaches the whole account, so picking a folder drops admin.
+  function pickFolder(folder: string): void {
+    setDraftFolder(folder);
+    if (folder) {
+      setDraftPermissions((current) =>
+        current.filter((permission) => permission !== "admin"),
+      );
     }
+  }
+
+  function togglePermission(permission: McpPermission, on: boolean): void {
+    setDraftPermissions((current) =>
+      MCP_PERMISSIONS.filter((each) =>
+        each === permission ? on : current.includes(each),
+      ),
+    );
   }
 
   return (
@@ -160,10 +220,8 @@ export function SettingsDialog({
       onOpenChange={(next) => {
         if (next) return;
         onTabChange(null);
-        setKeyCreatedAt(undefined);
-        setKeyFolder("");
-        setPickedFolder("");
-        setNewKey("");
+        setKeys(undefined);
+        setCreated(null);
       }}
       open={open}
     >
@@ -212,102 +270,58 @@ export function SettingsDialog({
             <div className="flex flex-col gap-3">
               <div className="flex items-center gap-2">
                 <p className="flex-1 text-muted-foreground">
-                  {keyCreatedAt === undefined
-                    ? "Loading key"
-                    : keyCreatedAt
-                      ? `Key created ${formatDate(keyCreatedAt)}${keyFolder ? ` · limited to ${keyFolder}` : ""}`
-                      : "No key yet"}
+                  {keys === undefined
+                    ? "Loading keys"
+                    : keys.length === 0
+                      ? "No keys yet"
+                      : `${keys.length} ${keys.length === 1 ? "key" : "keys"}`}
                 </p>
-                {keyCreatedAt ? (
-                  <>
-                    <ConfirmButton
-                      action="Rotate"
-                      description={`Agents using the current key get 401 until you give them the new one, which reaches ${pickedFolder ? `${pickedFolder} and below` : "every folder"}.`}
-                      disabled={savingKey}
-                      onConfirm={rotateKey}
-                      title="Replace the MCP key?"
-                      variant="outline"
-                    >
-                      <KeyRound data-icon="inline-start" />
-                      Rotate
-                    </ConfirmButton>
-                    <ConfirmButton
-                      action="Revoke"
-                      description="Agents using this key get 401 from now on."
-                      disabled={savingKey}
-                      onConfirm={revokeKey}
-                      title="Revoke the MCP key?"
-                      variant="destructive"
-                    >
-                      Revoke
-                    </ConfirmButton>
-                  </>
-                ) : (
-                  <Button
-                    className="cursor-pointer"
-                    disabled={savingKey || keyCreatedAt === undefined}
-                    onClick={rotateKey}
-                    size="sm"
-                    variant="outline"
-                  >
-                    <KeyRound data-icon="inline-start" />
-                    Create key
-                  </Button>
-                )}
+                <Button
+                  className="cursor-pointer"
+                  disabled={keys === undefined}
+                  onClick={openNewKey}
+                  size="sm"
+                  variant="outline"
+                >
+                  <Plus data-icon="inline-start" />
+                  New key
+                </Button>
               </div>
-              {/* A key's folder is set when it is made, so a new pick applies on Create or Rotate. */}
-              <Field>
-                <FieldLabel>Folder access</FieldLabel>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        className="cursor-pointer justify-between"
-                        disabled={savingKey}
-                        variant="outline"
-                      />
-                    }
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Folder />
-                      <span className="truncate">
-                        {pickedFolder
-                          ? `${pickedFolder.slice(0, -1)} and below`
-                          : "Every folder"}
-                      </span>
-                    </span>
-                    <ChevronDown data-icon="inline-end" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuRadioGroup
-                      onValueChange={(value) => setPickedFolder(String(value))}
-                      value={pickedFolder}
-                    >
-                      {["", ...folderChoices].map((path) => (
-                        <DropdownMenuRadioItem
-                          closeOnClick
-                          key={path}
-                          value={path}
-                        >
-                          {path ? path.slice(0, -1) : "Every folder"}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <FieldDescription>
-                  {pickedFolder === keyFolder || !keyCreatedAt
-                    ? "Agents using this key can only search, list, upload and delete in this folder."
-                    : "Rotate the key to limit agents to this folder; the current key keeps its folder."}
-                </FieldDescription>
-              </Field>
-              {newKey ? (
-                <CodeLine
-                  lang="shell"
-                  note="Shown once"
-                  onCopy={copy}
-                  text={newKey}
-                />
+              {keys?.length ? (
+                <Table>
+                  <TableBody>
+                    {keys.map((key) => (
+                      <TableRow key={key.id}>
+                        {/* w-full with max-w-0 takes the free width and truncates on a phone. */}
+                        <TableCell className="w-full max-w-0">
+                          <div className="truncate">{key.name}</div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {key.folder
+                              ? key.folder.slice(0, -1)
+                              : "Every folder"}
+                            {" · "}
+                            {key.permissions.join(", ")}
+                            {" · "}
+                            {formatDate(key.createdAt)}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <ConfirmButton
+                            action="Revoke"
+                            description={`Agents using "${key.name}" get 401 from their next call. Other keys keep working.`}
+                            disabled={savingKey}
+                            label={`Revoke ${key.name}`}
+                            onConfirm={() => revokeKey(key.id)}
+                            title={`Revoke "${key.name}"?`}
+                            variant="ghost"
+                          >
+                            <Trash2 />
+                          </ConfirmButton>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
               ) : null}
               <Tabs defaultValue="claude">
                 <TabsList variant="line">
@@ -343,6 +357,156 @@ export function SettingsDialog({
                 </TabsContent>
               </Tabs>
             </div>
+            <Dialog onOpenChange={setCreating} open={creating}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>
+                    {created ? `Key for ${created.name}` : "New MCP key"}
+                  </DialogTitle>
+                  <DialogDescription>
+                    {created
+                      ? "Copy it now. It is not shown again. The setup below now uses it."
+                      : "Each agent gets its own key, so making one never cuts off another."}
+                  </DialogDescription>
+                </DialogHeader>
+                {created ? (
+                  <>
+                    <CodeLine
+                      lang="shell"
+                      note="Shown once"
+                      onCopy={copy}
+                      text={created.apiKey}
+                    />
+                    <DialogFooter>
+                      <Button
+                        className="cursor-pointer"
+                        onClick={() => setCreating(false)}
+                      >
+                        Done
+                      </Button>
+                    </DialogFooter>
+                  </>
+                ) : (
+                  <form
+                    // contents puts the fields and footer on the dialog's own spacing.
+                    className="contents"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void createKey();
+                    }}
+                  >
+                    <FieldGroup>
+                      <Field>
+                        <FieldLabel htmlFor="mcp-key-name">Name</FieldLabel>
+                        <Input
+                          id="mcp-key-name"
+                          maxLength={60}
+                          onChange={(event) => setDraftName(event.target.value)}
+                          placeholder="Agent key"
+                          value={draftName}
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel>Folder access</FieldLabel>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            render={
+                              <Button
+                                className="cursor-pointer justify-between"
+                                variant="outline"
+                              />
+                            }
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Folder />
+                              <span className="truncate">
+                                {draftFolder
+                                  ? `${draftFolder.slice(0, -1)} and below`
+                                  : "Every folder"}
+                              </span>
+                            </span>
+                            <ChevronDown data-icon="inline-end" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="start">
+                            <DropdownMenuRadioGroup
+                              onValueChange={(value) =>
+                                pickFolder(String(value))
+                              }
+                              value={draftFolder}
+                            >
+                              {["", ...folderChoices].map((path) => (
+                                <DropdownMenuRadioItem
+                                  closeOnClick
+                                  key={path}
+                                  value={path}
+                                >
+                                  {path ? path.slice(0, -1) : "Every folder"}
+                                </DropdownMenuRadioItem>
+                              ))}
+                            </DropdownMenuRadioGroup>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </Field>
+                      <FieldSet>
+                        <FieldLegend variant="label">Permissions</FieldLegend>
+                        {MCP_PERMISSIONS.map((permission) => {
+                          // Every key can read, and an admin key has no folder.
+                          const locked =
+                            permission === "read" ||
+                            (permission === "admin" && Boolean(draftFolder));
+                          return (
+                            <Field
+                              data-disabled={locked || undefined}
+                              key={permission}
+                              orientation="horizontal"
+                            >
+                              <Checkbox
+                                checked={draftPermissions.includes(permission)}
+                                disabled={locked}
+                                id={`mcp-permission-${permission}`}
+                                onCheckedChange={(checked) =>
+                                  togglePermission(permission, checked)
+                                }
+                              />
+                              <FieldContent>
+                                <FieldLabel
+                                  className="cursor-pointer"
+                                  htmlFor={`mcp-permission-${permission}`}
+                                >
+                                  {permission[0].toUpperCase() +
+                                    permission.slice(1)}
+                                </FieldLabel>
+                                <FieldDescription>
+                                  {PERMISSION_HINTS[permission]}
+                                </FieldDescription>
+                              </FieldContent>
+                            </Field>
+                          );
+                        })}
+                      </FieldSet>
+                    </FieldGroup>
+                    <DialogFooter>
+                      <Button
+                        className="cursor-pointer"
+                        onClick={() => setCreating(false)}
+                        type="button"
+                        variant="outline"
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        className="cursor-pointer"
+                        disabled={savingKey}
+                        type="submit"
+                      >
+                        <KeyRound data-icon="inline-start" />
+                        Create key
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                )}
+              </DialogContent>
+            </Dialog>
           </TabsContent>
 
           <TabsContent value="account">
@@ -408,13 +572,14 @@ function CodeLine({
   );
 }
 
-/** Button that asks for confirmation before a destructive action: key rotate,
- * key revoke and delete all data. */
+/** Button that asks for confirmation before a destructive action: key revoke and
+ * delete all data. With a label it is an icon button named by that label. */
 function ConfirmButton({
   action,
   children,
   description,
   disabled,
+  label,
   onConfirm,
   title,
   variant,
@@ -423,18 +588,20 @@ function ConfirmButton({
   children: React.ReactNode;
   description: string;
   disabled: boolean;
+  label?: string;
   onConfirm: () => void;
   title: string;
-  variant: "destructive" | "outline";
+  variant: "destructive" | "ghost" | "outline";
 }): React.JSX.Element {
   return (
     <AlertDialog>
       <AlertDialogTrigger
         render={
           <Button
+            aria-label={label}
             className="cursor-pointer"
             disabled={disabled}
-            size="sm"
+            size={label ? "icon-sm" : "sm"}
             variant={variant}
           />
         }

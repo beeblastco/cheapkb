@@ -268,6 +268,72 @@ describe("PATCH /folders", () => {
       dynamoMock.commandCalls(UpdateCommand)[0].args[0].input.Key!.pk,
     ).toBe("DOC#doc-1");
   });
+
+  it("keeps a folder key below its own folder on create, move and delete", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-1", sk: "META" } })
+      .resolves({
+        Item: { pk: "DOC#doc-1", userId: "owner", folder: "Projects/acme/" },
+      });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-4", sk: "META" } })
+      .resolves({
+        Item: { pk: "DOC#doc-4", userId: "owner", folder: "Projects/acmex/" },
+      });
+    const asKey = (
+      method: string,
+      input: { body?: unknown; path?: string },
+    ): ReturnType<typeof apiEvent> =>
+      apiEvent({
+        body: input.body === undefined ? undefined : JSON.stringify(input.body),
+        queryStringParameters: input.path ? { path: input.path } : undefined,
+        requestContext: {
+          ...requestContext,
+          http: { ...requestContext.http, method: method },
+          authorizer: {
+            lambda: { userId: "owner", folder: "Projects/acme/" },
+          },
+        },
+      });
+
+    const refused = await Promise.all([
+      folders(asKey("POST", { body: { path: "Other" } })),
+      folders(asKey("DELETE", { path: "Projects/acme" })),
+      folders(
+        asKey("PATCH", { body: { from: "Projects/acme", to: "Projects/b" } }),
+      ),
+      folders(
+        asKey("PATCH", {
+          body: { from: "Projects/acme/notes", to: "Projects/acmex" },
+        }),
+      ),
+      folders(
+        asKey("PATCH", { body: { documentIds: ["doc-1"], to: "Other" } }),
+      ),
+    ]);
+    expect(refused.map((response) => response.statusCode)).toEqual([
+      403, 403, 403, 403, 403,
+    ]);
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
+
+    const moved = await folders(
+      asKey("PATCH", {
+        body: { documentIds: ["doc-1", "doc-4"], to: "Projects/acme/old" },
+      }),
+    );
+
+    // doc-4 sits in a folder that only shares the prefix's letters, so it is skipped.
+    expect(JSON.parse(moved.body!)).toEqual({
+      folder: "Projects/acme/old/",
+      movingDocuments: 1,
+    });
+    const [recorded] = dynamoMock.commandCalls(UpdateCommand);
+    const [{ input }] = recorded.args;
+    expect(input.Key!.pk).toBe("DOC#doc-1");
+    // The write itself checks the folder, so a document moved out meanwhile is not pulled back.
+    expect(input.ExpressionAttributeValues![":scope"]).toBe("Projects/acme/");
+  });
 });
 
 describe("DELETE /folders", () => {

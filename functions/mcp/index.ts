@@ -10,10 +10,13 @@ import type {
 } from "aws-lambda";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { handler as accountHandler } from "../admin/account";
 import { handler as deleteHandler } from "../admin/delete";
+import { handler as foldersHandler } from "../admin/folders";
 import { handler as getHandler } from "../admin/get";
 import { handler as listHandler } from "../admin/list";
 import { handler as reindexHandler } from "../admin/reindex";
+import { handler as resetHandler } from "../admin/reset";
 import { handler as updateHandler } from "../admin/update";
 import { handler as uploadHandler } from "../admin/upload";
 import { handler as usageHandler } from "../admin/usage";
@@ -22,14 +25,21 @@ import { handler as createTagHandler } from "../tags/create";
 import { handler as deleteTagHandler } from "../tags/delete";
 import { handler as listTagsHandler } from "../tags/list";
 import { handler as updateTagHandler } from "../tags/update";
-import { TAG_COLORS } from "../types";
+import {
+  DEFAULT_MCP_PERMISSIONS,
+  MCP_PERMISSIONS,
+  type McpPermission,
+  TAG_COLORS,
+} from "../types";
 import {
   dynamo,
   hashMcpKey,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   parseFolder,
+  readMcpPermissions,
 } from "../utils";
+import { handler as keyHandler } from "./key";
 
 const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
 const BASE64 = /^[A-Za-z0-9+/\s]+={0,2}\s*$/;
@@ -53,18 +63,42 @@ const WRITE = {
   destructiveHint: false,
   openWorldHint: false,
 };
-// Built once per container; each request gets a fresh server for the user in its authInfo.
+const DOCUMENT_FIELDS = {
+  filename: z.string().describe('File name with extension, e.g. "notes.md"'),
+  mimeType: z.enum(MIME_TYPES),
+  folder: z
+    .string()
+    .optional()
+    .describe(
+      'Folder path such as "projects/acme"; the top level, or the key\'s folder, by default',
+    ),
+  title: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  authors: z.array(z.string().max(100)).max(20).optional(),
+  year: z
+    .number()
+    .int()
+    .min(1000)
+    .max(9999)
+    .optional()
+    .describe("Publication year"),
+};
+
+// The user, folder ("" for all) and permissions of the MCP key a request carries.
+type Caller = {
+  userId: string;
+  folder: string;
+  permissions: McpPermission[];
+};
+
+// Built once per container; each request gets a fresh server for the key in its authInfo.
 const mcp = createMcpHandler(
   ({ authInfo }) => {
     const event = authInfo?.extra?.event as APIGatewayProxyEventV2 | undefined;
-    if (!event || !authInfo?.clientId)
-      throw new Error("MCP request without a user");
+    const caller = authInfo?.extra?.caller as Caller | undefined;
+    if (!event || !caller) throw new Error("MCP request without a user");
 
-    return createServer(
-      event,
-      authInfo.clientId,
-      String(authInfo.extra?.scope ?? ""),
-    );
+    return createServer(event, caller);
   },
   // Only MCP 2026-07-28: stateless by design, so there is no 2025 session fallback.
   { legacy: "reject", responseMode: "json" },
@@ -76,10 +110,10 @@ export async function handler(
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const authorization = event.headers.authorization ?? "";
-  const key = await verifyMcpKey(
+  const caller = await verifyMcpKey(
     /^bearer /i.test(authorization) ? authorization.slice(7).trim() : "",
   );
-  if (!key) {
+  if (!caller) {
     return {
       statusCode: 401,
       headers: {
@@ -112,10 +146,10 @@ export async function handler(
     {
       authInfo: {
         token: "",
-        clientId: key.userId,
-        scopes: [],
+        clientId: caller.userId,
+        scopes: caller.permissions,
         extra: {
-          scope: key.folder,
+          caller: caller,
           event: {
             ...event,
             headers: { ...event.headers, authorization: undefined },
@@ -137,8 +171,7 @@ export async function handler(
  * and usage apply, and posts them to its S3 form; the S3 event starts indexing as for the web app. */
 async function addDocument(
   event: APIGatewayProxyEventV2,
-  userId: string,
-  scope: string,
+  caller: Caller,
   args: {
     filename: string;
     mimeType: string;
@@ -174,31 +207,10 @@ async function addDocument(
     };
   }
   // The hash lets the upload handler refuse bytes the user already stored.
-  const created = await uploadHandler(
-    withUser(event, userId, scope, {
-      body: JSON.stringify({
-        ...metadata,
-        contentSha256: createHash("sha256").update(bytes).digest("hex"),
-      }),
-    }),
-  );
-  const refused = JSON.parse(created.body ?? "{}") as {
-    code?: string;
-    folder?: string;
-  };
-  // A folder key learns only that the bytes are stored, never where or as what.
-  if (
-    refused.code === "DUPLICATE_CONTENT" &&
-    !(refused.folder ?? "").startsWith(scope)
-  ) {
-    return {
-      statusCode: 409,
-      body: JSON.stringify({
-        error: "This file is already stored outside this key's folder",
-        code: "DUPLICATE_CONTENT",
-      }),
-    };
-  }
+  const created = await createUpload(event, caller, {
+    ...metadata,
+    contentSha256: createHash("sha256").update(bytes).digest("hex"),
+  });
   if ((created.statusCode ?? 500) >= 400) return created;
   const { documentId, uploadUrl, uploadFields } = JSON.parse(
     created.body ?? "{}",
@@ -230,37 +242,344 @@ async function addDocument(
   };
 }
 
-/** Returns the user a well-formed, current MCP key belongs to and the folder it is limited to
- * ("" for all), or null. A key is ckb_<base64url user id>.<secret>; a rotated or revoked key
- * no longer matches. */
-async function verifyMcpKey(
-  apiKey: string,
-): Promise<{ userId: string; folder: string } | null> {
+/** Creates the document and its S3 upload form through the upload handler. A folder key learns
+ * only that refused bytes are stored, never where or as what. */
+async function createUpload(
+  event: APIGatewayProxyEventV2,
+  caller: Caller,
+  body: Record<string, unknown>,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  const created = await uploadHandler(
+    withUser(event, caller, { body: JSON.stringify(body) }),
+  );
+  const refused = JSON.parse(created.body ?? "{}") as {
+    code?: string;
+    folder?: string;
+  };
+  if (
+    refused.code === "DUPLICATE_CONTENT" &&
+    !(refused.folder ?? "").startsWith(caller.folder)
+  ) {
+    return {
+      statusCode: 409,
+      body: JSON.stringify({
+        error: "This file is already stored outside this key's folder",
+        code: "DUPLICATE_CONTENT",
+      }),
+    };
+  }
+
+  return created;
+}
+
+/** Returns the user, folder ("" for all) and permissions of a well-formed, current MCP key, or
+ * null. A key is ckb_<base64url user id>.<secret>; a revoked key no longer has its row. */
+async function verifyMcpKey(apiKey: string): Promise<Caller | null> {
   const match = /^ckb_([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}$/.exec(apiKey);
   if (!match) return null;
   const userId = Buffer.from(match[1], "base64url").toString();
-  const result = await dynamo.send(
+  const keyHash = hashMcpKey(apiKey);
+  // A revoke must apply to the very next call, so both reads are strong.
+  const named = await dynamo.send(
+    new GetCommand({
+      TableName: AccountsTableName,
+      Key: { pk: `ACCOUNT#${userId}`, sk: `MCP_KEY#${keyHash}` },
+      ConsistentRead: true,
+    }),
+  );
+  if (named.Item) {
+    return {
+      userId: userId,
+      folder: String(named.Item.folder ?? ""),
+      permissions: readMcpPermissions(named.Item.permissions),
+    };
+  }
+  // A key made before named keys sits in the account's single MCP_KEY row.
+  const legacy = await dynamo.send(
     new GetCommand({
       TableName: AccountsTableName,
       Key: { pk: `ACCOUNT#${userId}`, sk: "MCP_KEY" },
-      // A rotate or revoke must apply to the very next call.
       ConsistentRead: true,
     }),
   );
 
-  return result.Item?.keyHash === hashMcpKey(apiKey)
-    ? { userId: userId, folder: String(result.Item.folder ?? "") }
+  return legacy.Item?.keyHash === keyHash
+    ? {
+        userId: userId,
+        folder: String(legacy.Item.folder ?? ""),
+        permissions: [...DEFAULT_MCP_PERMISSIONS],
+      }
     : null;
 }
 
-/** Builds the per-request server bound to the key's user and folder: everything the web app does
- * except deleting all data, managing folders and the MCP key, and for a folder key, tags and usage. */
+/** Builds the per-request server for the key: the tools its permissions allow. Tags, usage,
+ * account, keys and deleting all data span the whole account, so a folder key gets none. */
 function createServer(
   event: APIGatewayProxyEventV2,
-  userId: string,
-  scope: string,
+  caller: Caller,
 ): McpServer {
   const server = new McpServer({ name: "cheapkb", version: "1.0.0" });
+  const can = (permission: McpPermission): boolean =>
+    caller.permissions.includes(permission);
+  const wholeAccount = !caller.folder;
+  registerReadTools(server, event, caller);
+  if (can("write")) registerWriteTools(server, event, caller);
+  if (can("delete")) registerDeleteTools(server, event, caller);
+  if (wholeAccount) registerAccountTools(server, event, caller);
+  if (wholeAccount && can("admin")) registerAdminTools(server, event, caller);
+
+  return server;
+}
+
+/** Tags, usage and account details, for a key that reaches the whole account. */
+function registerAccountTools(
+  server: McpServer,
+  event: APIGatewayProxyEventV2,
+  caller: Caller,
+): void {
+  server.registerTool(
+    "list_tags",
+    {
+      title: "List tags",
+      description: "List the user's tags with their colors.",
+      inputSchema: z.object({}),
+      annotations: READ_ONLY,
+    },
+    async () =>
+      toToolResult(await listTagsHandler(withUser(event, caller, {}))),
+  );
+  server.registerTool(
+    "get_usage",
+    {
+      title: "Get usage",
+      description:
+        "This month's usage: spend against the plan allowance, storage, and the reset date.",
+      inputSchema: z.object({}),
+      annotations: READ_ONLY,
+    },
+    async () => toToolResult(await usageHandler(withUser(event, caller, {}))),
+  );
+  server.registerTool(
+    "get_account",
+    {
+      title: "Get account",
+      description: "The account's plan, monthly allowance and stored bytes.",
+      inputSchema: z.object({}),
+      annotations: READ_ONLY,
+    },
+    async () => toToolResult(await accountHandler(withUser(event, caller, {}))),
+  );
+  if (caller.permissions.includes("write")) {
+    server.registerTool(
+      "create_tag",
+      {
+        title: "Create tag",
+        description:
+          "Create a tag, or return the existing one with that name. Tags on documents are set with update_document.",
+        inputSchema: z.object({
+          name: z.string(),
+          color: z.enum(TAG_COLORS).optional(),
+        }),
+        annotations: WRITE,
+      },
+      async (args) =>
+        toToolResult(
+          await createTagHandler(
+            withUser(event, caller, { body: JSON.stringify(args) }),
+          ),
+        ),
+    );
+    server.registerTool(
+      "update_tag",
+      {
+        title: "Update tag color",
+        description: "Change a tag's color.",
+        inputSchema: z.object({
+          name: z.string(),
+          color: z.enum(TAG_COLORS),
+        }),
+        annotations: WRITE,
+      },
+      async ({ name, color }) =>
+        toToolResult(
+          await updateTagHandler(
+            withUser(event, caller, {
+              pathParameters: { name: encodeURIComponent(name) },
+              body: JSON.stringify({ color: color }),
+            }),
+          ),
+        ),
+    );
+  }
+  if (caller.permissions.includes("delete")) {
+    server.registerTool(
+      "delete_tag",
+      {
+        title: "Delete tag",
+        description:
+          "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
+        inputSchema: z.object({ name: z.string() }),
+        annotations: DESTRUCTIVE,
+      },
+      async ({ name }) =>
+        toToolResult(
+          await deleteTagHandler(
+            withUser(event, caller, {
+              pathParameters: { name: encodeURIComponent(name) },
+            }),
+          ),
+        ),
+    );
+  }
+}
+
+/** Keys and deleting all data, for an admin key, which always reaches the whole account. */
+function registerAdminTools(
+  server: McpServer,
+  event: APIGatewayProxyEventV2,
+  caller: Caller,
+): void {
+  server.registerTool(
+    "list_keys",
+    {
+      title: "List MCP keys",
+      description:
+        "List the account's MCP keys with their id, name, folder, permissions and creation date. The keys themselves are never shown again.",
+      inputSchema: z.object({}),
+      annotations: READ_ONLY,
+    },
+    async () =>
+      toToolResult(
+        await keyHandler(withUser(event, caller, { method: "GET" })),
+      ),
+  );
+  server.registerTool(
+    "create_key",
+    {
+      title: "Create MCP key",
+      description:
+        "Create an MCP key for another agent. The key is returned once. It can never get a permission this key lacks, and an admin key cannot be limited to a folder. At most 20 keys per account.",
+      inputSchema: z.object({
+        name: z
+          .string()
+          .max(60)
+          .optional()
+          .describe("Label, e.g. the agent's name"),
+        folder: z
+          .string()
+          .optional()
+          .describe(
+            'Limit the key to this folder and below, e.g. "projects/acme"; every folder by default',
+          ),
+        permissions: z
+          .array(z.enum(MCP_PERMISSIONS))
+          .optional()
+          .describe(
+            "What the key may do; read, write and delete by default. Every key can read",
+          ),
+      }),
+      annotations: WRITE,
+    },
+    async (args) =>
+      toToolResult(
+        await keyHandler(
+          withUser(event, caller, {
+            method: "POST",
+            body: JSON.stringify(args),
+          }),
+        ),
+      ),
+  );
+  server.registerTool(
+    "revoke_key",
+    {
+      title: "Revoke MCP key",
+      description:
+        "Revoke an MCP key by its id from list_keys. Agents using it get 401 from the next call, including this one if it revokes itself.",
+      inputSchema: z.object({
+        id: z.string().describe("Key id from list_keys"),
+      }),
+      annotations: DESTRUCTIVE,
+    },
+    async ({ id }) =>
+      toToolResult(
+        await keyHandler(
+          withUser(event, caller, {
+            method: "DELETE",
+            pathParameters: { id: id },
+          }),
+        ),
+      ),
+  );
+  server.registerTool(
+    "delete_all_data",
+    {
+      title: "Delete all data",
+      description:
+        'Permanently delete every document, image, folder and tag in the account and reset storage to 0. MCP keys and usage already spent stay. Cannot be undone. Pass confirm: "delete all data".',
+      inputSchema: z.object({ confirm: z.literal("delete all data") }),
+      annotations: DESTRUCTIVE,
+    },
+    async () =>
+      toToolResult(
+        await resetHandler(withUser(event, caller, { method: "DELETE" })),
+      ),
+  );
+}
+
+/** Deleting documents and folders, for a key with the delete permission. */
+function registerDeleteTools(
+  server: McpServer,
+  event: APIGatewayProxyEventV2,
+  caller: Caller,
+): void {
+  server.registerTool(
+    "delete_document",
+    {
+      title: "Delete document",
+      description:
+        "Permanently delete a document with its file, search data and vectors.",
+      inputSchema: z.object({
+        documentId: z.string().describe("Document id"),
+      }),
+      annotations: DESTRUCTIVE,
+    },
+    async ({ documentId }) =>
+      toToolResult(
+        await deleteHandler(
+          withUser(event, caller, { pathParameters: { id: documentId } }),
+        ),
+      ),
+  );
+  server.registerTool(
+    "delete_folder",
+    {
+      title: "Delete folder",
+      description:
+        "Permanently delete a folder with every document and subfolder in it. Deletion finishes in the background. A key limited to a folder cannot delete that folder itself.",
+      inputSchema: z.object({
+        path: z.string().describe('Folder path, e.g. "projects/acme"'),
+      }),
+      annotations: DESTRUCTIVE,
+    },
+    async ({ path }) =>
+      toToolResult(
+        await foldersHandler(
+          withUser(event, caller, {
+            method: "DELETE",
+            queryStringParameters: { path: path },
+          }),
+        ),
+      ),
+  );
+}
+
+/** Search, list and read, which every key has. */
+function registerReadTools(
+  server: McpServer,
+  event: APIGatewayProxyEventV2,
+  caller: Caller,
+): void {
   server.registerTool(
     "search",
     {
@@ -297,9 +616,7 @@ function createServer(
     async (args) =>
       toToolResult(
         await queryHandler(
-          withUser(event, userId, scope, {
-            body: JSON.stringify(args),
-          }),
+          withUser(event, caller, { body: JSON.stringify(args) }),
         ),
       ),
   );
@@ -320,11 +637,11 @@ function createServer(
       annotations: READ_ONLY,
     },
     async (args) => {
-      const folder = resolveFolder(args.folder, scope);
+      const folder = resolveFolder(args.folder, caller.folder);
       if ("error" in folder) return toolError(folder.error);
       return toToolResult(
         await listHandler(
-          withUser(event, userId, scope, {
+          withUser(event, caller, {
             queryStringParameters: { folder: folder.folder },
           }),
         ),
@@ -345,75 +662,91 @@ function createServer(
     async ({ documentId }) =>
       toToolResult(
         await getHandler(
-          withUser(event, userId, scope, {
-            pathParameters: { id: documentId },
-          }),
+          withUser(event, caller, { pathParameters: { id: documentId } }),
         ),
       ),
   );
+}
+
+/** Adding, editing and moving documents and folders, for a key with the write permission. */
+function registerWriteTools(
+  server: McpServer,
+  event: APIGatewayProxyEventV2,
+  caller: Caller,
+): void {
   server.registerTool(
     "add_document",
     {
       title: "Add document",
       description:
-        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
+        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; use create_upload for larger files. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
       inputSchema: z.object({
-        filename: z
-          .string()
-          .describe('File name with extension, e.g. "notes.md"'),
-        mimeType: z.enum(MIME_TYPES),
-        folder: z
-          .string()
-          .optional()
-          .describe(
-            'Folder path such as "projects/acme"; the top level, or the key\'s folder, by default',
-          ),
+        ...DOCUMENT_FIELDS,
         content: z
           .string()
           .describe("UTF-8 text for text/*, base64 for PDF and images"),
-        title: z.string().optional(),
-        tags: z.array(z.string()).optional(),
-        authors: z.array(z.string().max(100)).max(20).optional(),
-        year: z
-          .number()
-          .int()
-          .min(1000)
-          .max(9999)
-          .optional()
-          .describe("Publication year"),
       }),
       // A file with the same name and type in the same folder replaces the old one.
       annotations: DESTRUCTIVE,
     },
     async (args) => {
-      const folder = resolveFolder(args.folder, scope);
+      const folder = resolveFolder(args.folder, caller.folder);
       if ("error" in folder) return toolError(folder.error);
       return toToolResult(
-        await addDocument(event, userId, scope, {
-          ...args,
-          folder: folder.folder,
-        }),
+        await addDocument(event, caller, { ...args, folder: folder.folder }),
       );
     },
   );
   server.registerTool(
-    "update_document_tags",
+    "create_upload",
     {
-      title: "Update document tags",
+      title: "Create upload",
       description:
-        "Replace a document's tags. Pass the full list; an empty list clears them.",
+        'Start adding a file of any size the web app takes, for an agent that can send HTTP requests. Returns documentId, uploadUrl and uploadFields: POST multipart/form-data to uploadUrl with every uploadFields entry, then the file as the last field named "file", within 15 minutes. Replacing and duplicate rules are those of add_document. Indexing starts when the file lands; check it with get_document.',
       inputSchema: z.object({
-        documentId: z.string().describe("Document id"),
-        tags: z.array(z.string()),
+        ...DOCUMENT_FIELDS,
+        contentSha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional()
+          .describe(
+            "Hex SHA-256 of the file. Refuses content already stored, and storage then rejects any other bytes",
+          ),
       }),
       annotations: DESTRUCTIVE,
     },
-    async ({ documentId, tags }) =>
+    async (args) => {
+      const folder = resolveFolder(args.folder, caller.folder);
+      if ("error" in folder) return toolError(folder.error);
+      return toToolResult(
+        await createUpload(event, caller, { ...args, folder: folder.folder }),
+      );
+    },
+  );
+  server.registerTool(
+    "update_document",
+    {
+      title: "Update document",
+      description:
+        "Replace a document's tags, move it to another folder, or both. Pass the full tag list; an empty list clears them. To move many documents at once use move_documents.",
+      inputSchema: z.object({
+        documentId: z.string().describe("Document id"),
+        tags: z.array(z.string()).optional(),
+        folder: z
+          .string()
+          .optional()
+          .describe(
+            'Folder to move it to, e.g. "projects/acme"; "" is the top level',
+          ),
+      }),
+      annotations: DESTRUCTIVE,
+    },
+    async ({ documentId, tags, folder }) =>
       toToolResult(
         await updateHandler(
-          withUser(event, userId, scope, {
+          withUser(event, caller, {
             pathParameters: { id: documentId },
-            body: JSON.stringify({ tags: tags }),
+            body: JSON.stringify({ tags: tags, folder: folder }),
           }),
         ),
       ),
@@ -432,118 +765,77 @@ function createServer(
     async ({ documentId }) =>
       toToolResult(
         await reindexHandler(
-          withUser(event, userId, scope, {
-            pathParameters: { id: documentId },
+          withUser(event, caller, { pathParameters: { id: documentId } }),
+        ),
+      ),
+  );
+  server.registerTool(
+    "create_folder",
+    {
+      title: "Create folder",
+      description:
+        "Create an empty folder. Folders are paths like S3 prefixes, so adding or moving a document into a path also creates it.",
+      inputSchema: z.object({
+        path: z.string().describe('Folder path, e.g. "projects/acme"'),
+      }),
+      annotations: WRITE,
+    },
+    async ({ path }) =>
+      toToolResult(
+        await foldersHandler(
+          withUser(event, caller, {
+            method: "POST",
+            body: JSON.stringify({ path: path }),
           }),
         ),
       ),
   );
   server.registerTool(
-    "delete_document",
+    "move_documents",
     {
-      title: "Delete document",
+      title: "Move documents",
       description:
-        "Permanently delete a document with its file, search data and vectors.",
+        "Move up to 1000 documents into one folder, keeping their embeddings. The whole move is refused when the folder already holds a file with the same name and type. Moves finish in the background; list_documents shows movingTo until each lands. Documents the key cannot reach are skipped.",
       inputSchema: z.object({
-        documentId: z.string().describe("Document id"),
+        documentIds: z.array(z.string()).min(1).max(1000),
+        to: z
+          .string()
+          .describe('Folder path, e.g. "projects/acme"; "" is the top level'),
       }),
-      annotations: DESTRUCTIVE,
+      annotations: WRITE,
     },
-    async ({ documentId }) =>
+    async ({ documentIds, to }) =>
       toToolResult(
-        await deleteHandler(
-          withUser(event, userId, scope, {
-            pathParameters: { id: documentId },
+        await foldersHandler(
+          withUser(event, caller, {
+            method: "PATCH",
+            body: JSON.stringify({ documentIds: documentIds, to: to }),
           }),
         ),
       ),
   );
-  // Tags and usage are account-wide, so a key limited to one folder does not get them.
-  if (!scope) {
-    server.registerTool(
-      "list_tags",
-      {
-        title: "List tags",
-        description: "List the user's tags with their colors.",
-        inputSchema: z.object({}),
-        annotations: READ_ONLY,
-      },
-      async () =>
-        toToolResult(await listTagsHandler(withUser(event, userId, scope, {}))),
-    );
-    server.registerTool(
-      "create_tag",
-      {
-        title: "Create tag",
-        description:
-          "Create a tag, or return the existing one with that name. Tags on documents are set with update_document_tags.",
-        inputSchema: z.object({
-          name: z.string(),
-          color: z.enum(TAG_COLORS).optional(),
-        }),
-        annotations: WRITE,
-      },
-      async (args) =>
-        toToolResult(
-          await createTagHandler(
-            withUser(event, userId, scope, { body: JSON.stringify(args) }),
-          ),
+  server.registerTool(
+    "move_folder",
+    {
+      title: "Move or rename folder",
+      description:
+        'Move or rename a folder with everything under it, keeping embeddings: from "projects/acme" to "clients/acme". Moves finish in the background. A key limited to a folder cannot move that folder itself.',
+      inputSchema: z.object({
+        from: z.string().describe("Current folder path"),
+        to: z.string().describe("New folder path"),
+      }),
+      annotations: WRITE,
+    },
+    async ({ from, to }) =>
+      toToolResult(
+        await foldersHandler(
+          withUser(event, caller, {
+            method: "PATCH",
+            body: JSON.stringify({ from: from, to: to }),
+          }),
         ),
-    );
-    server.registerTool(
-      "update_tag",
-      {
-        title: "Update tag color",
-        description: "Change a tag's color.",
-        inputSchema: z.object({
-          name: z.string(),
-          color: z.enum(TAG_COLORS),
-        }),
-        annotations: WRITE,
-      },
-      async ({ name, color }) =>
-        toToolResult(
-          await updateTagHandler(
-            withUser(event, userId, scope, {
-              pathParameters: { name: encodeURIComponent(name) },
-              body: JSON.stringify({ color: color }),
-            }),
-          ),
-        ),
-    );
-    server.registerTool(
-      "delete_tag",
-      {
-        title: "Delete tag",
-        description:
-          "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
-        inputSchema: z.object({ name: z.string() }),
-        annotations: DESTRUCTIVE,
-      },
-      async ({ name }) =>
-        toToolResult(
-          await deleteTagHandler(
-            withUser(event, userId, scope, {
-              pathParameters: { name: encodeURIComponent(name) },
-            }),
-          ),
-        ),
-    );
-    server.registerTool(
-      "get_usage",
-      {
-        title: "Get usage",
-        description:
-          "This month's usage: spend against the plan allowance, storage, and the reset date.",
-        inputSchema: z.object({}),
-        annotations: READ_ONLY,
-      },
-      async () =>
-        toToolResult(await usageHandler(withUser(event, userId, scope, {}))),
-    );
-  }
-
-  return server;
+      ),
+  );
 }
 
 /** Picks the folder a tool works in: the one asked for, else the key's own. A folder outside
@@ -585,26 +877,37 @@ function toToolResult(
   };
 }
 
-/** The incoming event as the API handlers see it behind the Shoo authorizer. */
+/** The incoming event as the API handlers see it behind the Shoo authorizer, with the HTTP
+ * method of the route the tool stands for. */
 function withUser(
   event: APIGatewayProxyEventV2,
-  userId: string,
-  scope: string,
+  caller: Caller,
   input: Pick<
     APIGatewayProxyEventV2,
     "body" | "pathParameters" | "queryStringParameters"
-  >,
-): Parameters<typeof listHandler>[0] {
+  > & { method?: string },
+): Parameters<typeof keyHandler>[0] {
+  const { method, ...request } = input;
   // The /mcp request's own query string never reaches a handler.
   return {
     ...event,
     pathParameters: {},
     queryStringParameters: {},
-    ...input,
+    ...request,
     requestContext: {
       ...event.requestContext,
+      http: {
+        ...event.requestContext.http,
+        method: method ?? event.requestContext.http.method,
+      },
       // Each handler holds a folder key to its folder on the same read it acts on.
-      authorizer: { lambda: { userId: userId, folder: scope } },
+      authorizer: {
+        lambda: {
+          userId: caller.userId,
+          folder: caller.folder,
+          permissions: caller.permissions,
+        },
+      },
     },
   };
 }
