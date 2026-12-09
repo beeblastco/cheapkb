@@ -403,10 +403,10 @@ describe("move stage", () => {
     expect(result.batchItemFailures).toEqual([]);
     // The move's own write clears movingTo only while it still names this target.
     expect(edits.editDocument).toHaveBeenCalledTimes(1);
-    expect(edits.editDocument.mock.calls[0].slice(2)).toEqual([
-      "Clients/acme/notes/",
-      "Clients/acme/notes/",
-    ]);
+    expect(edits.editDocument.mock.calls[0][1]).toMatchObject({
+      folder: "Clients/acme/notes/",
+    });
+    expect(edits.editDocument.mock.calls[0][2]).toBe("Clients/acme/notes/");
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 

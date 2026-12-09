@@ -36,12 +36,7 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
       }
       const target = message.to;
       if ((document.folder ?? "") !== target) {
-        const result = await editDocument(
-          document,
-          document.tags ?? null,
-          target,
-          target,
-        );
+        const result = await editDocument(document, { folder: target }, target);
         const status = result.statusCode ?? 500;
         // The move's own write cleared movingTo, and a gone document needs nothing.
         if (status === 404 || status < 400) continue;

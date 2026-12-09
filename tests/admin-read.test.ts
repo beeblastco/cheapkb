@@ -4,7 +4,15 @@ import {
   QueryCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Real signing needs a bucket, a region and any credentials; nothing is sent.
+vi.hoisted(() => {
+  process.env.STORAGE_BUCKET_NAME = "storage-bucket";
+  process.env.AWS_REGION = "us-east-1";
+  process.env.AWS_ACCESS_KEY_ID = "test-key";
+  process.env.AWS_SECRET_ACCESS_KEY = "test-secret";
+});
 
 import { handler as getDocument } from "../functions/admin/get";
 import { handler as listDocuments } from "../functions/admin/list";
@@ -89,6 +97,9 @@ describe("document read APIs", () => {
           sk: "META",
           userId: "owner",
           title: "Document",
+          status: "EMBEDDED",
+          sourceKey: "raw/doc-1/page.html",
+          mimeType: "text/html",
         },
       });
       dynamoMock.on(QueryCommand).resolves({
@@ -107,7 +118,10 @@ describe("document read APIs", () => {
       });
 
       const response = await getDocument(
-        apiEvent({ pathParameters: { id: "doc-1" } }),
+        apiEvent({
+          pathParameters: { id: "doc-1" },
+          queryStringParameters: { file: "1" },
+        }),
       );
       const body = JSON.parse(response.body!);
 
@@ -122,6 +136,42 @@ describe("document read APIs", () => {
           status: "EMBEDDED",
         },
       ]);
+      const fileUrl = new URL(body.fileUrl);
+      expect(fileUrl.hostname).toBe(
+        "storage-bucket.s3.us-east-1.amazonaws.com",
+      );
+      expect(fileUrl.pathname).toBe("/raw/doc-1/page.html");
+      expect(fileUrl.searchParams.get("X-Amz-Expires")).toBe("300");
+      // Stored HTML must never run as a page on the storage origin.
+      expect(fileUrl.searchParams.get("response-content-type")).toBe(
+        "text/plain; charset=utf-8",
+      );
+    });
+
+    it.each([
+      ["a request that did not ask for it", "EMBEDDED", undefined],
+      ["a document being deleted", "DELETING", { file: "1" }],
+    ])("gives no file link to %s", async (_, status, query) => {
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          status: status,
+          sourceKey: "raw/doc-1/notes.pdf",
+          mimeType: "application/pdf",
+        },
+      });
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+      const response = await getDocument(
+        apiEvent({
+          pathParameters: { id: "doc-1" },
+          queryStringParameters: query,
+        }),
+      );
+
+      expect(JSON.parse(response.body!).fileUrl).toBeNull();
     });
 
     it("follows chunk query pages past the first 1 MB", async () => {

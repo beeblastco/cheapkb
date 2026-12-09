@@ -148,10 +148,15 @@ paths:
   /documents/{id}:
     get:
       operationId: getDocument
-      summary: Get a single document with chunk details
+      summary: Get a single document with chunk details and, on request, a short-lived file link
       tags: [documents]
       parameters:
         - { $ref: "#/components/parameters/DocumentId" }
+        - name: file
+          in: query
+          required: false
+          description: Pass 1 to include fileUrl
+          schema: { type: string, enum: ["1"] }
       responses:
         "200":
           description: Document with chunks
@@ -168,7 +173,7 @@ paths:
           $ref: "#/components/responses/NotFound"
     patch:
       operationId: updateDocument
-      summary: Update document tags or move it to another folder, in metadata and vectors
+      summary: Rename a document, update its tags or move it to another folder, in metadata and vectors
       description: Limited to 20 per hour per user. A move re-puts every vector with the same embedding and the new folder.
       tags: [documents]
       parameters:
@@ -1023,6 +1028,10 @@ components:
           items: { $ref: "#/components/schemas/ChunkSummary" }
         chunkCount:
           type: integer
+        fileUrl:
+          type: string
+          nullable: true
+          description: Link to the stored file, signed for 5 minutes, only when the request passes file=1. PDF, images, plain text and Markdown keep their type; anything else is served as plain text. Null otherwise, while the document is being deleted, or with no stored file.
 
     ChunkSummary:
       type: object
@@ -1045,7 +1054,13 @@ components:
       anyOf:
         - required: [tags]
         - required: [folder]
+        - required: [title]
       properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Trimmed. Changes the title search results show, not the file name.
         folder:
           $ref: "#/components/schemas/FolderPath"
         tags:
@@ -1057,10 +1072,13 @@ components:
 
     DocumentUpdateResponse:
       type: object
-      required: [documentId, tags, folder, updatedVectors, updatedAt]
+      required: [documentId, title, tags, folder, updatedVectors, updatedAt]
       properties:
         documentId:
           type: string
+        title:
+          type: string
+          nullable: true
         folder:
           type: string
         tags:

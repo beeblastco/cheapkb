@@ -1,3 +1,5 @@
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type {
   APIGatewayProxyEventV2WithLambdaAuthorizer,
   APIGatewayProxyStructuredResultV2,
@@ -12,9 +14,25 @@ import {
   listDocumentChunkItems,
 } from "../utils";
 
+const s3 = new S3Client({});
 const TableName = process.env.TABLE_NAME!;
+const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
+// Long enough to open a preview, short enough that a leaked link soon stops working.
+const FILE_URL_TTL_SECONDS = 300;
+// The upload's allowed types, which the browser renders as themselves. Files stored before
+// that list, HTML included, read as plain text.
+const INLINE_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/markdown",
+  "text/plain",
+]);
 
-/** GET /documents/{id}: returns one owned document and its chunk statuses. */
+/** GET /documents/{id}: returns one owned document and its chunk statuses; with ?file=1,
+ * also a short-lived link to its stored file that the web app previews. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
     userId: string;
@@ -49,6 +67,26 @@ export async function handler(
     dynamo,
     TableName,
   );
+  const mimeType = doc.mimeType ?? "";
+  // Only the web preview asks, so agents polling get_document never carry a file link.
+  const fileUrl =
+    event.queryStringParameters?.file === "1" &&
+    doc.sourceKey &&
+    doc.status !== "DELETING"
+      ? await getSignedUrl(
+          s3,
+          new GetObjectCommand({
+            Bucket: StorageBucketName,
+            Key: doc.sourceKey,
+            ResponseContentDisposition: "inline",
+            ResponseContentType: INLINE_MIME_TYPES.has(mimeType)
+              ? mimeType
+              : "text/plain; charset=utf-8",
+          }),
+          { expiresIn: FILE_URL_TTL_SECONDS },
+        )
+      : null;
+
   return {
     statusCode: 200,
     headers: { "Content-Type": "application/json" },
@@ -76,6 +114,7 @@ export async function handler(
         status: c.status,
       })),
       chunkCount: chunkItems.length,
+      fileUrl: fileUrl,
     }),
   };
 }
