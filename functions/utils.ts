@@ -1271,15 +1271,17 @@ export function isDocumentInFlight(
   return nowMs - Date.parse(String(item.updatedAt ?? "")) < windowMs;
 }
 
-/** Whether the caller owns the row and it sits in their key's folder ("" for the whole account).
- * A row outside answers as not found, so a folder key never learns of the rest. */
+/** Whether the caller owns the row and it sits, and any queued move keeps it, in their key's
+ * folder ("" for the whole account). A row outside answers as not found. */
 export function isOwnedInScope(
   document: DocumentRow | null | undefined,
   userId: string,
   scope: string,
 ): document is DocumentRow {
   return (
-    document?.userId === userId && (document.folder ?? "").startsWith(scope)
+    document?.userId === userId &&
+    (document.folder ?? "").startsWith(scope) &&
+    (document.movingTo ?? scope).startsWith(scope)
   );
 }
 

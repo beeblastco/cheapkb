@@ -291,16 +291,24 @@ describe("MCP", () => {
     dynamoMock.on(QueryCommand).resolves({
       Items: [
         { pk: "DOC#doc_in", userId: "owner", folder: "Projects/acme/x/" },
+        { pk: "DOC#doc_leaving", userId: "owner", folder: "Projects/acme/x/" },
         { pk: "DOC#doc_other", userId: "owner", folder: "Other/" },
         { pk: "DOC#doc_top", userId: "owner" },
       ],
     });
-    // doc_moved's vectors still say the key's folder, but its row has moved out.
+    // doc_moved's vectors still say the key's folder, but its row has moved out, and
+    // doc_leaving is queued to move out.
     dynamoMock.on(BatchGetCommand).resolves({
       Responses: {
         meta: [
           {
             pk: "DOC#doc_in",
+            userId: "owner",
+            folder: "Projects/acme/x/",
+            movingTo: "Projects/acme/y/",
+          },
+          {
+            pk: "DOC#doc_leaving",
             userId: "owner",
             folder: "Projects/acme/x/",
             movingTo: "Private/plans/",
@@ -312,7 +320,7 @@ describe("MCP", () => {
     dynamoMock.on(PutCommand).resolves({});
     bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 11));
     vectorsMock.on(QueryVectorsCommand).resolves({
-      vectors: ["doc_in", "doc_moved"].map((documentId) => ({
+      vectors: ["doc_in", "doc_leaving", "doc_moved"].map((documentId) => ({
         key: `${documentId}#0`,
         distance: 0.1,
         metadata: { documentId: documentId, folder: "Projects/acme/x/" },
@@ -383,8 +391,9 @@ describe("MCP", () => {
     const { documents } = JSON.parse(
       (listed.content as Array<{ text: string }>)[0].text,
     ) as { documents: Array<{ documentId: string; movingTo: unknown }> };
-    // Where doc_in is going lies outside the key's folder, so the list does not say.
-    expect(documents).toMatchObject([{ documentId: "doc_in", movingTo: null }]);
+    expect(documents).toMatchObject([
+      { documentId: "doc_in", movingTo: "Projects/acme/y/" },
+    ]);
   });
 
   it("routes each folder tool to its folder action", async () => {

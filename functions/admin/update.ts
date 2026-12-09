@@ -145,7 +145,7 @@ export async function handler(
     });
   }
 
-  return editDocument(document, edit);
+  return editDocument(document, edit, undefined, scope);
 }
 
 /** Sets title, tags and folder in META, the name row and every vector under the edit lease,
@@ -154,6 +154,7 @@ export async function editDocument(
   document: DocumentRow,
   changes: Partial<Edit>,
   movingTo?: string,
+  scope = "",
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const edit: Edit = { ...storedEdit(document), ...changes };
   const { folder, tags, title } = edit;
@@ -191,7 +192,7 @@ export async function editDocument(
   }
   // Held across propagation to serialize edits: a revision check alone lets one
   // that read mid-propagation pass and split chunks between two edits' tags.
-  const lease = await acquireLease(document, document.userId);
+  const lease = await acquireLease(document, document.userId, scope);
   if (!lease) {
     return json(409, { error: "Document changed while updating; retry" });
   }
@@ -252,11 +253,12 @@ export async function editDocument(
   }
 }
 
-/** Returns the lease, or null if it was not taken. updatedAt doubles as the
- * revision token and the lease timestamp. */
+/** Returns the lease, or null if it was not taken or a folder key's document left its folder.
+ * updatedAt doubles as the revision token and the lease timestamp. */
 async function acquireLease(
   document: DocumentRow,
   userId: string,
+  scope: string,
 ): Promise<Lease | null> {
   // Taking over an expired lease must not restore UPDATING as a real status;
   // the dead handler recorded what it displaced.
@@ -278,7 +280,7 @@ async function acquireLease(
           "SET #s = :updating, previousStatus = :restoreTo, updatedAt = :now",
         // A pending replacement deletes chunks and vectors when it lands, so it
         // must not run under an edit; reserveReplacement refuses UPDATING likewise.
-        ConditionExpression: `userId = :userId AND #s = :expected AND ${revisionMatches} AND (attribute_not_exists(replacementToken) OR attribute_not_exists(replacementExpiresAt) OR replacementExpiresAt < :replacementCutoff)`,
+        ConditionExpression: `userId = :userId AND #s = :expected AND ${revisionMatches} AND (attribute_not_exists(replacementToken) OR attribute_not_exists(replacementExpiresAt) OR replacementExpiresAt < :replacementCutoff)${scope ? " AND begins_with(folder, :scope) AND (attribute_not_exists(movingTo) OR begins_with(movingTo, :scope))" : ""}`,
         ExpressionAttributeNames: { "#s": "status" },
         ExpressionAttributeValues: {
           ":updating": UPDATING_STATUS,
@@ -289,6 +291,7 @@ async function acquireLease(
           ).toISOString(),
           ":userId": userId,
           ":expected": document.status,
+          ...(scope ? { ":scope": scope } : {}),
           ...(document.updatedAt ? { ":revision": document.updatedAt } : {}),
         },
       }),
