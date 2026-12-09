@@ -211,13 +211,16 @@ function TextFile({
   if (!loaded) return <PreviewNote text="Loading…" />;
   const { Markdown, text } = loaded;
 
-  return Markdown ? (
-    <div className="text-foreground [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:font-mono [&_code]:text-sm [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:font-semibold [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-black/40 [&_pre]:p-3 [&>*]:my-3 [&_ul]:list-disc [&_ul]:pl-5">
-      <Markdown>{text}</Markdown>
+  // Dark ink on a white page, like the PDF pages, so it reads clearly over the blur.
+  return (
+    <div className="rounded-sm bg-white p-6 text-black shadow-lg sm:px-10 sm:py-8">
+      {Markdown ? (
+        <div className="[&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-black/20 [&_blockquote]:pl-3 [&_blockquote]:text-black/60 [&_code]:font-mono [&_code]:text-sm [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:font-semibold [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-black/5 [&_pre]:p-3 [&>*]:my-3 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_ul]:list-disc [&_ul]:pl-5">
+          <Markdown>{text}</Markdown>
+        </div>
+      ) : (
+        <pre className="font-mono text-sm whitespace-pre-wrap">{text}</pre>
+      )}
     </div>
-  ) : (
-    <pre className="font-mono text-sm whitespace-pre-wrap text-foreground">
-      {text}
-    </pre>
   );
 }
