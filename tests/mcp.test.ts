@@ -8,6 +8,7 @@ import {
 } from "@aws-sdk/client-s3vectors";
 import {
   BatchGetCommand,
+  BatchWriteCommand,
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -48,6 +49,7 @@ vi.mock("@aws-sdk/s3-presigned-post", () => ({
 
 import { handler as mcp } from "../functions/mcp/index";
 import { handler as mcpKey } from "../functions/mcp/key";
+import { hashMcpKey } from "../functions/utils";
 import { apiEvent, bedrockEmbeddings } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -66,17 +68,66 @@ describe("MCP", () => {
     vi.unstubAllGlobals();
   });
 
-  it("issues a key whose hash, not the key, is stored for the caller", async () => {
+  it("issues a named key whose hash, not the key, is stored for the caller", async () => {
     const apiKey = await issueKey();
 
     const item = dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
     expect(apiKey).toMatch(/^ckb_/);
-    expect(item).toMatchObject({ pk: "ACCOUNT#owner", sk: "MCP_KEY" });
-    expect(item.keyHash).not.toBe(apiKey);
+    expect(item).toEqual({
+      pk: "ACCOUNT#owner",
+      sk: `MCP_KEY#${hashMcpKey(apiKey)}`,
+      name: "Agent key",
+      folder: "",
+      permissions: ["read", "write", "delete"],
+      createdAt: expect.any(String),
+    });
+    expect(JSON.stringify(item)).not.toContain(apiKey.slice(-43));
   });
 
-  it("rejects a key that does not match the stored hash", async () => {
-    dynamoMock.on(GetCommand).resolves({ Item: { keyHash: "rotated" } });
+  it("refuses a key that would outgrow its caller or the account", async () => {
+    const asCaller = (
+      lambda: Record<string, unknown>,
+      body: unknown,
+    ): ReturnType<typeof apiEvent> =>
+      apiEvent({
+        body: JSON.stringify(body),
+        requestContext: {
+          ...POST_CONTEXT,
+          authorizer: { lambda: { userId: "owner", ...lambda } },
+        },
+      });
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+    const fromFolderKey = await mcpKey(asCaller({ folder: "a/" }, {}));
+    const adminInFolder = await mcpKey(
+      asCaller({}, { folder: "a", permissions: ["admin"] }),
+    );
+    const escalated = await mcpKey(
+      asCaller(
+        { permissions: ["read", "admin"] },
+        { permissions: ["read", "write"] },
+      ),
+    );
+    dynamoMock.on(QueryCommand).resolves({
+      Items: Array.from({ length: 20 }, (_, index) => ({
+        sk: `MCP_KEY#${index}`,
+      })),
+    });
+    const overLimit = await mcpKey(asCaller({}, {}));
+
+    expect(
+      [fromFolderKey, adminInFolder, escalated, overLimit].map(
+        (response) => response.statusCode,
+      ),
+    ).toEqual([403, 400, 403, 409]);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  it("rejects a key that matches neither a named key nor the default key", async () => {
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
+      .resolves({ Item: { keyHash: "rotated" } });
 
     const response = await lambdaFetch(
       new Request(MCP_URL, {
@@ -90,7 +141,7 @@ describe("MCP", () => {
   });
 
   it("refuses a listen stream a buffered Lambda could only hold until timeout", async () => {
-    const apiKey = await trustIssuedKey();
+    const apiKey = await trustKey({});
 
     const response = await lambdaFetch(
       new Request(MCP_URL, {
@@ -107,15 +158,15 @@ describe("MCP", () => {
   });
 
   it("refuses a 2025-era client, since only 2026-07-28 is served", async () => {
-    const apiKey = await trustIssuedKey();
+    const apiKey = await trustKey({});
 
     await expect(connect(apiKey, "2025-11-25")).rejects.toThrow(
       /Unsupported protocol version/,
     );
   });
 
-  it("serves a 2026-07-28 client: lists and adds the caller's documents", async () => {
-    const apiKey = await trustIssuedKey();
+  it("serves a 2026-07-28 client on a key made before named keys: lists and adds the caller's documents", async () => {
+    const apiKey = await trustDefaultKey();
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(TransactWriteCommand).resolves({});
     const storage = vi
@@ -141,20 +192,27 @@ describe("MCP", () => {
     });
     await client.close();
 
+    // The default key keeps what it always had: everything but admin.
     expect(tools.map((tool) => tool.name)).toEqual([
       "search",
       "list_documents",
       "get_document",
       "add_document",
-      "update_document_tags",
+      "create_upload",
+      "update_document",
       "rename_document",
       "reindex_document",
+      "create_folder",
+      "move_documents",
+      "move_folder",
       "delete_document",
+      "delete_folder",
       "list_tags",
+      "get_usage",
+      "get_account",
       "create_tag",
       "update_tag",
       "delete_tag",
-      "get_usage",
     ]);
     expect(tools.every((tool) => tool.inputSchema.type === "object")).toBe(
       true,
@@ -185,7 +243,7 @@ describe("MCP", () => {
   });
 
   it("searches by an image alone, scoped to the key's user", async () => {
-    const apiKey = await trustIssuedKey();
+    const apiKey = await trustKey({});
     dynamoMock.on(PutCommand).resolves({});
     bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 11));
     vectorsMock.on(QueryVectorsCommand).resolves({ vectors: [] });
@@ -224,12 +282,7 @@ describe("MCP", () => {
   });
 
   it("keeps a folder key inside its folder on search, read, add and list, by the rows, without account-wide tools", async () => {
-    const apiKey = await trustIssuedKey();
-    const { keyHash } =
-      dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
-    dynamoMock
-      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
-      .resolves({ Item: { keyHash: keyHash, folder: "Projects/acme/" } });
+    const apiKey = await trustKey({ folder: "Projects/acme/" });
     dynamoMock
       .on(GetCommand, { Key: { pk: "DOC#doc_other", sk: "META" } })
       .resolves({
@@ -238,16 +291,24 @@ describe("MCP", () => {
     dynamoMock.on(QueryCommand).resolves({
       Items: [
         { pk: "DOC#doc_in", userId: "owner", folder: "Projects/acme/x/" },
+        { pk: "DOC#doc_leaving", userId: "owner", folder: "Projects/acme/x/" },
         { pk: "DOC#doc_other", userId: "owner", folder: "Other/" },
         { pk: "DOC#doc_top", userId: "owner" },
       ],
     });
-    // doc_moved's vectors still say the key's folder, but its row has moved out.
+    // doc_moved's vectors still say the key's folder, but its row has moved out, and
+    // doc_leaving is queued to move out.
     dynamoMock.on(BatchGetCommand).resolves({
       Responses: {
         meta: [
           {
             pk: "DOC#doc_in",
+            userId: "owner",
+            folder: "Projects/acme/x/",
+            movingTo: "Projects/acme/y/",
+          },
+          {
+            pk: "DOC#doc_leaving",
             userId: "owner",
             folder: "Projects/acme/x/",
             movingTo: "Private/plans/",
@@ -259,7 +320,7 @@ describe("MCP", () => {
     dynamoMock.on(PutCommand).resolves({});
     bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 11));
     vectorsMock.on(QueryVectorsCommand).resolves({
-      vectors: ["doc_in", "doc_moved"].map((documentId) => ({
+      vectors: ["doc_in", "doc_leaving", "doc_moved"].map((documentId) => ({
         key: `${documentId}#0`,
         distance: 0.1,
         metadata: { documentId: documentId, folder: "Projects/acme/x/" },
@@ -294,16 +355,21 @@ describe("MCP", () => {
     });
     await client.close();
 
-    // Tags and usage span the whole account, so the folder key does not list them.
+    // Tags, usage, account and keys span the whole account, so the folder key does not list them.
     expect(tools.map((tool) => tool.name)).toEqual([
       "search",
       "list_documents",
       "get_document",
       "add_document",
-      "update_document_tags",
+      "create_upload",
+      "update_document",
       "rename_document",
       "reindex_document",
+      "create_folder",
+      "move_documents",
+      "move_folder",
       "delete_document",
+      "delete_folder",
     ]);
     expect(
       vectorsMock.commandCalls(QueryVectorsCommand).at(-1)!.args[0].input
@@ -325,12 +391,162 @@ describe("MCP", () => {
     const { documents } = JSON.parse(
       (listed.content as Array<{ text: string }>)[0].text,
     ) as { documents: Array<{ documentId: string; movingTo: unknown }> };
-    // Where doc_in is going lies outside the key's folder, so the list does not say.
-    expect(documents).toMatchObject([{ documentId: "doc_in", movingTo: null }]);
+    expect(documents).toMatchObject([
+      { documentId: "doc_in", movingTo: "Projects/acme/y/" },
+    ]);
+  });
+
+  it("routes each folder tool to its folder action", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: [] } });
+    dynamoMock.on(BatchWriteCommand).resolves({});
+    const client = await connect(apiKey, "2026-07-28");
+
+    const results = [
+      await client.callTool({
+        name: "create_folder",
+        arguments: { path: "projects/acme" },
+      }),
+      await client.callTool({
+        name: "move_folder",
+        arguments: { from: "projects/acme", to: "clients/acme" },
+      }),
+      await client.callTool({
+        name: "move_documents",
+        arguments: { documentIds: ["doc_gone"], to: "clients/acme" },
+      }),
+      await client.callTool({
+        name: "delete_folder",
+        arguments: { path: "clients/acme" },
+      }),
+    ];
+    await client.close();
+
+    // Each body is the one only its own method's branch returns.
+    expect(
+      results.map((result) =>
+        JSON.parse((result.content as Array<{ text: string }>)[0].text),
+      ),
+    ).toEqual([
+      { folder: "projects/acme/" },
+      { folder: "clients/acme/", movingDocuments: 0 },
+      { folder: "clients/acme/", movingDocuments: 0 },
+      { folder: "clients/acme/", deletingDocuments: 0 },
+    ]);
+  });
+
+  it("lists only what a read-only key may do and refuses the rest", async () => {
+    // A named key row without permissions reads only; only the pre-named-keys row gets more.
+    const apiKey = await trustKey({ permissions: undefined });
+    const client = await connect(apiKey, "2026-07-28");
+
+    const { tools } = await client.listTools();
+    const deleted = client.callTool({
+      name: "delete_document",
+      arguments: { documentId: "doc_1" },
+    });
+    // A tool the key lacks is not listed, so calling it is an unknown tool.
+    await expect(deleted).rejects.toThrow(/Tool delete_document not found/);
+    await client.close();
+
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "search",
+      "list_documents",
+      "get_document",
+      "list_tags",
+      "get_usage",
+      "get_account",
+    ]);
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it("keeps delete all data off an admin key without delete", async () => {
+    const apiKey = await trustKey({ permissions: ["read", "admin"] });
+    const client = await connect(apiKey, "2026-07-28");
+
+    const { tools } = await client.listTools();
+    await client.close();
+
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "search",
+      "list_documents",
+      "get_document",
+      "list_tags",
+      "get_usage",
+      "get_account",
+      "list_keys",
+      "create_key",
+      "revoke_key",
+    ]);
+  });
+
+  it("lets an admin key make narrower keys, revoke keys and delete all data only when confirmed", async () => {
+    const apiKey = await trustKey({ permissions: ["read", "delete", "admin"] });
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(DeleteCommand).resolves({});
+    const client = await connect(apiKey, "2026-07-28");
+
+    const { tools } = await client.listTools();
+    const escalated = await client.callTool({
+      name: "create_key",
+      arguments: { permissions: ["read", "write"] },
+    });
+    const created = await client.callTool({
+      name: "create_key",
+      // No permissions asked: the default narrows to what this admin key holds.
+      arguments: { name: "Tracy", folder: "projects" },
+    });
+    const unconfirmed = await client.callTool({
+      name: "delete_all_data",
+      arguments: { confirm: "yes" },
+    });
+    const revoked = await client.callTool({
+      name: "revoke_key",
+      arguments: { id: "default" },
+    });
+    await client.close();
+
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "search",
+      "list_documents",
+      "get_document",
+      "delete_document",
+      "delete_folder",
+      "list_tags",
+      "get_usage",
+      "get_account",
+      "delete_tag",
+      "list_keys",
+      "create_key",
+      "revoke_key",
+      "delete_all_data",
+    ]);
+    expect(escalated.isError).toBe(true);
+    expect(created.isError).toBe(false);
+    expect(
+      dynamoMock.commandCalls(PutCommand).at(-1)!.args[0].input.Item,
+    ).toMatchObject({
+      name: "Tracy",
+      folder: "projects/",
+      permissions: ["read", "delete"],
+    });
+    // One key from the setup and one from create_key; the refused one wrote nothing.
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(2);
+    expect(unconfirmed.isError).toBe(true);
+    expect(
+      dynamoMock
+        .commandCalls(QueryCommand)
+        .filter((call) => call.args[0].input.IndexName === "GSI2"),
+    ).toHaveLength(0);
+    expect(revoked.isError).toBe(false);
+    expect(dynamoMock.commandCalls(DeleteCommand)[0].args[0].input.Key).toEqual(
+      { pk: "ACCOUNT#owner", sk: "MCP_KEY" },
+    );
   });
 
   it("refuses to delete another user's document", async () => {
-    const apiKey = await trustIssuedKey();
+    const apiKey = await trustKey({});
     dynamoMock
       .on(GetCommand, { Key: { pk: "DOC#doc_other", sk: "META" } })
       .resolves({ Item: { documentId: "doc_other", userId: "someone-else" } });
@@ -348,7 +564,7 @@ describe("MCP", () => {
   });
 
   it("refuses empty or non-base64 content before reserving the filename", async () => {
-    const apiKey = await trustIssuedKey();
+    const apiKey = await trustKey({});
     const client = await connect(apiKey, "2026-07-28");
 
     const empty = await client.callTool({
@@ -394,6 +610,7 @@ async function connect(apiKey: string, version: string): Promise<Client> {
 
 /** Creates an MCP key for the test user through the key route and returns it. */
 async function issueKey(): Promise<string> {
+  dynamoMock.on(QueryCommand).resolves({ Items: [] });
   const response = await mcpKey(apiEvent({ requestContext: POST_CONTEXT }));
   expect(response.statusCode).toBe(201);
 
@@ -422,15 +639,25 @@ async function lambdaFetch(request: Request): Promise<Response> {
   });
 }
 
-/** Issues a key and makes the key row read return its hash, so the key verifies. */
-async function trustIssuedKey(): Promise<string> {
+/** Issues a key and makes the account's single pre-named-keys row hold its hash. */
+async function trustDefaultKey(): Promise<string> {
   const apiKey = await issueKey();
-  const { keyHash } =
-    dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
   dynamoMock.on(GetCommand).resolves({});
   dynamoMock
     .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
-    .resolves({ Item: { keyHash: keyHash } });
+    .resolves({ Item: { keyHash: hashMcpKey(apiKey) } });
+
+  return apiKey;
+}
+
+/** Issues a key and makes its row read return the stored item with these fields changed. */
+async function trustKey(fields: Record<string, unknown>): Promise<string> {
+  const apiKey = await issueKey();
+  const item = dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
+  dynamoMock.on(GetCommand).resolves({});
+  dynamoMock
+    .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: item.sk } })
+    .resolves({ Item: { ...item, ...fields } });
 
   return apiKey;
 }

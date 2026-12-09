@@ -60,7 +60,8 @@ export async function handler(
     // Kept in the index's newest-first order; BatchGet answers in any order.
     items = items
       .map((doc) => rows.get(docId(doc.pk)))
-      .filter((doc) => isOwnedInScope(doc, userId, folder));
+      .filter((doc) => isOwnedInScope(doc, userId, scope))
+      .filter((doc) => (doc.folder ?? "").startsWith(folder));
   }
 
   const nowMs = Date.now();
@@ -68,8 +69,7 @@ export async function handler(
     documentId: docId(doc.pk),
     filename: doc.filename,
     folder: doc.folder ?? "",
-    // A folder key never learns a path outside its folder, even where a document is going.
-    movingTo: doc.movingTo?.startsWith(scope) ? doc.movingTo : null,
+    movingTo: doc.movingTo ?? null,
     title: doc.title,
     status: doc.status,
     userId: doc.userId,

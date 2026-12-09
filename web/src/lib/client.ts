@@ -6,6 +6,8 @@ import {
   DEFAULT_TAG_COLOR,
   TAG_COLORS,
   type Document,
+  type McpKey,
+  type McpPermission,
   type ShooIdentity,
   type Tag,
   type TagColor,
@@ -120,6 +122,17 @@ export async function createFolder(token: string, path: string): Promise<void> {
   await apiCall(token, "POST", "/folders", { path: path });
 }
 
+/** Creates a named MCP key limited to a folder ("" for every folder) with these permissions.
+ * Other keys keep working. The key itself is only returned here. */
+export async function createMcpKey(
+  token: string,
+  input: { name: string; folder: string; permissions: McpPermission[] },
+): Promise<McpKey & { apiKey: string }> {
+  const data = await apiCall(token, "POST", "/account/mcp-keys", input);
+
+  return data as unknown as McpKey & { apiKey: string };
+}
+
 export async function createTag(
   token: string,
   name: string,
@@ -163,19 +176,6 @@ export async function extractMetadata(
   }
 }
 
-/** Returns when the caller's MCP key was created, or null when there is none, and the
- * folder it is limited to ("" for every folder). */
-export async function getMcpKey(
-  token: string,
-): Promise<{ createdAt: string | null; folder: string }> {
-  const data = await apiCall(token, "GET", "/account/mcp-key");
-
-  return {
-    createdAt: typeof data.createdAt === "string" ? data.createdAt : null,
-    folder: typeof data.folder === "string" ? data.folder : "",
-  };
-}
-
 export async function getUsageSummary(token: string): Promise<UsageSummary> {
   const data = await apiCall(token, "GET", "/account/usage");
 
@@ -201,6 +201,13 @@ export async function handleSignInCallback(): Promise<boolean> {
     window.history.replaceState(null, "", "/");
     throw new Error("Sign-in expired. Please sign in again.");
   }
+}
+
+/** The caller's MCP keys, oldest first. */
+export async function listMcpKeys(token: string): Promise<McpKey[]> {
+  const data = await apiCall(token, "GET", "/account/mcp-keys");
+
+  return Array.isArray(data.keys) ? (data.keys as McpKey[]) : [];
 }
 
 export async function listTags(token: string): Promise<Tag[]> {
@@ -238,21 +245,8 @@ export async function renameDocument(
   };
 }
 
-export async function revokeMcpKey(token: string): Promise<void> {
-  await apiCall(token, "DELETE", "/account/mcp-key");
-}
-
-/** Creates the caller's MCP key limited to a folder ("" for every folder), replacing any
- * previous one. The key is only returned here. */
-export async function rotateMcpKey(
-  token: string,
-  folder: string,
-): Promise<{ apiKey: string; createdAt: string }> {
-  const data = await apiCall(token, "POST", "/account/mcp-key", {
-    folder: folder,
-  });
-
-  return { apiKey: String(data.apiKey), createdAt: String(data.createdAt) };
+export async function revokeMcpKey(token: string, id: string): Promise<void> {
+  await apiCall(token, "DELETE", `/account/mcp-keys/${encodeURIComponent(id)}`);
 }
 
 /**

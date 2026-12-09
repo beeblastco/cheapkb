@@ -241,6 +241,42 @@ describe("document deletion", () => {
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });
 
+  it("answers a folder key as not found once the document is queued to leave its folder", async () => {
+    const leaving = {
+      pk: "DOC#doc-1",
+      userId: "owner",
+      folder: "Projects/acme/",
+      movingTo: "Private/",
+    };
+    const asKey = apiEvent({
+      pathParameters: { id: "doc-1" },
+      requestContext: {
+        ...apiEvent().requestContext,
+        authorizer: { lambda: { userId: "owner", folder: "Projects/acme/" } },
+      },
+    });
+    dynamoMock.on(GetCommand).resolves({ Item: leaving });
+
+    const queuedBefore = await handler(asKey);
+
+    // The move is queued between the read and the DELETING mark.
+    dynamoMock
+      .on(GetCommand)
+      .resolvesOnce({ Item: { ...leaving, movingTo: undefined } })
+      .resolves({ Item: leaving });
+    dynamoMock.on(UpdateCommand).rejects(
+      new ConditionalCheckFailedException({
+        message: "moved out",
+        $metadata: {},
+      }),
+    );
+    const queuedDuring = await handler(asKey);
+
+    expect(queuedBefore.statusCode).toBe(404);
+    expect(queuedDuring.statusCode).toBe(404);
+    expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+
   it("names the failed step without echoing the AWS error", async () => {
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(UpdateCommand).resolves({});

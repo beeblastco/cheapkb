@@ -412,7 +412,7 @@ paths:
     post:
       operationId: createFolder
       summary: Create an empty folder
-      description: Folders with documents exist through their documents; this keeps an empty one. Folder changes are limited to 60 per hour per user.
+      description: Folders with documents exist through their documents; this keeps an empty one. Folder changes are limited to 60 per hour per user. Through a folder-limited MCP key, every folder route works only inside the key's folder and cannot move or delete that folder itself (403).
       tags: [documents]
       requestBody:
         required: true
@@ -441,7 +441,7 @@ paths:
     patch:
       operationId: moveFolder
       summary: Move or rename a folder with everything under it, or move chosen documents into a folder
-      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. An agent key limited to a renamed folder stays on the old path; make a new key for the new one. A rename that would make a path longer than 512 bytes is refused with 400.
+      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. An agent key limited to a renamed folder stays on the old path; make a new key for the new one. Through a folder-limited MCP key, documents outside its folder are skipped. A rename that would make a path longer than 512 bytes is refused with 400.
       tags: [documents]
       requestBody:
         required: true
@@ -509,33 +509,31 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
-  /account/mcp-key:
+  /account/mcp-keys:
     get:
-      operationId: getMcpKey
-      summary: Get when the caller's MCP key was created and the folder it is limited to
+      operationId: listMcpKeys
+      summary: List the caller's MCP keys, oldest first
+      description: Keys are never shown again after they are created. The key an account had before named keys lists as "Default key" with id "default".
       tags: [account]
       responses:
         "200":
-          description: Creation time, or null when no key exists
+          description: Keys
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  createdAt: { type: string, format: date-time, nullable: true }
-                  folder:
-                    {
-                      type: string,
-                      description: '"" when the key reaches every folder',
-                    }
+                  keys:
+                    type: array
+                    items: { $ref: "#/components/schemas/McpKey" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
     post:
-      operationId: rotateMcpKey
-      summary: Create the caller's MCP key, replacing any previous one
-      description: The key is returned once. Only its SHA-256 hash is stored. A key made with a folder can only search, list, add, read, retag, reindex and delete inside that folder and its subfolders.
+      operationId: createMcpKey
+      summary: Create a named MCP key with a folder and permissions
+      description: The key is returned once. Only its SHA-256 hash is stored. Other keys keep working. A key made with a folder works only inside that folder and its subfolders and gets no tag, usage, account or admin tools. Through an admin MCP key, a new key can never get a permission the admin key lacks. An account holds at most 20 keys.
       tags: [account]
       requestBody:
         required: false
@@ -544,33 +542,63 @@ paths:
             schema:
               type: object
               properties:
+                name:
+                  {
+                    type: string,
+                    maxLength: 60,
+                    description: '"Agent key" when left out',
+                  }
                 folder: { $ref: "#/components/schemas/FolderPath" }
+                permissions:
+                  type: array
+                  description: read, write and delete when left out. Every key can read. An admin key cannot have a folder.
+                  items: { type: string, enum: [read, write, delete, admin] }
       responses:
         "201":
           description: New key
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  apiKey: { type: string, example: "ckb_b3duZXI.Xk3..." }
-                  folder: { type: string }
-                  createdAt: { type: string, format: date-time }
+                allOf:
+                  - $ref: "#/components/schemas/McpKey"
+                  - type: object
+                    properties:
+                      apiKey: { type: string, example: "ckb_b3duZXI.Xk3..." }
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: With code KEY_LIMIT, the account already holds 20 keys
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /account/mcp-keys/{id}:
     delete:
       operationId: revokeMcpKey
-      summary: Revoke the caller's MCP key
+      summary: Revoke one MCP key
+      description: The next request with the key gets 401.
       tags: [account]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Key id from GET /account/mcp-keys
       responses:
         "204":
           description: Revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /mcp:
     post:
@@ -579,16 +607,21 @@ paths:
       description: |
         Stateless MCP server for protocol 2026-07-28 only (server/discover, no
         session). A 2025-era initialize is refused as an unsupported version.
-        Authenticates with an MCP key from POST /account/mcp-key as a Bearer
-        token instead of a Shoo token. Tools: search (same limits and usage
-        charge as POST /query), list_documents, get_document, and add_document
-        (same caps, rate limit and charges as POST /upload; empty, non-base64
-        or oversized content is refused before the document is created; the
-        6 MB Lambda request cap limits it to files of about 4 MB),
-        update_document_tags, reindex_document, delete_document, list_tags,
-        create_tag, update_tag, delete_tag and get_usage, each with the same
-        checks as its API route. Deleting all data and the MCP key are web
-        app only.
+        Authenticates with an MCP key from POST /account/mcp-keys as a Bearer
+        token instead of a Shoo token. tools/list shows only the tools the
+        key's permissions allow, each with the same checks as its API route.
+        Read: search (same limits and usage charge as POST /query),
+        list_documents and get_document. Write: add_document (same caps, rate
+        limit and charges as POST /upload; empty, non-base64 or oversized
+        content is refused before the document is created; the 6 MB Lambda
+        request cap limits it to files of about 4 MB), create_upload (the
+        POST /upload form, for larger files), update_document (tags and
+        folder), rename_document, reindex_document, create_folder,
+        move_documents and move_folder. Delete: delete_document and delete_folder. A key with no
+        folder also gets list_tags, get_usage and get_account, create_tag and
+        update_tag with write, and delete_tag with delete. Admin, only on a key
+        with no folder: list_keys, create_key and revoke_key, and with delete
+        also delete_all_data, which needs confirm "delete all data".
         subscriptions/listen returns 405.
       tags: [mcp]
       security:
@@ -634,7 +667,7 @@ components:
     mcpKey:
       type: http
       scheme: bearer
-      description: MCP key from POST /account/mcp-key, used only by /mcp
+      description: MCP key from POST /account/mcp-keys, used only by /mcp
 
   parameters:
     DocumentId:
@@ -1218,6 +1251,19 @@ components:
         updatedAt:
           type: string
           format: date-time
+
+    McpKey:
+      type: object
+      properties:
+        id:
+          { type: string, description: 'Hex SHA-256 of the key, or "default"' }
+        name: { type: string }
+        folder:
+          { type: string, description: '"" when the key reaches every folder' }
+        permissions:
+          type: array
+          items: { type: string, enum: [read, write, delete, admin] }
+        createdAt: { type: string, format: date-time }
 
     UsageSummary:
       type: object

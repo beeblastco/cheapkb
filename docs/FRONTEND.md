@@ -7,7 +7,7 @@ Sign in with Google through [shoo.dev](https://shoo.dev). The app bundles the pi
 Open Settings from the avatar menu, which also shows how much of the plan you have used. It has three tabs:
 
 - **Usage**: percent of the plan used (`<1%` for any small nonzero spend), reset date and storage. It reloads once uploads finish processing, since storage is counted after S3 receives the file, and whenever the tab is shown again, which also picks up documents an agent added over MCP.
-- **Connect agent**: create, rotate or revoke your MCP key and copy the setup for Claude Code or Broods. The key is shown once. See [MCP](../README.md#mcp).
+- **Connect agent**: lists your MCP keys with their folder, permissions and creation date, revokes one, and copies the setup for Claude Code or Broods. **New key** opens a dialog for the name, folder and read, write, delete or admin permissions, with one line on what each allows; admin needs every folder. The new key is shown once, and the setup below then uses it. See [MCP](../README.md#mcp).
 - **Account**: **Delete all my data**, which deletes every document, image and tag in the account and resets storage to 0. Usage already spent in the current cycle stays.
 
 ## Documents

@@ -28,12 +28,20 @@ const BATCH_SIZE = 25;
 const TAG_DELETE_BACKOFF_MS = 100;
 
 /** DELETE /account/data: deletes every document, folder and tag the caller owns and brings stored
- * bytes to 0. Usage history stays, so a reset never grants a fresh allowance. */
+ * bytes to 0. Usage history and MCP keys stay, so a reset never grants a fresh allowance. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
+  if (scope) {
+    return json(403, {
+      error: "A key limited to a folder cannot delete all data",
+    });
+  }
 
   const { allowed } = await checkRateLimit(
     userId,

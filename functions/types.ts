@@ -1,5 +1,10 @@
 export const DEFAULT_TAG_COLOR = "gray";
 
+// Keys made before permissions existed, or made without picking any, get these.
+export const DEFAULT_MCP_PERMISSIONS = ["read", "write", "delete"] as const;
+
+export const MCP_PERMISSIONS = ["read", "write", "delete", "admin"] as const;
+
 export const TAG_COLORS = [
   "gray",
   "brown",
@@ -24,6 +29,8 @@ export type DocumentStatus =
   | "UPDATING"
   | "DELETING"
   | "FAILED";
+
+export type McpPermission = (typeof MCP_PERMISSIONS)[number];
 
 export type TagColor = (typeof TAG_COLORS)[number];
 
@@ -144,6 +151,15 @@ export interface EmbedMessage {
 
 // A folder or document move sends one per document; the worker moves it to the row's
 // movingTo under the edit lease. attempt counts waits for a busy document.
+/** An MCP key as the key route lists it; the key itself is only returned when it is made. */
+export interface McpKey {
+  id: string;
+  name: string;
+  folder: string;
+  permissions: McpPermission[];
+  createdAt: string;
+}
+
 export interface MoveMessage {
   stage: "move";
   documentId: string;

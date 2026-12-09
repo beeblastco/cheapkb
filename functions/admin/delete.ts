@@ -67,7 +67,7 @@ export async function handler(
     ({ countedBytes } = await markDeleting(documentId, null, scope));
   } catch (error) {
     if (!(error instanceof ConditionalCheckFailedException)) throw error;
-    return markRefusedResponse(documentId, scope);
+    return markRefusedResponse(documentId, userId, scope);
   }
 
   // Older documents have no countedBytes, so the size is read and saved before
@@ -235,8 +235,8 @@ async function markDeleting(
       UpdateExpression:
         "SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t",
       // Never take over a live edit lease; a DELETING row always passes.
-      // A folder key's delete holds only while the document is still in its folder.
-      ConditionExpression: `attribute_exists(pk) AND (#s <> :updating OR updatedAt < :leaseCutoff)${scope ? " AND begins_with(folder, :scope)" : ""}`,
+      // A folder key's delete holds only while the document is, and stays, in its folder.
+      ConditionExpression: `attribute_exists(pk) AND (#s <> :updating OR updatedAt < :leaseCutoff)${scope ? " AND begins_with(folder, :scope) AND (attribute_not_exists(movingTo) OR begins_with(movingTo, :scope))" : ""}`,
       ExpressionAttributeNames: { "#s": "status" },
       ExpressionAttributeValues: {
         ...(scope ? { ":scope": scope } : {}),
@@ -262,10 +262,11 @@ async function markDeleting(
  * live; tell them apart. */
 async function markRefusedResponse(
   documentId: string,
+  userId: string,
   scope: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const current = await getDocument(documentId, dynamo, TableName);
-  if (!current || !(current.folder ?? "").startsWith(scope)) {
+  if (!isOwnedInScope(current, userId, scope)) {
     return {
       statusCode: 404,
       headers: { "Content-Type": "application/json" },

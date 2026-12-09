@@ -36,15 +36,17 @@ import type {
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
 import { createHash } from "node:crypto";
-import type {
-  Account,
-  AccountRow,
-  ChunkItem,
-  DocumentRow,
-  DocumentStatus,
-  Plan,
-  UsageCategory,
-  UsageSummary,
+import {
+  MCP_PERMISSIONS,
+  type Account,
+  type AccountRow,
+  type ChunkItem,
+  type DocumentRow,
+  type DocumentStatus,
+  type McpPermission,
+  type Plan,
+  type UsageCategory,
+  type UsageSummary,
 } from "./types";
 
 // GetVectors caps at 100 keys per call; PutVectors and DeleteVectors allow 500.
@@ -1269,15 +1271,17 @@ export function isDocumentInFlight(
   return nowMs - Date.parse(String(item.updatedAt ?? "")) < windowMs;
 }
 
-/** Whether the caller owns the row and it sits in their key's folder ("" for the whole account).
- * A row outside answers as not found, so a folder key never learns of the rest. */
+/** Whether the caller owns the row and it sits, and any queued move keeps it, in their key's
+ * folder ("" for the whole account). A row outside answers as not found. */
 export function isOwnedInScope(
   document: DocumentRow | null | undefined,
   userId: string,
   scope: string,
 ): document is DocumentRow {
   return (
-    document?.userId === userId && (document.folder ?? "").startsWith(scope)
+    document?.userId === userId &&
+    (document.folder ?? "").startsWith(scope) &&
+    (document.movingTo ?? scope).startsWith(scope)
   );
 }
 
@@ -1386,6 +1390,14 @@ export function parseFolder(
   }
 
   return { folder: folder };
+}
+
+/** A named key row's permissions in their fixed order; a row without any can only read.
+ * The key route and the MCP route share it. */
+export function readMcpPermissions(value: unknown): McpPermission[] {
+  return Array.isArray(value)
+    ? MCP_PERMISSIONS.filter((permission) => value.includes(permission))
+    : ["read"];
 }
 
 export function storageCostNanoUsd(bytes: number, seconds: number): number {
