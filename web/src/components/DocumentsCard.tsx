@@ -131,6 +131,8 @@ const VISIBLE_TAGS = 3;
 const ROW_TOOLTIP = TooltipPrimitive.createHandle<string>();
 const BULK_DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
+// A file waiting under the processing cap keeps its state, so this line is its only sign.
+const WAITING_FOR_SLOT = "Waiting for a processing slot";
 const PROCESSING_POLL_MS = 5000;
 // A file the server still refuses waits this long, a few times, before it fails.
 const PROCESSING_RETRY_MS = 30000;
@@ -720,40 +722,41 @@ export function DocumentsCard({
             setSyncLeft((left) => left - 1);
             continue;
           }
-          // A file leaves the selection as its upload starts, so one that fails does not rejoin it.
-          setRowSelection((current) =>
-            current[`upload-${item.id}`]
-              ? Object.fromEntries(
-                  Object.entries(current).filter(
-                    ([rowId]) => rowId !== `upload-${item.id}`,
-                  ),
-                )
-              : current,
-          );
-          updateItem(item.id, {
-            error: "",
-            progress: "Requesting upload URL",
-            state: "SYNCING",
-          });
           try {
             // Each queued file keeps counting until it finishes, so wait for room
             // under the server's cap rather than spend upload requests on 429s.
+            // A waiting file keeps its state, so it stays selectable and removable.
             while (
               countProcessingDocuments(documentsRef.current) + uploading >=
-              MAX_PROCESSING_DOCUMENTS
+                MAX_PROCESSING_DOCUMENTS &&
+              isStillQueued(item.id)
             ) {
               updateItem(item.id, {
-                progress: "Waiting for a processing slot",
+                progress: WAITING_FOR_SLOT,
               });
               await delay(PROCESSING_POLL_MS);
               // The app's poll pauses in hidden tabs, so only then does the wait refresh the list.
               if (window.document.hidden) await loadDocuments(false);
             }
-            // Removing a waiting file is still allowed, so check once more before sending it.
             if (!isStillQueued(item.id)) {
               setSyncLeft((left) => left - 1);
               continue;
             }
+            // A file leaves the selection as its upload starts, so one that fails does not rejoin it.
+            setRowSelection((current) =>
+              current[`upload-${item.id}`]
+                ? Object.fromEntries(
+                    Object.entries(current).filter(
+                      ([rowId]) => rowId !== `upload-${item.id}`,
+                    ),
+                  )
+                : current,
+            );
+            updateItem(item.id, {
+              error: "",
+              progress: "Requesting upload URL",
+              state: "SYNCING",
+            });
             uploadingRef.current.add(item.id);
             uploading += 1;
             counted = true;
@@ -806,8 +809,13 @@ export function DocumentsCard({
             const { code, message } = error as Error & { code?: string };
             if (code === "PROCESSING_LIMIT" && attempts < PROCESSING_RETRIES) {
               retries.set(item.id, attempts + 1);
+              // The request has ended, so the file waits as removable and stops holding a slot.
+              uploadingRef.current.delete(item.id);
+              if (counted) uploading -= 1;
+              counted = false;
               updateItem(item.id, {
-                progress: "Waiting for a processing slot",
+                progress: WAITING_FOR_SLOT,
+                state: "READY",
               });
               await delay(PROCESSING_RETRY_MS);
               pending.push(item);
@@ -1861,7 +1869,9 @@ function UploadRow({
             onKeyDown={(event) => event.stopPropagation()}
           />
           <span className="truncate font-medium">{item.title}</span>
-          {item.state === "EXTRACTING" || item.state === "SYNCING" ? (
+          {item.state === "EXTRACTING" ||
+          item.state === "SYNCING" ||
+          item.progress === WAITING_FOR_SLOT ? (
             // Keyed by the step, so each new step fades in once.
             <span
               className="truncate text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
