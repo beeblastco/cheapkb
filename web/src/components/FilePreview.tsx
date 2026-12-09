@@ -34,7 +34,7 @@ export function FilePreview({
           Open
         </a>
       </div>
-      <div className="no-scrollbar min-h-0 overflow-y-auto">
+      <div className="no-scrollbar min-h-0 overflow-y-auto" data-preview-scroll>
         {mimeType === "application/pdf" ? (
           <PdfPages url={url} />
         ) : mimeType.startsWith("image/") ? (
@@ -53,6 +53,72 @@ export function FilePreview({
   );
 }
 
+/** One PDF page as a canvas, drawn at the panel's width as it nears view and cleared once it
+ * scrolls far away, so a long PDF holds only the pages around the reader. */
+function PdfPage({
+  number,
+  pdf,
+}: {
+  number: number;
+  pdf: PDFDocumentProxy;
+}): React.JSX.Element {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let closed = false;
+    let render: RenderTask | undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        render?.cancel();
+        if (!entry?.isIntersecting) {
+          canvas.width = 0;
+          canvas.height = 0;
+          return;
+        }
+        pdf
+          .getPage(number)
+          .then((page) => {
+            if (closed) return undefined;
+            const base = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({
+              scale:
+                (canvas.clientWidth / base.width) * window.devicePixelRatio,
+            });
+            // Keeps the page's height while its pixels are cleared.
+            canvas.style.aspectRatio = `${base.width} / ${base.height}`;
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            render = page.render({ canvas: canvas, viewport: viewport });
+            return render.promise;
+          })
+          // A cancelled draw or a closed document rejects; the page just stays blank.
+          .catch(() => {});
+      },
+      // The margin counts against the preview's own scroll box, not the window it is clipped by.
+      {
+        root: canvas.closest("[data-preview-scroll]"),
+        rootMargin: PAGE_MARGIN,
+      },
+    );
+    observer.observe(canvas);
+    return () => {
+      closed = true;
+      observer.disconnect();
+      render?.cancel();
+    };
+  }, [number, pdf]);
+
+  return (
+    <canvas
+      aria-label={`Page ${number}`}
+      className="aspect-[1/1.414] w-full rounded-sm bg-white shadow-lg"
+      ref={canvasRef}
+    />
+  );
+}
+
 /** Loads a PDF once and lists its pages; each page draws itself near the viewport. */
 function PdfPages({ url }: { url: string }): React.JSX.Element {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -62,22 +128,24 @@ function PdfPages({ url }: { url: string }): React.JSX.Element {
     let cancelled = false;
     let destroy = (): void => {};
     // Lazy, so pdf.js only loads when a PDF is opened.
-    void import("pdfjs-dist").then(async (pdfjs) => {
-      pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-        "pdfjs-dist/build/pdf.worker.mjs",
-        import.meta.url,
-      ).href;
-      const task = pdfjs.getDocument({ url: url });
-      destroy = () => void task.destroy();
-      if (cancelled) return destroy();
-      try {
-        const loaded = await task.promise;
+    import("pdfjs-dist")
+      .then((pdfjs) => {
+        pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+          "pdfjs-dist/build/pdf.worker.mjs",
+          import.meta.url,
+        ).href;
+        const task = pdfjs.getDocument({ url: url });
+        destroy = () => void task.destroy();
+        if (cancelled) destroy();
+        return task.promise;
+      })
+      .then((loaded) => {
         if (!cancelled) setPdf(loaded);
-      } catch {
+        return undefined;
+      })
+      .catch(() => {
         if (!cancelled) setFailed(true);
-      }
-      return undefined;
-    });
+      });
     return () => {
       cancelled = true;
       destroy();
@@ -93,53 +161,6 @@ function PdfPages({ url }: { url: string }): React.JSX.Element {
         <PdfPage key={index} number={index + 1} pdf={pdf} />
       ))}
     </div>
-  );
-}
-
-/** One PDF page as a canvas, drawn at the panel's width the first time it nears view. */
-function PdfPage({
-  number,
-  pdf,
-}: {
-  number: number;
-  pdf: PDFDocumentProxy;
-}): React.JSX.Element {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    let render: RenderTask | undefined;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting) return;
-        observer.disconnect();
-        void pdf.getPage(number).then((page) => {
-          const fit = canvas.clientWidth / page.getViewport({ scale: 1 }).width;
-          const viewport = page.getViewport({
-            scale: fit * window.devicePixelRatio,
-          });
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          render = page.render({ canvas: canvas, viewport: viewport });
-          return render.promise.catch(() => {});
-        });
-      },
-      { rootMargin: PAGE_MARGIN },
-    );
-    observer.observe(canvas);
-    return () => {
-      observer.disconnect();
-      render?.cancel();
-    };
-  }, [number, pdf]);
-
-  return (
-    <canvas
-      aria-label={`Page ${number}`}
-      className="aspect-[auto_1/1.414] w-full rounded-sm bg-white shadow-lg"
-      ref={canvasRef}
-    />
   );
 }
 
@@ -169,6 +190,8 @@ function TextFile({
         headers: { Range: `bytes=0-${TEXT_PREVIEW_BYTES - 1}` },
         signal: controller.signal,
       }).then((response) => {
+        // S3 refuses any range of an empty file with 416.
+        if (response.status === 416) return "";
         if (!response.ok) throw new Error(String(response.status));
         return response.text();
       }),

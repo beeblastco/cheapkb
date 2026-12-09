@@ -130,6 +130,11 @@ function DocumentDetails({
   const [copied, setCopied] = useState(false);
   // One edit at a time: the API holds a lease per document and refuses a second edit.
   const queue = useRef(Promise.resolve());
+  // What the server last saved; a refused edit goes back to this, not to a queued edit.
+  const confirmed = useRef({
+    tags: document.tags ?? null,
+    title: document.title ?? null,
+  });
   const now = useNowMinute(true);
   const { documentId } = document;
   // The list row is live; the details fetch adds what the list leaves out.
@@ -158,17 +163,22 @@ function DocumentDetails({
     }
   }
 
-  /** Sends one queued edit, then drops its pending value. */
+  /** Sends one queued edit and shows what the server saved, or puts back the field it
+   * changed; then drops its pending value. */
   async function persist(
     change: { tags?: string[]; title?: string },
-    before: { tags?: string[] | null; title?: string | null },
-    request: () => Promise<{ updatedAt?: string }>,
+    request: () => Promise<Partial<Document>>,
   ): Promise<void> {
+    const field = change.title === undefined ? "tags" : "title";
     try {
-      const { updatedAt } = await request();
-      patchRow({ ...change, ...(updatedAt ? { updatedAt: updatedAt } : {}) });
+      const saved = await request();
+      confirmed.current = { ...confirmed.current, [field]: saved[field] };
+      patchRow({
+        [field]: saved[field],
+        ...(saved.updatedAt ? { updatedAt: saved.updatedAt } : {}),
+      });
     } catch (caught) {
-      patchRow(before);
+      patchRow({ [field]: confirmed.current[field] });
       notify(
         change.title === undefined ? "Couldn't save tags" : "Couldn't rename",
         (caught as Error).message,
@@ -203,12 +213,11 @@ function DocumentDetails({
    * the row back and shows why. */
   function save(
     change: { tags?: string[]; title?: string },
-    request: () => Promise<{ updatedAt?: string }>,
+    request: () => Promise<Partial<Document>>,
   ): void {
-    const before = { tags: document.tags, title: document.title };
     setPending((current) => ({ ...current, ...change }));
     patchRow(change);
-    queue.current = queue.current.then(() => persist(change, before, request));
+    queue.current = queue.current.then(() => persist(change, request));
   }
 
   /** Saves a tag list unless it matches what is shown. */
@@ -345,6 +354,8 @@ function TitleEditor({
   title: string;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<string | null>(null);
+  // Escape unmounts the focused field, which can still fire its blur; this skips that save.
+  const cancelled = useRef(false);
 
   if (draft === null) {
     return (
@@ -352,7 +363,10 @@ function TitleEditor({
         <button
           className="group/title flex cursor-pointer items-start gap-2 text-left disabled:cursor-default"
           disabled={disabled}
-          onClick={() => setDraft(title)}
+          onClick={() => {
+            cancelled.current = false;
+            setDraft(title);
+          }}
           type="button"
         >
           <span className="break-words">{title}</span>
@@ -371,7 +385,7 @@ function TitleEditor({
       maxLength={MAX_TITLE_LENGTH}
       onBlur={() => {
         setDraft(null);
-        onRename(draft);
+        if (!cancelled.current) onRename(draft);
       }}
       onChange={(event) => setDraft(event.target.value)}
       onKeyDown={(event) => {
@@ -379,6 +393,7 @@ function TitleEditor({
         if (event.key === "Escape") {
           // Stops the sheet from closing; the title goes back unchanged.
           event.stopPropagation();
+          cancelled.current = true;
           setDraft(null);
         }
       }}
