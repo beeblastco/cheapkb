@@ -66,6 +66,9 @@ describe("DELETE /account/data", () => {
     dynamoMock
       .on(QueryCommand, { TableName: "tags" })
       .resolves({ Items: [{ pk: "USER#owner", sk: "TAG#research" }] });
+    dynamoMock
+      .on(QueryCommand, { TableName: "meta", IndexName: undefined })
+      .resolves({ Items: [] });
     s3Mock.on(DeleteObjectCommand).resolves({});
   });
 
@@ -93,7 +96,11 @@ describe("DELETE /account/data", () => {
     expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(2);
   });
 
-  it("removes drift, then deletes every source and tag", async () => {
+  it("removes drift, then deletes every source, tag and empty folder", async () => {
+    dynamoMock
+      .on(QueryCommand, { TableName: "meta", IndexName: undefined })
+      .resolves({ Items: [{ pk: "USER#owner", sk: "FOLDER#Projects/" }] });
+
     const response = await handler(apiEvent());
 
     expect(response.statusCode).toBe(202);
@@ -111,7 +118,12 @@ describe("DELETE /account/data", () => {
         .commandCalls(UpdateCommand)
         .map((c) => c.args[0].input.ExpressionAttributeValues?.[":s"]),
     ).toEqual(["DELETING", "DELETING"]);
-    expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
+    expect(
+      dynamoMock
+        .commandCalls(BatchWriteCommand)
+        .map((c) => Object.values(c.args[0].input.RequestItems!)[0][0])
+        .map((request) => request.DeleteRequest!.Key!.sk),
+    ).toEqual(["TAG#research", "FOLDER#Projects/"]);
   });
 
   it("backs off before resending throttled tag deletes", async () => {

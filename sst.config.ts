@@ -914,14 +914,21 @@ export default $config({
       runtime: "nodejs22.x",
       timeout: "30 seconds",
       memory: "256 MB",
-      description: "Delete every document and tag the caller owns",
+      description: "Delete every document, folder and tag the caller owns",
       environment: baseEnv,
       permissions: [
         {
           actions: ["dynamodb:Query"],
           resources: [pulumi.interpolate`${table.arn}/index/GSI2`],
         },
-        { actions: ["dynamodb:UpdateItem"], resources: [table.arn] },
+        {
+          actions: [
+            "dynamodb:BatchWriteItem",
+            "dynamodb:Query",
+            "dynamodb:UpdateItem",
+          ],
+          resources: [table.arn],
+        },
         {
           actions: [
             "dynamodb:GetItem",
@@ -978,6 +985,11 @@ export default $config({
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
+        // A rename moves an agent key limited to the folder along with it.
+        {
+          actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
+          resources: [accountsTable.arn],
+        },
       ],
       transform: {
         function: (a) => {

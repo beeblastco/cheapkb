@@ -188,7 +188,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Only completed or failed documents can be edited, one edit at a time and not while a replacement upload is pending. With code NAME_TAKEN, the target folder already holds a file with this name and type.
+          description: Only completed or failed documents can be edited, one edit at a time and not while a replacement upload is pending. With code NAME_TAKEN, the target folder already holds a file with this name and type. A document with a queued move cannot be moved again until it lands.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -435,8 +435,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
     patch:
       operationId: moveFolder
-      summary: Move or rename a folder with everything under it
-      description: Each document moves in the background under its edit lease, keeping its embeddings; a document still processing moves once it finishes.
+      summary: Move or rename a folder with everything under it, or move chosen documents into a folder
+      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. A rename also moves an agent key limited to the folder.
       tags: [documents]
       requestBody:
         required: true
@@ -444,8 +444,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [from, to]
+              required: [to]
               properties:
+                documentIds:
+                  type: array
+                  items: { type: string }
+                  minItems: 1
+                  maxItems: 1000
                 from: { $ref: "#/components/schemas/FolderPath" }
                 to:
                   $ref: "#/components/schemas/FolderPath"
@@ -942,6 +947,10 @@ components:
         folder:
           type: string
           description: GET /documents only. "Projects/acme/", or "" at the top level.
+        movingTo:
+          type: string
+          nullable: true
+          description: GET /documents only. The folder a queued move is taking it to.
         title:
           type: string
         status:

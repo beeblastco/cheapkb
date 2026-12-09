@@ -19,21 +19,25 @@ import {
   docId,
   dynamo,
   extractUserId,
+  getDocument,
   parseFolder,
 } from "../utils";
 
 const s3 = new S3Client({});
 const sqs = new SQSClient({});
 const TableName = process.env.TABLE_NAME!;
+const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
 const RateLimitsTableName = process.env.RATE_LIMITS_TABLE_NAME!;
 const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
 const PipelineQueueUrl = process.env.PIPELINE_QUEUE_URL!;
 const BATCH_SIZE = 25;
+const MAX_DOCUMENTS = 1000;
 // SQS sends at most 10 messages per batch.
 const SEND_BATCH = 10;
 
 /** POST, PATCH and DELETE /folders: creates an empty folder, moves or renames a folder with
- * everything under it, or deletes it. Folders are path prefixes on documents, like S3 keys. */
+ * everything under it, moves chosen documents into a folder, or deletes a folder. Folders are
+ * path prefixes on documents, like S3 keys. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
@@ -68,6 +72,17 @@ export async function handler(
       if ("error" in path) return json(400, { error: path.error });
       return await deleteFolder(userId, path.folder);
     }
+    if (method === "PATCH" && body.documentIds !== undefined) {
+      const documentIds = readDocumentIds(body.documentIds);
+      if (!documentIds) {
+        return json(400, {
+          error: `documentIds must list 1 to ${MAX_DOCUMENTS} document ids`,
+        });
+      }
+      const to = parseFolder(body.to);
+      if ("error" in to) return json(400, { error: to.error });
+      return await moveDocuments(userId, documentIds, to.folder);
+    }
     if (method === "PATCH") {
       const from = readPath(body.from);
       if ("error" in from) return json(400, { error: from.error });
@@ -87,12 +102,15 @@ export async function handler(
 }
 
 /** Marks every document under the folder deleting and deletes its source, as an account reset
- * does; the cleanup adapter then removes its data and subtracts its bytes. */
+ * does; the cleanup adapter then removes its data and subtracts its bytes. A document moving
+ * into the folder counts as in it, one moving out does not. */
 async function deleteFolder(
   userId: string,
   folder: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const documents = await listDocuments(userId, folder);
+  const documents = (await listDocuments(userId)).filter((document) =>
+    placedIn(document).startsWith(folder),
+  );
   for (let start = 0; start < documents.length; start += BATCH_SIZE) {
     const batch = documents.slice(start, start + BATCH_SIZE);
     const marked = await Promise.all(batch.map(markDeleting));
@@ -117,25 +135,23 @@ async function deleteFolder(
 async function deleteMarkers(userId: string, folder: string): Promise<void> {
   const markers = await listMarkers(userId, folder);
   for (let start = 0; start < markers.length; start += BATCH_SIZE) {
-    await dynamo.send(
-      new BatchWriteCommand({
-        RequestItems: {
-          [TableName]: markers.slice(start, start + BATCH_SIZE).map((path) => ({
-            DeleteRequest: {
-              Key: { pk: `USER#${userId}`, sk: `FOLDER#${path}` },
-            },
-          })),
-        },
-      }),
-    );
+    let requests = markers.slice(start, start + BATCH_SIZE).map((path) => ({
+      DeleteRequest: { Key: { pk: `USER#${userId}`, sk: `FOLDER#${path}` } },
+    }));
+    // Throttled deletes come back unprocessed and are sent again.
+    for (let attempt = 0; requests.length > 0 && attempt < 3; attempt += 1) {
+      const response = await dynamo.send(
+        new BatchWriteCommand({ RequestItems: { [TableName]: requests } }),
+      );
+      requests = (response.UnprocessedItems?.[TableName] ??
+        []) as typeof requests;
+    }
+    if (requests.length > 0) throw new Error("Failed to delete folders");
   }
 }
 
-/** Every document whose folder starts with the prefix; "" lists all of them. */
-async function listDocuments(
-  userId: string,
-  folder: string,
-): Promise<DocumentRow[]> {
+/** Every document the user owns. */
+async function listDocuments(userId: string): Promise<DocumentRow[]> {
   const documents: DocumentRow[] = [];
   let lastKey: Record<string, unknown> | undefined;
   do {
@@ -144,11 +160,7 @@ async function listDocuments(
         TableName: TableName,
         IndexName: "GSI2",
         KeyConditionExpression: "gsi2pk = :pk",
-        FilterExpression: "begins_with(folder, :folder)",
-        ExpressionAttributeValues: {
-          ":pk": `USER#${userId}`,
-          ":folder": folder,
-        },
+        ExpressionAttributeValues: { ":pk": `USER#${userId}` },
         ExclusiveStartKey: lastKey,
       }),
     );
@@ -206,8 +218,37 @@ async function markDeleting(document: DocumentRow): Promise<boolean> {
   }
 }
 
-/** Refuses a move that would clash with a file already in the target, moves the empty-folder
- * markers, then queues one move per document; the worker rewrites each under its edit lease. */
+/** Moves the chosen documents into one folder, as a drag of selected rows does. */
+async function moveDocuments(
+  userId: string,
+  documentIds: string[],
+  to: string,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  const documents: DocumentRow[] = [];
+  for (let start = 0; start < documentIds.length; start += BATCH_SIZE) {
+    const found = await Promise.all(
+      documentIds
+        .slice(start, start + BATCH_SIZE)
+        .map((id) => getDocument(id, dynamo, TableName)),
+    );
+    for (const document of found) {
+      if (document?.userId === userId && document.status !== "DELETING") {
+        documents.push(document);
+      }
+    }
+  }
+
+  return queueMoves(
+    userId,
+    documents
+      .filter((document) => placedIn(document) !== to)
+      .map((document) => ({ document: document, to: to })),
+    to,
+  );
+}
+
+/** Moves a folder with everything under it, including documents still moving into it, and
+ * keeps an agent key limited to it pointing at its new path. */
 async function moveFolder(
   userId: string,
   from: string,
@@ -218,12 +259,86 @@ async function moveFolder(
     return json(400, { error: "A folder cannot move into itself" });
   }
 
-  const documents = await listDocuments(userId, from);
+  const moves = (await listDocuments(userId))
+    .filter((document) => placedIn(document).startsWith(from))
+    .map((document) => ({
+      document: document,
+      to: to + placedIn(document).slice(from.length),
+    }));
+  const response = await queueMoves(userId, moves, to);
+  if (response.statusCode !== 202) return response;
+
+  const markers = await listMarkers(userId, from);
+  for (const marker of new Set([from, ...markers])) {
+    await putMarker(userId, to + marker.slice(from.length));
+  }
+  await deleteMarkers(userId, from);
+  await moveKeyScope(userId, from, to);
+
+  return response;
+}
+
+/** An agent key limited to the moved folder, or to one under it, follows it. */
+async function moveKeyScope(
+  userId: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  const key = { pk: `ACCOUNT#${userId}`, sk: "MCP_KEY" };
+  const current = await dynamo.send(
+    new GetCommand({
+      TableName: AccountsTableName,
+      Key: key,
+      ConsistentRead: true,
+    }),
+  );
+  const scope = String(current.Item?.folder ?? "");
+  if (!scope.startsWith(from)) return;
+  try {
+    await dynamo.send(
+      new UpdateCommand({
+        TableName: AccountsTableName,
+        Key: key,
+        UpdateExpression: "SET folder = :to",
+        ConditionExpression: "folder = :from",
+        ExpressionAttributeValues: {
+          ":to": to + scope.slice(from.length),
+          ":from": scope,
+        },
+      }),
+    );
+  } catch (error) {
+    // The key was rotated meanwhile, so its new folder stands.
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+  }
+}
+
+async function putMarker(userId: string, folder: string): Promise<void> {
+  await dynamo.send(
+    new PutCommand({
+      TableName: TableName,
+      Item: {
+        pk: `USER#${userId}`,
+        sk: `FOLDER#${folder}`,
+        createdAt: new Date().toISOString(),
+      },
+    }),
+  );
+}
+
+/** Refuses the whole move when a target already holds a file with the same name, then records
+ * each document's target as movingTo and queues it. The worker moves each one under its edit
+ * lease; a later move or delete reads movingTo, so it acts on where the document is going. */
+async function queueMoves(
+  userId: string,
+  moves: Array<{ document: DocumentRow; to: string }>,
+  folder: string,
+): Promise<APIGatewayProxyStructuredResultV2> {
   const taken: string[] = [];
-  for (let start = 0; start < documents.length; start += BATCH_SIZE) {
-    const batch = documents.slice(start, start + BATCH_SIZE);
+  for (let start = 0; start < moves.length; start += BATCH_SIZE) {
+    const batch = moves.slice(start, start + BATCH_SIZE);
     const mappings = await Promise.all(
-      batch.map((document) =>
+      batch.map(({ document, to }) =>
         dynamo.send(
           new GetCommand({
             TableName: TableName,
@@ -231,7 +346,7 @@ async function moveFolder(
               pk: `USER#${userId}`,
               sk: `DOCUMENT#${createDedupeKey(
                 userId,
-                to + (document.folder ?? "").slice(from.length),
+                to,
                 document.filename ?? "",
                 document.mimeType ?? "",
               )}`,
@@ -242,31 +357,39 @@ async function moveFolder(
       ),
     );
     mappings.forEach((mapping, index) => {
-      if (mapping.Item && mapping.Item.documentId !== docId(batch[index].pk)) {
-        taken.push(String(batch[index].filename));
+      const { document } = batch[index];
+      if (mapping.Item && mapping.Item.documentId !== docId(document.pk)) {
+        taken.push(String(document.filename));
       }
     });
   }
   if (taken.length > 0) {
     return json(409, {
-      error: `"${to.slice(0, -1)}" already has ${taken.length === 1 ? `a file named "${taken[0]}"` : `${taken.length} files with the same names`}`,
+      error: `${folder ? `"${folder.slice(0, -1)}"` : "The top level"} already has ${taken.length === 1 ? `a file named "${taken[0]}"` : `${taken.length} files with the same names`}`,
       code: "NAME_TAKEN",
       names: taken.slice(0, 20),
     });
   }
 
-  const markers = await listMarkers(userId, from);
-  for (const marker of new Set([from, ...markers])) {
-    await putMarker(userId, to + marker.slice(from.length));
+  for (let start = 0; start < moves.length; start += BATCH_SIZE) {
+    await Promise.all(
+      moves.slice(start, start + BATCH_SIZE).map(({ document, to }) =>
+        dynamo.send(
+          new UpdateCommand({
+            TableName: TableName,
+            Key: { pk: document.pk, sk: "META" },
+            UpdateExpression: "SET movingTo = :to",
+            ConditionExpression: "attribute_exists(pk) AND userId = :userId",
+            ExpressionAttributeValues: { ":to": to, ":userId": userId },
+          }),
+        ),
+      ),
+    );
   }
-  await deleteMarkers(userId, from);
-
-  const messages = documents.map((document): MoveMessage => ({
+  const messages = moves.map(({ document }): MoveMessage => ({
     stage: "move",
     documentId: docId(document.pk),
     userId: userId,
-    from: from,
-    to: to,
   }));
   for (let start = 0; start < messages.length; start += SEND_BATCH) {
     const batch = messages.slice(start, start + SEND_BATCH);
@@ -284,20 +407,7 @@ async function moveFolder(
     }
   }
 
-  return json(202, { folder: to, movingDocuments: documents.length });
-}
-
-async function putMarker(userId: string, folder: string): Promise<void> {
-  await dynamo.send(
-    new PutCommand({
-      TableName: TableName,
-      Item: {
-        pk: `USER#${userId}`,
-        sk: `FOLDER#${folder}`,
-        createdAt: new Date().toISOString(),
-      },
-    }),
-  );
+  return json(202, { folder: folder, movingDocuments: moves.length });
 }
 
 function json(
@@ -309,6 +419,20 @@ function json(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+/** Where a document is, or where it is going while a move is queued. */
+function placedIn(document: DocumentRow): string {
+  return document.movingTo ?? document.folder ?? "";
+}
+
+function readDocumentIds(value: unknown): string[] | null {
+  return Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_DOCUMENTS &&
+    value.every((id) => typeof id === "string")
+    ? (value as string[])
+    : null;
 }
 
 /** A folder route names a real folder, never the top level. */

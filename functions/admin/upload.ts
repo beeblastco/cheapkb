@@ -231,6 +231,7 @@ export async function handler(
         document
           ? reserveReplacement(
               document,
+              dedupeKey,
               replacementToken,
               filename,
               body,
@@ -543,6 +544,7 @@ async function createDocument(
  * when another upload holds the document or it is busy, "busy" when another upload moved uploadSeq. */
 async function reserveReplacement(
   document: DocumentRow,
+  dedupeKey: string,
   replacementToken: string,
   filename: string,
   body: Record<string, unknown>,
@@ -566,7 +568,7 @@ async function reserveReplacement(
               UpdateExpression:
                 "SET replacementToken = :token, replacementExpiresAt = :expires, replacementPreviousStatus = :previous, pendingFilename = :filename, pendingTitle = :title, pendingTags = :tags, pendingAuthors = :authors, pendingYear = :year, pendingContentSha256 = :sha, updatedAt = :now",
               ConditionExpression:
-                "userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now)",
+                "userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now) AND (attribute_not_exists(dedupeKey) OR dedupeKey = :dedupeKey)",
               ExpressionAttributeNames: { "#s": "status" },
               ExpressionAttributeValues: {
                 ":token": replacementToken,
@@ -581,6 +583,8 @@ async function reserveReplacement(
                 ":now": now,
                 ":userId": document.userId,
                 ":expected": document.status,
+                // A move since the name row was read gave the document another name.
+                ":dedupeKey": dedupeKey,
               },
             },
           },

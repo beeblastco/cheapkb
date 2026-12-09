@@ -108,6 +108,12 @@ export async function handler(
     return json(404, { error: "Document not found" });
   }
 
+  // The queued move would land after this one and undo it.
+  if (body.folder !== undefined && document.movingTo !== undefined) {
+    return json(409, {
+      error: "This document is moving; try again when it finishes",
+    });
+  }
   const tags =
     body.tags === undefined
       ? (document.tags ?? null)

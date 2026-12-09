@@ -140,6 +140,7 @@ export async function handler(
 async function addDocument(
   event: APIGatewayProxyEventV2,
   userId: string,
+  scope: string,
   args: {
     filename: string;
     mimeType: string;
@@ -183,6 +184,23 @@ async function addDocument(
       }),
     }),
   );
+  const refused = JSON.parse(created.body ?? "{}") as {
+    code?: string;
+    folder?: string;
+  };
+  // A folder key learns only that the bytes are stored, never where or as what.
+  if (
+    refused.code === "DUPLICATE_CONTENT" &&
+    !(refused.folder ?? "").startsWith(scope)
+  ) {
+    return {
+      statusCode: 409,
+      body: JSON.stringify({
+        error: "This file is already stored outside this key's folder",
+        code: "DUPLICATE_CONTENT",
+      }),
+    };
+  }
   if ((created.statusCode ?? 500) >= 400) return created;
   const { documentId, uploadUrl, uploadFields } = JSON.parse(
     created.body ?? "{}",
@@ -391,7 +409,10 @@ function createServer(
       const folder = resolveFolder(args.folder, scope);
       if ("error" in folder) return toolError(folder.error);
       return toToolResult(
-        await addDocument(event, userId, { ...args, folder: folder.folder }),
+        await addDocument(event, userId, scope, {
+          ...args,
+          folder: folder.folder,
+        }),
       );
     },
   );
