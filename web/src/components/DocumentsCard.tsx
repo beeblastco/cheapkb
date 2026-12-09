@@ -267,6 +267,7 @@ export function DocumentsCard({
   loading,
   token,
   setDocuments,
+  setFolders,
   loadDocuments,
   notify,
   onDelete,
@@ -283,6 +284,7 @@ export function DocumentsCard({
   loading: boolean;
   token: string;
   setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
+  setFolders: React.Dispatch<React.SetStateAction<string[]>>;
   loadDocuments: (showLoading?: boolean) => Promise<void>;
   notify: (title: string, message: string) => void;
   onDelete: (documentId: string) => Promise<boolean>;
@@ -346,6 +348,9 @@ export function DocumentsCard({
   const selectedIdsRef = useRef<string[]>([]);
   // Files a Sync worker is sending right now; removing one could no longer stop it.
   const uploadingRef = useRef(new Set<string>());
+  const movingFoldersRef = useRef(
+    new Map<Promise<void>, { from: string; to: string }>(),
+  );
   const syncingRef = useRef(false);
 
   useEffect(() => {
@@ -830,11 +835,11 @@ export function DocumentsCard({
   );
 
   const submitFolderName = useCallback(
-    async (path: string): Promise<void> => {
+    (path: string): void => {
       if (folderAction?.kind === "rename") {
-        await folderHandlers.current.moveFolder(folderAction.path, path);
+        void folderHandlers.current.moveFolder(folderAction.path, path);
       } else {
-        await folderHandlers.current.addFolder(path);
+        folderHandlers.current.addFolder(path);
       }
     },
     [folderAction, folderHandlers],
@@ -857,18 +862,27 @@ export function DocumentsCard({
     return () => window.removeEventListener("pointerdown", close);
   }, [actionsRowId]);
 
-  /** Creates an empty folder from the name dialog and shows it in the tree. */
-  async function addFolder(path: string): Promise<void> {
-    await createFolder(token, path);
+  /** Creates an empty folder from the name dialog. It shows in the tree at once and goes
+   * away with a notice when the API refuses it. */
+  function addFolder(path: string): void {
+    setFolders((current) => [...current, path]);
     setExpanded((current) => [...current, ...withAncestors(parentOf(path))]);
-    await loadDocuments(false);
+    setLandedFolder(path);
+    createFolder(token, path).catch((error: Error) => {
+      setFolders((current) => current.filter((folder) => folder !== path));
+      notify("Couldn't create the folder", error.message);
+    });
   }
 
-  /** Deletes a folder with everything in it, from its delete confirm. Its documents show
-   * Deleting until the next poll drops them. */
+  /** Deletes a folder with everything in it, from its delete confirm. It leaves the tree at
+   * once and its documents show Deleting until the next poll drops them. */
   async function removeFolder(path: string): Promise<void> {
     setFolderAction(null);
     if (openFolder.startsWith(path)) setOpenFolder(parentOf(path));
+    const foldersBefore = folders;
+    setFolders((current) =>
+      current.filter((folder) => !folder.startsWith(path)),
+    );
     const now = new Date().toISOString();
     const before = new Map(
       documentsRef.current
@@ -890,6 +904,7 @@ export function DocumentsCard({
       setDocuments((current) =>
         current.map((document) => before.get(document.documentId) ?? document),
       );
+      setFolders(foldersBefore);
       notify("Couldn't delete the folder", (error as Error).message);
       return;
     }
@@ -982,6 +997,9 @@ export function DocumentsCard({
     let nextIndex = 0;
     let uploading = 0;
     const retries = new Map<string, number>();
+    const isFull = (): boolean =>
+      countProcessingDocuments(documentsRef.current) + uploading >=
+      MAX_PROCESSING_DOCUMENTS;
     // Files removed before a worker reached them leave the count now, not when a slot opens.
     const dropRemoved = (): void => {
       const waiting = pending.slice(nextIndex);
@@ -989,6 +1007,26 @@ export function DocumentsCard({
       if (kept.length === waiting.length) return;
       pending.splice(nextIndex, waiting.length, ...kept);
       setSyncLeft((left) => left - (waiting.length - kept.length));
+    };
+    /** Waits for room or a folder move before the worker checks again. */
+    const uploadWait = (
+      item: UploadQueueItem,
+    ): Promise<unknown> | undefined => {
+      if (!isStillQueued(item.id)) return undefined;
+      if (isFull()) {
+        return delay(PROCESSING_POLL_MS).then((): Promise<void> | undefined => {
+          dropRemoved();
+          // The app's poll pauses in hidden tabs.
+          return window.document.hidden ? loadDocuments(false) : undefined;
+        });
+      }
+
+      const folder = queuedFolder(item);
+      const move = [...movingFoldersRef.current].find(
+        ([, { from, to }]) => folder.startsWith(from) || folder.startsWith(to),
+      )?.[0];
+
+      return move ? Promise.allSettled([move]) : undefined;
     };
     const workers = Array.from(
       { length: Math.min(UPLOAD_CONCURRENCY, pending.length) },
@@ -1008,9 +1046,6 @@ export function DocumentsCard({
             // under the server's cap rather than spend upload requests on 429s.
             // A waiting file is READY, so it stays selectable and removable, a retried
             // failure included.
-            const isFull = (): boolean =>
-              countProcessingDocuments(documentsRef.current) + uploading >=
-              MAX_PROCESSING_DOCUMENTS;
             if (isFull()) {
               updateItem(item.id, {
                 error: "",
@@ -1018,11 +1053,8 @@ export function DocumentsCard({
                 state: "READY",
               });
             }
-            while (isFull() && isStillQueued(item.id)) {
-              await delay(PROCESSING_POLL_MS);
-              dropRemoved();
-              // The app's poll pauses in hidden tabs, so only then does the wait refresh the list.
-              if (window.document.hidden) await loadDocuments(false);
+            for (let wait = uploadWait(item); wait; wait = uploadWait(item)) {
+              await wait;
             }
             if (!isStillQueued(item.id)) {
               setSyncLeft((left) => left - 1);
@@ -1173,9 +1205,7 @@ export function DocumentsCard({
     const to = `${folder}${folderName(payload.from)}/`;
     // A folder cannot go into itself, and dropping it on its own parent changes nothing.
     if (folder.startsWith(payload.from) || to === payload.from) return;
-    moveFolder(payload.from, to).catch((error: Error) =>
-      notify("Couldn't move the folder", error.message),
-    );
+    void moveFolder(payload.from, to);
   }
 
   /** Below lg there is no tree, so lifting a row raises the folder panel as drop targets: under
@@ -1184,8 +1214,8 @@ export function DocumentsCard({
     if (window.matchMedia("(width < 64rem)").matches) setPanelOpen(true);
   }
 
-  /** Moves documents into a folder. They show Moving at once; the folder glows when the
-   * API takes the move, and the rows return where they were when it refuses. */
+  /** Moves documents into a folder. They show Moving and the folder glows at once; the rows
+   * return where they were when the API refuses. */
   async function moveDocuments(
     documentIds: string[],
     to: string,
@@ -1209,9 +1239,9 @@ export function DocumentsCard({
       ),
     );
     setRowSelection({});
+    setLandedFolder(to);
     try {
       await moveToFolder(token, { documentIds: ids }, to);
-      setLandedFolder(to);
     } catch (error) {
       setDocuments((current) =>
         current.map((document) =>
@@ -1226,37 +1256,71 @@ export function DocumentsCard({
     // moment. Their movingTo keeps the app polling until they land.
   }
 
-  /** Moves or renames a folder with everything under it, keeping the open folder and the tree
-   * on it. Throws the API's refusal, so the rename dialog can show it. */
+  /** Moves or renames a folder with everything under it. The tree, the open folder, its
+   * documents and staged files take the new path at once, and go back when the API refuses. */
   async function moveFolder(from: string, to: string): Promise<void> {
-    await moveToFolder(token, { from: from }, to);
     const rebase = (path: string): string =>
       path.startsWith(from) ? to + path.slice(from.length) : path;
-    const holdsDocuments = documentsRef.current.some((document) =>
-      placedIn(document).startsWith(from),
+    const unbase = (path: string): string =>
+      path.startsWith(to) ? from + path.slice(to.length) : path;
+    const before = new Map(
+      documentsRef.current
+        .filter((document) => placedIn(document).startsWith(from))
+        .map((document) => [document.documentId, document.movingTo]),
     );
+    const staged = new Set(
+      itemsRef.current
+        .filter((item) => item.folder.startsWith(from))
+        .map((item) => item.id),
+    );
+    const foldersBefore = folders;
+    const expandedBefore = expanded;
+    const openBefore = openFolder;
     // Staged files follow the folder, so they upload to its new path.
     itemsRef.current = itemsRef.current.map((item) =>
-      item.folder.startsWith(from)
-        ? { ...item, folder: rebase(item.folder) }
-        : item,
+      staged.has(item.id) ? { ...item, folder: rebase(item.folder) } : item,
     );
     setItems(itemsRef.current);
     setDocuments((current) =>
       current.map((document) =>
-        placedIn(document).startsWith(from)
+        before.has(document.documentId)
           ? { ...document, movingTo: rebase(placedIn(document)) }
           : document,
       ),
     );
+    setFolders((current) => current.map(rebase));
     setOpenFolder(rebase);
     setExpanded((current) => [
       ...current.map(rebase),
       ...withAncestors(parentOf(to)),
     ]);
     setLandedFolder(to);
-    // Moving documents keep the app polling; an empty folder needs one reload to show its new path.
-    if (!holdsDocuments) await loadDocuments(false);
+    const move = moveToFolder(token, { from: from }, to);
+    movingFoldersRef.current.set(move, { from: from, to: to });
+    try {
+      await move;
+    } catch (error) {
+      itemsRef.current = itemsRef.current.map((item) =>
+        staged.has(item.id) ? { ...item, folder: unbase(item.folder) } : item,
+      );
+      setItems(itemsRef.current);
+      setDocuments((current) =>
+        current.map((document) =>
+          before.has(document.documentId)
+            ? { ...document, movingTo: before.get(document.documentId) }
+            : document,
+        ),
+      );
+      setFolders(foldersBefore);
+      setExpanded(expandedBefore);
+      setOpenFolder((current) =>
+        current === rebase(openBefore) ? openBefore : current,
+      );
+      setLandedFolder(null);
+      notify("Couldn't move the folder", (error as Error).message);
+    } finally {
+      movingFoldersRef.current.delete(move);
+    }
   }
 
   /** Opens a folder in the table and shows it in the tree; a new folder starts from the top. */

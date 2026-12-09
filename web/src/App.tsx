@@ -452,6 +452,7 @@ export default function App(): React.JSX.Element {
       selectedDocument={selectedDocument}
       selectedDocumentData={selectedDocumentData}
       setDocuments={setDocuments}
+      setFolders={setFolders}
       showDocument={showDocument}
       usage={usage}
     />

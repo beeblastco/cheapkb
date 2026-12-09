@@ -3,10 +3,12 @@ import type { Document } from "@/lib/types";
 // The API's cap on each name in a folder path.
 const MAX_FOLDER_NAME_LENGTH = 100;
 
-/** How many documents sit in each folder or anywhere under it; "" counts every document. */
+/** How many documents sit in each folder or anywhere under it; "" counts every document.
+ * A document being deleted counts nowhere, so a deleted folder empties at once. */
 export function folderCounts(documents: Document[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const document of documents) {
+    if (document.status === "DELETING") continue;
     for (const path of withAncestors(placedIn(document))) {
       counts.set(path, (counts.get(path) ?? 0) + 1);
     }
@@ -21,13 +23,14 @@ export function folderName(path: string): string {
 }
 
 /** Every folder in tree order, parents before children: the empty folders the API lists and
- * the folders documents sit in, with all their parents. */
+ * the folders documents not being deleted sit in, with all their parents. */
 export function folderPaths(
   documents: Document[],
   markers: string[],
 ): string[] {
   const paths = new Set<string>();
-  for (const folder of [...markers, ...documents.map(placedIn)]) {
+  const kept = documents.filter((document) => document.status !== "DELETING");
+  for (const folder of [...markers, ...kept.map(placedIn)]) {
     for (const path of withAncestors(folder)) {
       if (path) paths.add(path);
     }

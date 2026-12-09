@@ -425,6 +425,7 @@ describe("frontend", () => {
         { documentId: "2", folder: "b/", movingTo: "" },
         { documentId: "3" },
         { documentId: "4", folder: "projects/", movingTo: "a b/x/" },
+        { documentId: "5", folder: "gone/", status: "DELETING" },
       ] as Document[];
       expect(folderPaths(documents, ["projects/clients/acme/", "b/"])).toEqual([
         "a b/",

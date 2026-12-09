@@ -45,6 +45,7 @@ function WorkspaceContent({
   selectedDocument,
   selectedDocumentData,
   setDocuments,
+  setFolders,
   showDocument,
   usage,
 }: {
@@ -66,6 +67,7 @@ function WorkspaceContent({
   selectedDocument: Document | null;
   selectedDocumentData: Record<string, unknown> | null;
   setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
+  setFolders: React.Dispatch<React.SetStateAction<string[]>>;
   showDocument: (documentId: string) => void;
   usage: UsageSummary | null;
 }): React.JSX.Element {
@@ -93,6 +95,7 @@ function WorkspaceContent({
           loading={loadingDocuments}
           token={identity.token}
           setDocuments={setDocuments}
+          setFolders={setFolders}
           loadDocuments={loadDocuments}
           notify={notify}
           onDelete={deleteDocument}

@@ -112,7 +112,7 @@ export function DeleteFolderDialog({
 }
 
 /** Names a new folder or renames one. Opens for a new or rename FolderAction; onSubmit gets
- * the folder's new path and its error shows under the field. */
+ * the folder's new path and the dialog closes at once, since the change shows straight away. */
 export function FolderNameDialog({
   action,
   folders,
@@ -122,14 +122,13 @@ export function FolderNameDialog({
   action: FolderAction | null;
   folders: string[];
   onClose: () => void;
-  onSubmit: (path: string) => Promise<void>;
+  onSubmit: (path: string) => void;
 }): React.JSX.Element {
   const open = action?.kind === "new" || action?.kind === "rename";
   // The last new or rename asked for, so the text holds while the dialog fades out.
   const [seed, setSeed] = useState<FolderAction | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
   // Each opening starts from the folder's current name.
   if (open && seed !== action) {
     setSeed(action);
@@ -139,8 +138,8 @@ export function FolderNameDialog({
   const renaming = seed?.kind === "rename" ? seed.path : "";
   const parent = seed?.kind === "new" ? seed.parent : parentOf(renaming);
 
-  /** Checks the name, then creates or renames and closes, or shows why it failed. */
-  async function submit(event: React.FormEvent): Promise<void> {
+  /** Checks the name, then creates or renames and closes, or shows why the name is refused. */
+  function submit(event: React.FormEvent): void {
     event.preventDefault();
     const invalid = validateFolderName(name);
     const path = `${parent}${name.trim()}/`;
@@ -149,15 +148,8 @@ export function FolderNameDialog({
     if (folders.includes(path)) {
       return setError(`${name.trim()} is already here.`);
     }
-    setSaving(true);
-    try {
-      await onSubmit(path);
-      onClose();
-    } catch (caught) {
-      setError((caught as Error).message);
-    } finally {
-      setSaving(false);
-    }
+    onSubmit(path);
+    onClose();
   }
 
   return (
@@ -182,7 +174,6 @@ export function FolderNameDialog({
             <Input
               aria-invalid={Boolean(error) || undefined}
               autoFocus
-              disabled={saving}
               id="folder-name"
               onChange={(event) => {
                 setName(event.target.value);
@@ -198,14 +189,13 @@ export function FolderNameDialog({
           <DialogFooter>
             <Button
               className="cursor-pointer"
-              disabled={saving}
               onClick={onClose}
               type="button"
               variant="outline"
             >
               Cancel
             </Button>
-            <Button className="cursor-pointer" disabled={saving} type="submit">
+            <Button className="cursor-pointer" type="submit">
               {renaming ? "Rename" : "Create"}
             </Button>
           </DialogFooter>
