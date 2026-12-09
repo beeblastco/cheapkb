@@ -86,6 +86,7 @@ import {
   folderCounts,
   folderName,
   folderPaths,
+  isValidFolderPath,
   parentOf,
   placedIn,
   withAncestors,
@@ -441,10 +442,19 @@ export function DocumentsCard({
           "Only PDF, Markdown, text, JPEG, PNG, WebP, and GIF files are supported.",
         );
       }
-      const validFiles = supportedFiles.filter(
+      const placeable = supportedFiles.filter(({ folder }) =>
+        isValidFolderPath(folder),
+      );
+      if (placeable.length !== supportedFiles.length) {
+        notify(
+          "Some files were not added",
+          "Folder names must be 100 characters or fewer, and a whole path 512 bytes or fewer.",
+        );
+      }
+      const validFiles = placeable.filter(
         ({ file }) => !validateUploadFile(file),
       );
-      const oversized = supportedFiles.length - validFiles.length;
+      const oversized = placeable.length - validFiles.length;
       if (oversized > 0) {
         notify(
           "Some files were not added",

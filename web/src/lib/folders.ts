@@ -1,6 +1,7 @@
 import type { Document } from "@/lib/types";
 
-// The API's cap on each name in a folder path.
+// The API's caps on a whole folder path and on each name in it.
+const MAX_FOLDER_BYTES = 512;
 const MAX_FOLDER_NAME_LENGTH = 100;
 
 /** How many documents sit in each folder or anywhere under it; "" counts every document.
@@ -37,6 +38,25 @@ export function folderPaths(
   }
 
   return [...paths].sort(comparePaths);
+}
+
+/** Whether the API takes a picked or dropped path such as "a/b/" ("" for the top level).
+ * Mirrors the API's rule, which counts names composed, as macOS names arrive decomposed. */
+export function isValidFolderPath(path: string): boolean {
+  const composed = path.normalize("NFC");
+  const names = composed.split("/").slice(0, -1);
+
+  return (
+    new TextEncoder().encode(composed).length <= MAX_FOLDER_BYTES &&
+    names.every(
+      (name) =>
+        Boolean(name.trim()) &&
+        name !== "." &&
+        name !== ".." &&
+        name.length <= MAX_FOLDER_NAME_LENGTH &&
+        !/\p{Cc}/u.test(name),
+    )
+  );
 }
 
 /** The folder that holds a path: "a/" for "a/b/", "" for "a/". */

@@ -20,6 +20,7 @@ import {
 import {
   folderCounts,
   folderPaths,
+  isValidFolderPath,
   parentOf,
   validateFolderName,
 } from "../web/src/lib/folders";
@@ -457,6 +458,20 @@ describe("frontend", () => {
       );
       expect(validateFolderName("a".repeat(101))).toBe("Up to 100 characters.");
       expect(validateFolderName(` ${"a".repeat(100)} `)).toBe("");
+    });
+
+    it("refuses picked or dropped folder paths the API refuses", () => {
+      expect(isValidFolderPath("")).toBe(true);
+      expect(isValidFolderPath("Large Language Model/BERT-Architecture/")).toBe(
+        true,
+      );
+      expect(isValidFolderPath(`${"a".repeat(100)}/`)).toBe(true);
+      expect(isValidFolderPath(`${"a".repeat(101)}/`)).toBe(false);
+      expect(isValidFolderPath(`${"a".repeat(100)}/`.repeat(5))).toBe(true);
+      expect(isValidFolderPath(`${"a".repeat(100)}/`.repeat(6))).toBe(false);
+      expect(isValidFolderPath(" /")).toBe(false);
+      // macOS names arrive decomposed; the API counts them composed, as 60 characters.
+      expect(isValidFolderPath(`${"e\u0301".repeat(60)}/`)).toBe(true);
     });
   });
 
