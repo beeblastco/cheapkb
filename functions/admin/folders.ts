@@ -192,14 +192,10 @@ async function deleteSource(document: DocumentRow): Promise<void> {
         }),
       );
     } catch (error) {
-      // The file or row is already gone, so the cleanup has run or will run without it.
-      if (
-        (error as Error).name === "NotFound" ||
-        error instanceof ConditionalCheckFailedException
-      ) {
-        return;
-      }
-      throw error;
+      // The row is gone, so the cleanup already ran.
+      if (error instanceof ConditionalCheckFailedException) return;
+      // A missing file still gets the delete below, whose delete marker starts the cleanup.
+      if ((error as Error).name !== "NotFound") throw error;
     }
   }
   await s3.send(

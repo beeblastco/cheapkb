@@ -46,8 +46,8 @@ const VectorIndexName = process.env.VECTOR_INDEX_NAME!;
 // status, so only settled documents can be retagged.
 const EDITABLE_STATUSES = new Set(["EMBEDDED", "FAILED"]);
 const UPDATING_STATUS = "UPDATING";
-// A handler killed mid-propagation cannot release its lease, so an abandoned
-// one must expire or the document stays uneditable. It times out at 60s.
+// A handler killed mid-propagation cannot release its lease, so an abandoned one must
+// expire or the document stays uneditable. PATCH times out at 60s, the move worker at 300s.
 const LEASE_TTL_MS = 5 * 60 * 1000;
 // Matches the ingest adapter's grace for a POST that started just before its form
 // expired, so no edit can race a replacement that may still land.

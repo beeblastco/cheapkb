@@ -913,7 +913,7 @@ components:
         folders:
           type: array
           items: { type: string }
-          description: Empty folders made with POST /folders, such as "Projects/acme/"
+          description: Folders made with POST /folders or by a rename, such as "Projects/acme/". A folder can also hold documents.
 
     FolderPath:
       type: string

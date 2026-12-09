@@ -375,6 +375,30 @@ describe("DELETE /folders", () => {
         .sort(),
     ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
   });
+
+  it("still deletes a finished document's missing file, so its delete marker starts the cleanup", async () => {
+    s3Mock
+      .on(HeadObjectCommand)
+      .rejects(Object.assign(new Error("Not Found"), { name: "NotFound" }));
+
+    const response = await folders(
+      apiEvent({
+        queryStringParameters: { path: "Old" },
+        requestContext: {
+          ...requestContext,
+          http: { ...requestContext.http, method: "DELETE" },
+        },
+      }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    expect(
+      s3Mock
+        .commandCalls(DeleteObjectCommand)
+        .map((call) => call.args[0].input.Key)
+        .sort(),
+    ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
+  });
 });
 
 describe("move stage", () => {
