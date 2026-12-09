@@ -148,6 +148,8 @@ export interface MoveMessage {
   stage: "move";
   documentId: string;
   userId: string;
+  // The folder this message moves the document to; a newer move's message owns any other.
+  to: string;
   attempt?: number;
 }
 

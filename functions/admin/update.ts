@@ -24,6 +24,7 @@ import {
   docId,
   dynamo,
   extractUserId,
+  isOwnedInScope,
   getDocument,
   isShortStringArray,
   listDocumentChunkItems,
@@ -62,9 +63,12 @@ interface Lease {
 /** PATCH /documents/{id}: replaces an owned document's tags, moves it to another folder,
  * or both, in META and its vectors. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   // Each edit rewrites every vector, so edits are rate limited.
@@ -103,8 +107,9 @@ export async function handler(
   const validationError = validateBody(body);
   if (validationError) return json(400, { error: validationError });
 
+  // The lease is taken on this read's revision, so a move after it makes the edit fail.
   const document = await getDocument(documentId, dynamo, TableName);
-  if (!document || document.userId !== userId) {
+  if (!isOwnedInScope(document, userId, scope)) {
     return json(404, { error: "Document not found" });
   }
 
@@ -123,6 +128,11 @@ export async function handler(
     body.folder === undefined || !("folder" in parsed)
       ? (document.folder ?? "")
       : parsed.folder;
+  if (!folder.startsWith(scope)) {
+    return json(403, {
+      error: "This key cannot move documents out of its folder",
+    });
+  }
   // Only an edit that grows the metadata is held to the budget, so documents
   // stored before it can still be retagged or cleared.
   const nextBytes = metadataBytes(document.title, tags, document.authors);
@@ -185,7 +195,7 @@ export async function editDocument(
     chunkItems = await listDocumentChunkItems(documentId, dynamo, TableName);
     const updatedVectors = await rewriteDocumentVectors(
       chunkItems,
-      { folder: folder, tags: tags },
+      documentFields(document, folder, tags),
       vectors,
       VectorBucketName,
       VectorIndexName,
@@ -198,12 +208,13 @@ export async function editDocument(
       // Another upload took the name mid-move, so the vectors go back where META says.
       await rewriteDocumentVectors(
         chunkItems,
-        { folder: document.folder ?? "", tags: document.tags ?? null },
+        documentFields(document, document.folder ?? "", document.tags ?? null),
         vectors,
         VectorBucketName,
         VectorIndexName,
       );
       await releaseLease(document, lease);
+      await removeWritesAfterDelete(documentId, chunkItems);
       return nameTaken(document, folder);
     }
     return json(200, {
@@ -217,6 +228,18 @@ export async function editDocument(
     // The META row still holds the old tags and folder, so releasing the lease
     // reports the edit as not applied. Retrying re-propagates and converges.
     console.error("[update]", error);
+    // Some batches may hold the new folder or tags; putting them back keeps search on META's.
+    try {
+      await rewriteDocumentVectors(
+        chunkItems,
+        documentFields(document, document.folder ?? "", document.tags ?? null),
+        vectors,
+        VectorBucketName,
+        VectorIndexName,
+      );
+    } catch (restoreError) {
+      console.error("[update] restore vectors:", restoreError);
+    }
     await releaseLease(document, lease);
     try {
       await removeWritesAfterDelete(documentId, chunkItems);
@@ -456,6 +479,22 @@ function isLeaseExpired(document: DocumentRow): boolean {
   const heldSince = Date.parse(document.updatedAt ?? "");
 
   return !Number.isFinite(heldSince) || Date.now() - heldSince > LEASE_TTL_MS;
+}
+
+/** The row fields every rewritten vector carries; title, authors and file link come back
+ * from the row in case an earlier rewrite trimmed them. */
+function documentFields(
+  document: DocumentRow,
+  folder: string,
+  tags: string[] | null,
+): Parameters<typeof rewriteDocumentVectors>[1] {
+  return {
+    folder: folder,
+    tags: tags,
+    title: document.title,
+    authors: document.authors,
+    sourceKey: document.sourceKey,
+  };
 }
 
 function json(

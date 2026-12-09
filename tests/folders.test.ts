@@ -43,11 +43,12 @@ function patchFolder(body: unknown) {
   });
 }
 
-function moveMessage(documentId: string): string {
+function moveMessage(documentId: string, to: string): string {
   return JSON.stringify({
     stage: "move",
     documentId: documentId,
     userId: "owner",
+    to: to,
   });
 }
 
@@ -115,12 +116,53 @@ describe("PATCH /folders", () => {
     const entries = sqsMock.commandCalls(SendMessageBatchCommand)[0].args[0]
       .input.Entries!;
     expect(entries.map((entry) => JSON.parse(entry.MessageBody!))).toEqual(
-      ["doc-1", "doc-2", "doc-3"].map((documentId) => ({
+      targets.slice(0, 3).map(([pk, to]) => ({
         stage: "move",
-        documentId: documentId,
+        documentId: String(pk).slice(4),
         userId: "owner",
+        to: to,
       })),
     );
+  });
+
+  it("leaves the agent key behind when its new path already held documents", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "MCP_KEY" } })
+      .resolves({ Item: { folder: "Projects/acme/" } });
+
+    const response = await folders(
+      patchFolder({ from: "Projects/acme", to: "Projects/acmex" }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const keyUpdates = dynamoMock
+      .commandCalls(UpdateCommand)
+      .filter((call) => call.args[0].input.Key!.pk === "ACCOUNT#owner");
+    expect(keyUpdates).toHaveLength(0);
+  });
+
+  it("resends failed moves, then clears the ones that never went out", async () => {
+    // doc-2 fails every time; on the resends it is the only entry, so its id is "0".
+    sqsMock
+      .on(SendMessageBatchCommand)
+      .resolvesOnce({
+        Failed: [{ Id: "1", SenderFault: false, Code: "InternalError" }],
+      })
+      .resolves({
+        Failed: [{ Id: "0", SenderFault: false, Code: "InternalError" }],
+      });
+
+    const response = await folders(
+      patchFolder({ from: "Projects/acme", to: "Clients/acme" }),
+    );
+
+    expect(response.statusCode).toBe(500);
+    expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(3);
+    const cleared = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.UpdateExpression === "REMOVE movingTo");
+    expect(cleared.map((input) => input.Key!.pk)).toEqual(["DOC#doc-2"]);
   });
 
   it("refuses a target that already holds one of the names, before moving anything", async () => {
@@ -181,7 +223,7 @@ describe("move stage", () => {
     edits.editDocument.mockResolvedValue({ statusCode: 200 });
   });
 
-  it("moves the document to its movingTo, then clears only that target", async () => {
+  it("moves the document to its message's target and ignores a message a newer move replaced", async () => {
     dynamoMock.on(GetCommand).resolves({
       Item: {
         pk: "DOC#doc-2",
@@ -191,13 +233,18 @@ describe("move stage", () => {
       },
     });
 
-    const result = await move(sqsEvent("m-1", moveMessage("doc-2")));
+    const stale = await move(sqsEvent("m-0", moveMessage("doc-2", "Old/")));
+    const result = await move(
+      sqsEvent("m-1", moveMessage("doc-2", "Clients/acme/notes/")),
+    );
 
+    expect(stale.batchItemFailures).toEqual([]);
     expect(result.batchItemFailures).toEqual([]);
+    expect(edits.editDocument).toHaveBeenCalledTimes(1);
     expect(edits.editDocument.mock.calls[0][2]).toBe("Clients/acme/notes/");
-    const clear = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
-    expect(clear.UpdateExpression).toBe("REMOVE movingTo");
-    expect(clear.ExpressionAttributeValues).toEqual({
+    const clears = dynamoMock.commandCalls(UpdateCommand);
+    expect(clears).toHaveLength(1);
+    expect(clears[0].args[0].input.ExpressionAttributeValues).toEqual({
       ":target": "Clients/acme/notes/",
     });
   });
@@ -214,8 +261,8 @@ describe("move stage", () => {
       body: JSON.stringify({ error: "Cannot edit metadata" }),
     });
 
-    const done = await move(sqsEvent("m-1", moveMessage("doc-1")));
-    const busy = await move(sqsEvent("m-2", moveMessage("doc-2")));
+    const done = await move(sqsEvent("m-1", moveMessage("doc-1", "B/")));
+    const busy = await move(sqsEvent("m-2", moveMessage("doc-2", "B/")));
 
     expect(done.batchItemFailures).toEqual([]);
     expect(busy.batchItemFailures).toEqual([]);

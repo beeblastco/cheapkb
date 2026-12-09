@@ -228,7 +228,7 @@ def anchors : List (String × String) :=
    ("functions/s3/ingest-adapter.ts", "UpdateExpression: \"SET countedBytes = :counted\","),
    ("functions/s3/ingest-adapter.ts", "ConditionExpression: \"#s = :queued\","),
    ("functions/s3/ingest-adapter.ts", ": \"countedBytes = :previous AND #s <> :deleting\","),
-   ("functions/admin/delete.ts", "({ countedBytes } = await markDeleting(documentId, null));"),
+   ("functions/admin/delete.ts", "({ countedBytes } = await markDeleting(documentId, null, scope));"),
    ("functions/s3/cleanup-adapter.ts", "({ countedBytes } = marked);"),
    ("functions/admin/delete.ts", "`delete:${documentId}`,"),
    ("functions/s3/cleanup-adapter.ts", "`delete:${documentId}`,"),

@@ -18,6 +18,7 @@ import {
   type S3VectorsClient,
 } from "@aws-sdk/client-s3vectors";
 import {
+  BatchGetCommand,
   BatchWriteCommand,
   type BatchWriteCommandInput,
   DeleteCommand,
@@ -444,6 +445,35 @@ export async function getDocument(
 
 /** Returns the user's account profile, creating it on the default plan once.
  * Used by getUsageSummary so every caller has an account row. */
+/** Reads document rows strongly, 100 per call, keyed by document id. A folder-limited search
+ * and list check each result against its row, which a move updates before the index settles. */
+export async function getDocumentsById(
+  documentIds: string[],
+  tableName: string,
+): Promise<Map<string, DocumentRow>> {
+  const rows = new Map<string, DocumentRow>();
+  const ids = [...new Set(documentIds)];
+  for (let start = 0; start < ids.length; start += 100) {
+    let keys = ids
+      .slice(start, start + 100)
+      .map((id) => ({ pk: `DOC#${id}`, sk: "META" }));
+    for (let attempt = 0; keys.length > 0 && attempt < 3; attempt += 1) {
+      const result = await dynamo.send(
+        new BatchGetCommand({
+          RequestItems: { [tableName]: { Keys: keys, ConsistentRead: true } },
+        }),
+      );
+      for (const item of result.Responses?.[tableName] ?? []) {
+        rows.set(docId(String(item.pk)), item as DocumentRow);
+      }
+      keys = (result.UnprocessedKeys?.[tableName]?.Keys ?? []) as typeof keys;
+    }
+    if (keys.length > 0) throw new Error("Failed to read documents");
+  }
+
+  return rows;
+}
+
 export async function getOrCreateAccount(
   userId: string,
   tableName: string,
@@ -804,7 +834,13 @@ export async function recordUsage(
  * PutVectors replaces metadata, so each vector is fetched and re-put whole with its embedding. */
 export async function rewriteDocumentVectors(
   chunkItems: ChunkItem[],
-  fields: { folder: string; tags: string[] | null },
+  fields: {
+    folder: string;
+    tags: string[] | null;
+    title?: string | null;
+    authors?: string[] | null;
+    sourceKey?: string;
+  },
   vectorClient: S3VectorsClient,
   vectorBucketName: string,
   vectorIndexName: string,
@@ -1133,12 +1169,20 @@ export function embeddingModel(): string {
 /** Returns the caller's user id, which the API's Lambda authorizer verified.
  * Handlers return `response` as-is when it is set, which is a 401. */
 export function extractUserId(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
-): { userId: string; response?: APIGatewayProxyStructuredResultV2 } {
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
+): {
+  userId: string;
+  folder: string;
+  response?: APIGatewayProxyStructuredResultV2;
+} {
   const userId = event.requestContext.authorizer?.lambda?.userId;
   if (!userId) {
     return {
       userId: "",
+      folder: "",
       response: {
         statusCode: 401,
         headers: { "Content-Type": "application/json" },
@@ -1147,7 +1191,11 @@ export function extractUserId(
     };
   }
 
-  return { userId: userId };
+  // Only the MCP server sets folder, for a key limited to one; "" is the whole account.
+  return {
+    userId: userId,
+    folder: event.requestContext.authorizer?.lambda?.folder ?? "",
+  };
 }
 
 /** Keeps a vector's filterable metadata under the S3 Vectors cap. When it is over,
@@ -1198,6 +1246,18 @@ export function hashMcpKey(apiKey: string): string {
 
 /** Whether a document counts against the in-flight limit: a pending replacement until it can
  * no longer land, UPLOADED for 15 minutes and other unsettled statuses for an hour. */
+/** Whether the caller owns the row and it sits in their key's folder ("" for the whole account).
+ * A row outside answers as not found, so a folder key never learns of the rest. */
+export function isOwnedInScope(
+  document: DocumentRow | null | undefined,
+  userId: string,
+  scope: string,
+): document is DocumentRow {
+  return (
+    document?.userId === userId && (document.folder ?? "").startsWith(scope)
+  );
+}
+
 export function isDocumentInFlight(
   item: {
     status?: unknown;
@@ -1363,11 +1423,11 @@ async function sumUsageNano(
   return total;
 }
 
-/** Returns vector metadata with its tags and folder replaced, dropping a key when empty.
- * Used by rewriteDocumentVectors. */
+/** Returns vector metadata with its tags and folder replaced, dropping a key when empty, and
+ * the row's title, authors and file link put back. Used by rewriteDocumentVectors. */
 function applyDocumentFields(
   metadata: DocumentType | undefined,
-  fields: { folder: string; tags: string[] | null },
+  fields: Parameters<typeof rewriteDocumentVectors>[1],
 ): DocumentType {
   const next: Record<string, DocumentType> = {
     ...(metadata as Record<string, DocumentType> | undefined),
@@ -1378,6 +1438,9 @@ function applyDocumentFields(
   else delete next.tags;
   if (fields.folder) next.folder = fields.folder;
   else delete next.folder;
+  if (fields.title) next.title = fields.title;
+  if (fields.authors?.length) next.authors = fields.authors;
+  if (fields.sourceKey) next.sourceKey = fields.sourceKey;
 
   return fitFilterableMetadata(next);
 }

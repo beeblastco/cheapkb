@@ -16,7 +16,9 @@ import {
   embeddingDimension,
   embeddingModel,
   extractUserId,
+  getDocumentsById,
   invokeEmbeddingModel,
+  isOwnedInScope,
   matchesImageSignature,
   recordUsage,
 } from "../utils";
@@ -64,9 +66,12 @@ interface VectorMetadata {
 
 /** API handler for POST /query; embeds the text or image and searches the caller's vectors. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
   // Both limits are read at once; the rate limit still answers first.
   const [{ allowed: rateAllowed, remaining }, { allowed: usageAllowed }] =
@@ -166,7 +171,7 @@ export async function handler(
     let vectorFilter: Record<string, DocumentType>;
     try {
       vectorFilter = buildFilter(
-        filters as Record<string, unknown> | undefined,
+        scopeFilters(filters as Record<string, unknown> | undefined, scope),
         userId,
       );
     } catch (err) {
@@ -208,7 +213,24 @@ export async function handler(
     ]);
     if (billed.status === "rejected") throw billed.reason;
     if (search.status === "rejected") throw search.reason;
-    const matches = search.value.vectors ?? [];
+    let matches = search.value.vectors ?? [];
+    // A move rewrites vectors before its row, so a folder key keeps only documents whose row
+    // is in its folder too.
+    if (scope && matches.length > 0) {
+      const rows = await getDocumentsById(
+        matches.map(
+          (match) =>
+            (match.metadata as VectorMetadata | undefined)?.documentId ?? "",
+        ),
+        env("TABLE_NAME"),
+      );
+      matches = matches.filter((match) => {
+        const row = rows.get(
+          (match.metadata as VectorMetadata | undefined)?.documentId ?? "",
+        );
+        return isOwnedInScope(row, userId, scope);
+      });
+    }
     // Vectors carry their full chunk text. Only legacy vectors, cut to 500
     // characters, point at a chunk object that still holds the full text.
     const chunks = await Promise.all(
@@ -391,6 +413,27 @@ function isValidImageDataUri(value: string): boolean {
     bytes.byteLength <= 5 * 1024 * 1024 &&
     matchesImageSignature(bytes, match[1])
   );
+}
+
+/** Narrows a folder key's filters to its folder. A $startsWith inside it is kept, and any other
+ * folder condition stays ANDed, so a caller can only narrow the search further. */
+function scopeFilters(
+  filters: Record<string, unknown> | undefined,
+  scope: string,
+): Record<string, unknown> | undefined {
+  if (!scope) return filters;
+  const requested = filters?.folder;
+  const conditions: Record<string, unknown> =
+    requested && typeof requested === "object" && !Array.isArray(requested)
+      ? { ...(requested as Record<string, unknown>) }
+      : requested === undefined
+        ? {}
+        : { $eq: requested };
+  const prefix = conditions.$startsWith;
+  conditions.$startsWith =
+    typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
+
+  return { ...filters, folder: conditions };
 }
 
 /** Checks that a filter operator's value has the type S3 Vectors accepts for it. */

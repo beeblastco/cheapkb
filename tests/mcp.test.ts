@@ -7,6 +7,7 @@ import {
   S3VectorsClient,
 } from "@aws-sdk/client-s3vectors";
 import {
+  BatchGetCommand,
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -27,6 +28,8 @@ vi.hoisted(() => {
   process.env.ACCOUNTS_TABLE_NAME = "accounts";
   process.env.EMBEDDING_DIMENSION = "3";
   process.env.RATE_LIMITS_TABLE_NAME = "rate-limits";
+  process.env.STORAGE_BUCKET_NAME = "storage";
+  process.env.TABLE_NAME = "meta";
   process.env.VECTOR_BUCKET_NAME = "vectors";
   process.env.VECTOR_INDEX_NAME = "index";
 });
@@ -219,7 +222,7 @@ describe("MCP", () => {
     });
   });
 
-  it("keeps a folder key inside its folder on search, read, add and list", async () => {
+  it("keeps a folder key inside its folder on search, read, add and list, by the rows", async () => {
     const apiKey = await trustIssuedKey();
     const { keyHash } =
       dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item!;
@@ -238,12 +241,27 @@ describe("MCP", () => {
         { pk: "DOC#doc_top", userId: "owner" },
       ],
     });
+    // doc_moved's vectors still say the key's folder, but its row has moved out.
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          { pk: "DOC#doc_in", userId: "owner", folder: "Projects/acme/x/" },
+          { pk: "DOC#doc_moved", userId: "owner", folder: "Other/" },
+        ],
+      },
+    });
     dynamoMock.on(PutCommand).resolves({});
     bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 11));
-    vectorsMock.on(QueryVectorsCommand).resolves({ vectors: [] });
+    vectorsMock.on(QueryVectorsCommand).resolves({
+      vectors: ["doc_in", "doc_moved"].map((documentId) => ({
+        key: `${documentId}#0`,
+        distance: 0.1,
+        metadata: { documentId: documentId, folder: "Projects/acme/x/" },
+      })),
+    });
     const client = await connect(apiKey, "2026-07-28");
 
-    await client.callTool({
+    const searched = await client.callTool({
       name: "search",
       arguments: {
         query: "plans",
@@ -279,6 +297,10 @@ describe("MCP", () => {
         { folder: { $startsWith: "Projects/acme/" } },
       ],
     });
+    const { results } = JSON.parse(
+      (searched.content as Array<{ text: string }>)[0].text,
+    ) as { results: Array<{ documentId: string }> };
+    expect(results.map((result) => result.documentId)).toEqual(["doc_in"]);
     expect(read.isError).toBe(true);
     expect(added.isError).toBe(true);
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);

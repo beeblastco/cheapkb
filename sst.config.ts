@@ -1065,6 +1065,8 @@ export default $config({
             tagsTable.arn,
           ],
         },
+        // A folder key's search and list check each document row in one batch read.
+        { actions: ["dynamodb:BatchGetItem"], resources: [table.arn] },
         {
           actions: ["dynamodb:GetItem"],
           resources: [plansTable.arn],

@@ -26,14 +26,15 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
     try {
       const message = JSON.parse(record.body) as MoveMessage;
       const document = await getDocument(message.documentId, dynamo, TableName);
+      // A newer move replaced this one's target, and its own message moves the document.
       if (
         !document ||
         document.userId !== message.userId ||
-        document.movingTo === undefined
+        document.movingTo !== message.to
       ) {
         continue;
       }
-      const target = document.movingTo;
+      const target = message.to;
       if ((document.folder ?? "") !== target) {
         const result = await editDocument(
           document,

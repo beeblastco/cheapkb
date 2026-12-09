@@ -64,9 +64,12 @@ const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /** POST /upload: creates or reserves a document and returns a presigned S3 POST for its source. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   // Both limits are read at once; the rate limit still answers first.
@@ -139,6 +142,15 @@ export async function handler(
     // validateBody already refused a bad path, so this is the stored form.
     const parsed = parseFolder(body.folder);
     const folder = "folder" in parsed ? parsed.folder : "";
+    if (!folder.startsWith(scope)) {
+      return {
+        statusCode: 403,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          error: "This key cannot upload outside its folder",
+        }),
+      };
+    }
     const dedupeKey = createDedupeKey(userId, folder, filename, mimeType);
     const contentSha256 = body.contentSha256 as string | undefined;
     const [mapping, contentClaim] = await Promise.all([

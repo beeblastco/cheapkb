@@ -101,6 +101,23 @@ export async function handler(
   }
 }
 
+/** Clears a move that was never queued, only while it still names this target. */
+async function cancelMove(message: MoveMessage): Promise<void> {
+  try {
+    await dynamo.send(
+      new UpdateCommand({
+        TableName: TableName,
+        Key: { pk: `DOC#${message.documentId}`, sk: "META" },
+        UpdateExpression: "REMOVE movingTo",
+        ConditionExpression: "movingTo = :to",
+        ExpressionAttributeValues: { ":to": message.to },
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+  }
+}
+
 /** Marks every document under the folder deleting and deletes its source, as an account reset
  * does; the cleanup adapter then removes its data and subtracts its bytes. A document moving
  * into the folder counts as in it, one moving out does not. */
@@ -113,7 +130,9 @@ async function deleteFolder(
   );
   for (let start = 0; start < documents.length; start += BATCH_SIZE) {
     const batch = documents.slice(start, start + BATCH_SIZE);
-    const marked = await Promise.all(batch.map(markDeleting));
+    const marked = await Promise.all(
+      batch.map((document) => markDeleting(document, folder)),
+    );
     await Promise.all(
       batch
         .filter((document, index) => marked[index] && document.sourceKey)
@@ -195,17 +214,23 @@ async function listMarkers(userId: string, folder: string): Promise<string[]> {
   return markers;
 }
 
-/** Returns false when the document was already gone. */
-async function markDeleting(document: DocumentRow): Promise<boolean> {
+/** Returns false when the document is gone or no longer in or moving into the folder,
+ * since the index the list came from lags a move. */
+async function markDeleting(
+  document: DocumentRow,
+  folder: string,
+): Promise<boolean> {
   try {
     await dynamo.send(
       new UpdateCommand({
         TableName: TableName,
         Key: { pk: document.pk, sk: "META" },
         UpdateExpression: "SET #s = :s, updatedAt = :t REMOVE lastError",
-        ConditionExpression: "attribute_exists(pk)",
+        ConditionExpression:
+          "attribute_exists(pk) AND ((attribute_not_exists(movingTo) AND begins_with(folder, :folder)) OR begins_with(movingTo, :folder))",
         ExpressionAttributeNames: { "#s": "status" },
         ExpressionAttributeValues: {
+          ":folder": folder,
           ":s": "DELETING",
           ":t": new Date().toISOString(),
         },
@@ -259,30 +284,48 @@ async function moveFolder(
     return json(400, { error: "A folder cannot move into itself" });
   }
 
-  const moves = (await listDocuments(userId))
+  const [documents, markers, targetMarkers] = await Promise.all([
+    listDocuments(userId),
+    listMarkers(userId, from),
+    listMarkers(userId, to),
+  ]);
+  const moves = documents
     .filter((document) => placedIn(document).startsWith(from))
     .map((document) => ({
       document: document,
       to: to + placedIn(document).slice(from.length),
     }));
+  const tooLong = [
+    ...moves.map((move) => move.to),
+    ...markers.map((path) => to + path.slice(from.length)),
+  ]
+    .map(parseFolder)
+    .find((parsed) => "error" in parsed);
+  if (tooLong) return json(400, tooLong);
+  // What was already at the target before the move; a key never follows into it.
+  const existing = [
+    ...documents.map(placedIn).filter((path) => path.startsWith(to)),
+    ...targetMarkers,
+  ];
   const response = await queueMoves(userId, moves, to);
   if (response.statusCode !== 202) return response;
 
-  const markers = await listMarkers(userId, from);
   for (const marker of new Set([from, ...markers])) {
     await putMarker(userId, to + marker.slice(from.length));
   }
   await deleteMarkers(userId, from);
-  await moveKeyScope(userId, from, to);
+  await moveKeyScope(userId, from, to, existing);
 
   return response;
 }
 
-/** An agent key limited to the moved folder, or to one under it, follows it. */
+/** An agent key limited to the moved folder, or to one under it, follows it, unless its new
+ * path already held documents or folders, which the key was never given. */
 async function moveKeyScope(
   userId: string,
   from: string,
   to: string,
+  existing: string[],
 ): Promise<void> {
   const key = { pk: `ACCOUNT#${userId}`, sk: "MCP_KEY" };
   const current = await dynamo.send(
@@ -294,6 +337,8 @@ async function moveKeyScope(
   );
   const scope = String(current.Item?.folder ?? "");
   if (!scope.startsWith(from)) return;
+  const next = to + scope.slice(from.length);
+  if (existing.some((path) => path.startsWith(next))) return;
   try {
     await dynamo.send(
       new UpdateCommand({
@@ -301,10 +346,7 @@ async function moveKeyScope(
         Key: key,
         UpdateExpression: "SET folder = :to",
         ConditionExpression: "folder = :from",
-        ExpressionAttributeValues: {
-          ":to": to + scope.slice(from.length),
-          ":from": scope,
-        },
+        ExpressionAttributeValues: { ":to": next, ":from": scope },
       }),
     );
   } catch (error) {
@@ -386,28 +428,50 @@ async function queueMoves(
       ),
     );
   }
-  const messages = moves.map(({ document }): MoveMessage => ({
-    stage: "move",
-    documentId: docId(document.pk),
-    userId: userId,
-  }));
-  for (let start = 0; start < messages.length; start += SEND_BATCH) {
-    const batch = messages.slice(start, start + SEND_BATCH);
-    const sent = await sqs.send(
-      new SendMessageBatchCommand({
-        QueueUrl: PipelineQueueUrl,
-        Entries: batch.map((message, index) => ({
-          Id: String(index),
-          MessageBody: JSON.stringify(message),
-        })),
-      }),
-    );
-    if ((sent.Failed ?? []).length > 0) {
-      throw new Error(`Queueing ${sent.Failed?.length} moves failed`);
-    }
+  const unsent = await sendMoves(
+    moves.map(({ document, to }) => ({
+      stage: "move",
+      documentId: docId(document.pk),
+      userId: userId,
+      to: to,
+    })),
+  );
+  // A move with no message would never run, so its row stops saying it is moving.
+  if (unsent.length > 0) {
+    await Promise.all(unsent.map(cancelMove));
+    throw new Error(`Queueing ${unsent.length} moves failed`);
   }
 
   return json(202, { folder: folder, movingDocuments: moves.length });
+}
+
+/** Sends move messages 10 at a time, resending failed entries up to 3 times. Returns the
+ * messages that never went out. */
+async function sendMoves(messages: MoveMessage[]): Promise<MoveMessage[]> {
+  const unsent: MoveMessage[] = [];
+  for (let start = 0; start < messages.length; start += SEND_BATCH) {
+    let batch = messages.slice(start, start + SEND_BATCH);
+    for (let attempt = 0; batch.length > 0 && attempt < 3; attempt += 1) {
+      try {
+        const sent = await sqs.send(
+          new SendMessageBatchCommand({
+            QueueUrl: PipelineQueueUrl,
+            Entries: batch.map((message, index) => ({
+              Id: String(index),
+              MessageBody: JSON.stringify(message),
+            })),
+          }),
+        );
+        const failed = new Set((sent.Failed ?? []).map((entry) => entry.Id));
+        batch = batch.filter((_, index) => failed.has(String(index)));
+      } catch (error) {
+        console.error("[folders] send moves:", error);
+      }
+    }
+    unsent.push(...batch);
+  }
+
+  return unsent;
 }
 
 function json(

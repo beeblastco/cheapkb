@@ -25,7 +25,6 @@ import { handler as updateTagHandler } from "../tags/update";
 import { TAG_COLORS } from "../types";
 import {
   dynamo,
-  getDocument,
   hashMcpKey,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
@@ -33,7 +32,6 @@ import {
 } from "../utils";
 
 const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
-const TableName = process.env.TABLE_NAME!;
 const BASE64 = /^[A-Za-z0-9+/\s]+={0,2}\s*$/;
 const MIME_TYPES = [
   "application/pdf",
@@ -177,7 +175,7 @@ async function addDocument(
   }
   // The hash lets the upload handler refuse bytes the user already stored.
   const created = await uploadHandler(
-    withUser(event, userId, {
+    withUser(event, userId, scope, {
       body: JSON.stringify({
         ...metadata,
         contentSha256: createHash("sha256").update(bytes).digest("hex"),
@@ -255,21 +253,6 @@ async function verifyMcpKey(
     : null;
 }
 
-/** Whether a document is inside the key's folder. One outside it answers as not found,
- * so a folder key cannot read, change or delete the rest of the account. */
-async function isInScope(
-  documentId: string,
-  userId: string,
-  scope: string,
-): Promise<boolean> {
-  if (!scope) return true;
-  const document = await getDocument(documentId, dynamo, TableName);
-
-  return (
-    document?.userId === userId && (document.folder ?? "").startsWith(scope)
-  );
-}
-
 /** Builds the per-request server bound to the key's user and folder: everything the web app does
  * except deleting all data, managing folders and managing the MCP key, which stay in the web app. */
 function createServer(
@@ -314,11 +297,8 @@ function createServer(
     async (args) =>
       toToolResult(
         await queryHandler(
-          withUser(event, userId, {
-            body: JSON.stringify({
-              ...args,
-              filters: scopeFilters(args.filters, scope),
-            }),
+          withUser(event, userId, scope, {
+            body: JSON.stringify(args),
           }),
         ),
       ),
@@ -344,7 +324,7 @@ function createServer(
       if ("error" in folder) return toolError(folder.error);
       return toToolResult(
         await listHandler(
-          withUser(event, userId, {
+          withUser(event, userId, scope, {
             queryStringParameters: { folder: folder.folder },
           }),
         ),
@@ -363,13 +343,13 @@ function createServer(
       annotations: READ_ONLY,
     },
     async ({ documentId }) =>
-      (await isInScope(documentId, userId, scope))
-        ? toToolResult(
-            await getHandler(
-              withUser(event, userId, { pathParameters: { id: documentId } }),
-            ),
-          )
-        : toolError("Document not found"),
+      toToolResult(
+        await getHandler(
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
+          }),
+        ),
+      ),
   );
   server.registerTool(
     "add_document",
@@ -429,16 +409,14 @@ function createServer(
       annotations: DESTRUCTIVE,
     },
     async ({ documentId, tags }) =>
-      (await isInScope(documentId, userId, scope))
-        ? toToolResult(
-            await updateHandler(
-              withUser(event, userId, {
-                pathParameters: { id: documentId },
-                body: JSON.stringify({ tags: tags }),
-              }),
-            ),
-          )
-        : toolError("Document not found"),
+      toToolResult(
+        await updateHandler(
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
+            body: JSON.stringify({ tags: tags }),
+          }),
+        ),
+      ),
   );
   server.registerTool(
     "reindex_document",
@@ -452,13 +430,13 @@ function createServer(
       annotations: WRITE,
     },
     async ({ documentId }) =>
-      (await isInScope(documentId, userId, scope))
-        ? toToolResult(
-            await reindexHandler(
-              withUser(event, userId, { pathParameters: { id: documentId } }),
-            ),
-          )
-        : toolError("Document not found"),
+      toToolResult(
+        await reindexHandler(
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
+          }),
+        ),
+      ),
   );
   server.registerTool(
     "delete_document",
@@ -472,13 +450,13 @@ function createServer(
       annotations: DESTRUCTIVE,
     },
     async ({ documentId }) =>
-      (await isInScope(documentId, userId, scope))
-        ? toToolResult(
-            await deleteHandler(
-              withUser(event, userId, { pathParameters: { id: documentId } }),
-            ),
-          )
-        : toolError("Document not found"),
+      toToolResult(
+        await deleteHandler(
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
+          }),
+        ),
+      ),
   );
   server.registerTool(
     "list_tags",
@@ -489,7 +467,7 @@ function createServer(
       annotations: READ_ONLY,
     },
     async () =>
-      toToolResult(await listTagsHandler(withUser(event, userId, {}))),
+      toToolResult(await listTagsHandler(withUser(event, userId, scope, {}))),
   );
   server.registerTool(
     "create_tag",
@@ -506,7 +484,7 @@ function createServer(
     async (args) =>
       toToolResult(
         await createTagHandler(
-          withUser(event, userId, { body: JSON.stringify(args) }),
+          withUser(event, userId, scope, { body: JSON.stringify(args) }),
         ),
       ),
   );
@@ -524,7 +502,7 @@ function createServer(
     async ({ name, color }) =>
       toToolResult(
         await updateTagHandler(
-          withUser(event, userId, {
+          withUser(event, userId, scope, {
             pathParameters: { name: encodeURIComponent(name) },
             body: JSON.stringify({ color: color }),
           }),
@@ -543,7 +521,7 @@ function createServer(
     async ({ name }) =>
       toToolResult(
         await deleteTagHandler(
-          withUser(event, userId, {
+          withUser(event, userId, scope, {
             pathParameters: { name: encodeURIComponent(name) },
           }),
         ),
@@ -558,7 +536,8 @@ function createServer(
       inputSchema: z.object({}),
       annotations: READ_ONLY,
     },
-    async () => toToolResult(await usageHandler(withUser(event, userId, {}))),
+    async () =>
+      toToolResult(await usageHandler(withUser(event, userId, scope, {}))),
   );
 
   return server;
@@ -578,27 +557,6 @@ function resolveFolder(
   }
 
   return parsed;
-}
-
-/** Narrows search filters to the key's folder. A $startsWith inside it is kept, and any other
- * folder condition stays ANDed, so a caller can only narrow the search further. */
-function scopeFilters(
-  filters: Record<string, unknown> | undefined,
-  scope: string,
-): Record<string, unknown> | undefined {
-  if (!scope) return filters;
-  const requested = filters?.folder;
-  const conditions: Record<string, unknown> =
-    requested && typeof requested === "object" && !Array.isArray(requested)
-      ? { ...(requested as Record<string, unknown>) }
-      : requested === undefined
-        ? {}
-        : { $eq: requested };
-  const prefix = conditions.$startsWith;
-  conditions.$startsWith =
-    typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
-
-  return { ...filters, folder: conditions };
 }
 
 function toolError(message: string): CallToolResult {
@@ -628,6 +586,7 @@ function toToolResult(
 function withUser(
   event: APIGatewayProxyEventV2,
   userId: string,
+  scope: string,
   input: Pick<
     APIGatewayProxyEventV2,
     "body" | "pathParameters" | "queryStringParameters"
@@ -641,7 +600,8 @@ function withUser(
     ...input,
     requestContext: {
       ...event.requestContext,
-      authorizer: { lambda: { userId: userId } },
+      // Each handler holds a folder key to its folder on the same read it acts on.
+      authorizer: { lambda: { userId: userId, folder: scope } },
     },
   };
 }
