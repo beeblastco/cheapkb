@@ -844,9 +844,9 @@ export function DocumentsCard({
                 await delay(PROCESSING_POLL_MS);
                 dropRemoved();
               }
+              pending.push(item);
               // A file removed while it waited leaves the count now, not when a worker reaches it.
-              if (isStillQueued(item.id)) pending.push(item);
-              else setSyncLeft((left) => left - 1);
+              dropRemoved();
               continue;
             }
             updateItem(item.id, {
