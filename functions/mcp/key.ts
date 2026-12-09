@@ -75,7 +75,7 @@ async function createKey(
   if ("error" in name) return json(400, { error: name.error });
   const scope = parseFolder(body.folder);
   if ("error" in scope) return json(400, { error: scope.error });
-  const permissions = readPermissions(body.permissions);
+  const permissions = readPermissions(body.permissions, callerPermissions);
   if ("error" in permissions) return json(400, { error: permissions.error });
   if (permissions.permissions.includes("admin") && scope.folder) {
     return json(400, {
@@ -146,7 +146,9 @@ async function listKeys(userId: string): Promise<McpKey[]> {
         id: isDefault ? DEFAULT_KEY_ID : String(item.sk).slice(8),
         name: isDefault ? "Default key" : String(item.name ?? ""),
         folder: String(item.folder ?? ""),
-        permissions: readMcpPermissions(item.permissions),
+        permissions: isDefault
+          ? [...DEFAULT_MCP_PERMISSIONS]
+          : readMcpPermissions(item.permissions),
         createdAt: String(item.createdAt ?? ""),
       };
     })
@@ -211,9 +213,15 @@ function readName(value: unknown): { name: string } | { error: string } {
 /** Reads the permissions asked for, in their fixed order; every key can read. */
 function readPermissions(
   value: unknown,
+  callerPermissions: readonly McpPermission[],
 ): { permissions: McpPermission[] } | { error: string } {
+  // Left out, a key gets the default as far as its caller holds it, so a narrower admin still succeeds.
   if (value === undefined || value === null) {
-    return { permissions: [...DEFAULT_MCP_PERMISSIONS] };
+    return {
+      permissions: DEFAULT_MCP_PERMISSIONS.filter((permission) =>
+        callerPermissions.includes(permission),
+      ),
+    };
   }
   if (
     !Array.isArray(value) ||

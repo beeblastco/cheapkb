@@ -230,7 +230,7 @@ async function addDocument(
       statusCode: 502,
       body: JSON.stringify({
         error:
-          "Storage rejected the file. Delete this document in the web app before adding it again.",
+          "Storage rejected the file. Delete this document before adding it again.",
         documentId: documentId,
       }),
     };
@@ -475,7 +475,7 @@ function registerAdminTools(
           .array(z.enum(MCP_PERMISSIONS))
           .optional()
           .describe(
-            "What the key may do; read, write and delete by default. Every key can read",
+            "What the key may do; read, write and delete by default, as far as this key has them. Every key can read",
           ),
       }),
       annotations: WRITE,

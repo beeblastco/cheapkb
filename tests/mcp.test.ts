@@ -8,6 +8,7 @@ import {
 } from "@aws-sdk/client-s3vectors";
 import {
   BatchGetCommand,
+  BatchWriteCommand,
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -384,8 +385,49 @@ describe("MCP", () => {
     expect(documents).toMatchObject([{ documentId: "doc_in", movingTo: null }]);
   });
 
+  it("routes each folder tool to its folder action", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: [] } });
+    dynamoMock.on(BatchWriteCommand).resolves({});
+    const client = await connect(apiKey, "2026-07-28");
+
+    const results = [
+      await client.callTool({
+        name: "create_folder",
+        arguments: { path: "projects/acme" },
+      }),
+      await client.callTool({
+        name: "move_folder",
+        arguments: { from: "projects/acme", to: "clients/acme" },
+      }),
+      await client.callTool({
+        name: "move_documents",
+        arguments: { documentIds: ["doc_gone"], to: "clients/acme" },
+      }),
+      await client.callTool({
+        name: "delete_folder",
+        arguments: { path: "clients/acme" },
+      }),
+    ];
+    await client.close();
+
+    // Each body is the one only its own method's branch returns.
+    expect(
+      results.map((result) =>
+        JSON.parse((result.content as Array<{ text: string }>)[0].text),
+      ),
+    ).toEqual([
+      { folder: "projects/acme/" },
+      { folder: "clients/acme/", movingDocuments: 0 },
+      { folder: "clients/acme/", movingDocuments: 0 },
+      { folder: "clients/acme/", deletingDocuments: 0 },
+    ]);
+  });
+
   it("lists only what a read-only key may do and refuses the rest", async () => {
-    const apiKey = await trustKey({ permissions: ["read"] });
+    // A named key row without permissions reads only; only the pre-named-keys row gets more.
+    const apiKey = await trustKey({ permissions: undefined });
     const client = await connect(apiKey, "2026-07-28");
 
     const { tools } = await client.listTools();
@@ -421,7 +463,8 @@ describe("MCP", () => {
     });
     const created = await client.callTool({
       name: "create_key",
-      arguments: { name: "Tracy", folder: "projects", permissions: ["read"] },
+      // No permissions asked: the default narrows to what this admin key holds.
+      arguments: { name: "Tracy", folder: "projects" },
     });
     const unconfirmed = await client.callTool({
       name: "delete_all_data",

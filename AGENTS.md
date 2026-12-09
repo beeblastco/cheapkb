@@ -41,7 +41,7 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 - Cheap pay-per-use search: serverless only, no idle cost, aims for the free tier.
 - One-prompt setup: deploy and search from a single prompt or command.
 - Per-customer isolation: every read and write scoped to its owner, encrypted at rest.
-- MCP access: agents do what the web app does through one key at `/mcp`.
+- MCP access: agents do what the web app does at `/mcp`, each through its own key with a folder and permissions.
 - Folders: S3-style paths on documents that limit search, listing and agent keys.
 
 ## Checks and automation

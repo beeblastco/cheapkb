@@ -146,8 +146,9 @@ async function deleteFolder(
   folder: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   if (!folder.startsWith(scope) || folder === scope) return outsideScope(scope);
-  const documents = (await listDocuments(userId)).filter((document) =>
-    placedIn(document).startsWith(folder),
+  const documents = (await listDocuments(userId)).filter(
+    (document) =>
+      placedIn(document).startsWith(folder) && inScope(document, scope),
   );
   let deleting = 0;
   for (let start = 0; start < documents.length; start += BATCH_SIZE) {
@@ -155,7 +156,7 @@ async function deleteFolder(
     // Saved before the mark, so a retry after a request cut short still refunds the size.
     await Promise.all(batch.map(saveSourceSize));
     const marked = await Promise.all(
-      batch.map((document) => markDeleting(document, folder)),
+      batch.map((document) => markDeleting(document, scope, folder)),
     );
     deleting += marked.filter(Boolean).length;
     // A missing file still gets a delete, whose delete marker starts the cleanup.
@@ -257,9 +258,10 @@ async function listMarkers(userId: string, folder: string): Promise<string[]> {
 }
 
 /** Returns false when the document is gone or no longer in or moving into the folder,
- * since the index the list came from lags a move. */
+ * since the index the list came from lags a move, or has left the key's folder. */
 async function markDeleting(
   document: DocumentRow,
+  scope: string,
   folder: string,
 ): Promise<boolean> {
   try {
@@ -268,13 +270,13 @@ async function markDeleting(
         TableName: TableName,
         Key: { pk: document.pk, sk: "META" },
         UpdateExpression: "SET #s = :s, updatedAt = :t REMOVE lastError",
-        ConditionExpression:
-          "attribute_exists(pk) AND ((attribute_not_exists(movingTo) AND begins_with(folder, :folder)) OR begins_with(movingTo, :folder))",
+        ConditionExpression: `attribute_exists(pk) AND ((attribute_not_exists(movingTo) AND begins_with(folder, :folder)) OR begins_with(movingTo, :folder))${scope ? " AND begins_with(folder, :scope)" : ""}`,
         ExpressionAttributeNames: { "#s": "status" },
         ExpressionAttributeValues: {
           ":folder": folder,
           ":s": "DELETING",
           ":t": new Date().toISOString(),
+          ...(scope ? { ":scope": scope } : {}),
         },
       }),
     );
@@ -305,7 +307,7 @@ async function moveDocuments(
       if (
         document?.userId === userId &&
         document.status !== "DELETING" &&
-        placedIn(document).startsWith(scope)
+        inScope(document, scope)
       ) {
         documents.push(document);
       }
@@ -349,7 +351,9 @@ async function moveFolder(
   const moves = documents
     .filter(
       (document) =>
-        document.status !== "DELETING" && placedIn(document).startsWith(from),
+        document.status !== "DELETING" &&
+        placedIn(document).startsWith(from) &&
+        inScope(document, scope),
     )
     .map((document) => ({
       document: document,
@@ -475,7 +479,7 @@ async function queueMoves(
 }
 
 /** Records a document's move target. Returns false when the document is gone, being deleted,
- * or no longer in or moving into the key's folder. */
+ * or no longer both in the key's folder and, when moving, moving inside it. */
 async function recordMove(
   userId: string,
   scope: string,
@@ -489,7 +493,7 @@ async function recordMove(
         Key: { pk: document.pk, sk: "META" },
         UpdateExpression: "SET movingTo = :to",
         // A top-level document has no folder attribute, so the whole account skips the check.
-        ConditionExpression: `attribute_exists(pk) AND userId = :userId AND #s <> :deleting${scope ? " AND ((attribute_not_exists(movingTo) AND begins_with(folder, :scope)) OR begins_with(movingTo, :scope))" : ""}`,
+        ConditionExpression: `attribute_exists(pk) AND userId = :userId AND #s <> :deleting${scope ? " AND begins_with(folder, :scope) AND (attribute_not_exists(movingTo) OR begins_with(movingTo, :scope))" : ""}`,
         ExpressionAttributeNames: { "#s": "status" },
         ExpressionAttributeValues: {
           ":deleting": "DELETING",
@@ -584,6 +588,15 @@ function json(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+/** Whether a folder key reaches the document: where it is and where it is going must both be
+ * inside the key's folder, so a queued move in from outside never hands it over early. */
+function inScope(document: DocumentRow, scope: string): boolean {
+  return (
+    (document.folder ?? "").startsWith(scope) &&
+    placedIn(document).startsWith(scope)
+  );
 }
 
 function outsideScope(scope: string): APIGatewayProxyStructuredResultV2 {

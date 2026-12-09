@@ -280,6 +280,16 @@ describe("PATCH /folders", () => {
       .resolves({
         Item: { pk: "DOC#doc-4", userId: "owner", folder: "Projects/acmex/" },
       });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc-3", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc-3",
+          userId: "owner",
+          folder: "Inbox/",
+          movingTo: "Projects/acme/z/",
+        },
+      });
     const asKey = (
       method: string,
       input: { body?: unknown; path?: string },
@@ -319,11 +329,14 @@ describe("PATCH /folders", () => {
 
     const moved = await folders(
       asKey("PATCH", {
-        body: { documentIds: ["doc-1", "doc-4"], to: "Projects/acme/old" },
+        body: {
+          documentIds: ["doc-1", "doc-3", "doc-4"],
+          to: "Projects/acme/old",
+        },
       }),
     );
 
-    // doc-4 sits in a folder that only shares the prefix's letters, so it is skipped.
+    // doc-3 is only queued to move in, and doc-4's folder just shares the prefix's letters.
     expect(JSON.parse(moved.body!)).toEqual({
       folder: "Projects/acme/old/",
       movingDocuments: 1,

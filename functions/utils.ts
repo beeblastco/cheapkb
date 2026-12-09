@@ -37,7 +37,6 @@ import type {
 } from "aws-lambda";
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_MCP_PERMISSIONS,
   MCP_PERMISSIONS,
   type Account,
   type AccountRow,
@@ -1389,12 +1388,12 @@ export function parseFolder(
   return { folder: folder };
 }
 
-/** A key row's permissions in their fixed order. A row from before permissions has none and
- * keeps what such a key could always do. The key route and the MCP route share it. */
+/** A named key row's permissions in their fixed order; a row without any can only read.
+ * The key route and the MCP route share it. */
 export function readMcpPermissions(value: unknown): McpPermission[] {
   return Array.isArray(value)
     ? MCP_PERMISSIONS.filter((permission) => value.includes(permission))
-    : [...DEFAULT_MCP_PERMISSIONS];
+    : ["read"];
 }
 
 export function storageCostNanoUsd(bytes: number, seconds: number): number {
