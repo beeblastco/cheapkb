@@ -75,7 +75,7 @@ const PERMISSION_HINTS: Record<McpPermission, string> = {
   read: "Search, list and open documents",
   write: "Add, edit and move documents, folders and tags",
   delete: "Delete documents, folders and tags",
-  admin: "Manage keys and delete all data. Every folder only",
+  admin: "Manage keys, and with Delete, delete all data. Every folder only",
 };
 
 export type SettingsTab = "usage" | "agent" | "account";

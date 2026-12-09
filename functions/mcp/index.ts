@@ -433,7 +433,8 @@ function registerAccountTools(
   }
 }
 
-/** Keys and deleting all data, for an admin key, which always reaches the whole account. */
+/** Keys, for an admin key, which always reaches the whole account, and deleting all data when
+ * it also has delete. */
 function registerAdminTools(
   server: McpServer,
   event: APIGatewayProxyEventV2,
@@ -511,6 +512,8 @@ function registerAdminTools(
         ),
       ),
   );
+  // Admin alone manages keys; wiping the account also takes the delete permission.
+  if (!caller.permissions.includes("delete")) return;
   server.registerTool(
     "delete_all_data",
     {

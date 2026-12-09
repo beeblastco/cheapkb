@@ -615,8 +615,8 @@ paths:
         move_folder. Delete: delete_document and delete_folder. A key with no
         folder also gets list_tags, get_usage and get_account, create_tag and
         update_tag with write, and delete_tag with delete. Admin, only on a key
-        with no folder: list_keys, create_key, revoke_key and delete_all_data,
-        which needs confirm "delete all data".
+        with no folder: list_keys, create_key and revoke_key, and with delete
+        also delete_all_data, which needs confirm "delete all data".
         subscriptions/listen returns 405.
       tags: [mcp]
       security:

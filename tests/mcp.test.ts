@@ -450,8 +450,28 @@ describe("MCP", () => {
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
-  it("lets an admin key make narrower keys, revoke keys and delete all data only when confirmed", async () => {
+  it("keeps delete all data off an admin key without delete", async () => {
     const apiKey = await trustKey({ permissions: ["read", "admin"] });
+    const client = await connect(apiKey, "2026-07-28");
+
+    const { tools } = await client.listTools();
+    await client.close();
+
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "search",
+      "list_documents",
+      "get_document",
+      "list_tags",
+      "get_usage",
+      "get_account",
+      "list_keys",
+      "create_key",
+      "revoke_key",
+    ]);
+  });
+
+  it("lets an admin key make narrower keys, revoke keys and delete all data only when confirmed", async () => {
+    const apiKey = await trustKey({ permissions: ["read", "delete", "admin"] });
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(DeleteCommand).resolves({});
     const client = await connect(apiKey, "2026-07-28");
@@ -480,9 +500,12 @@ describe("MCP", () => {
       "search",
       "list_documents",
       "get_document",
+      "delete_document",
+      "delete_folder",
       "list_tags",
       "get_usage",
       "get_account",
+      "delete_tag",
       "list_keys",
       "create_key",
       "revoke_key",
@@ -495,7 +518,7 @@ describe("MCP", () => {
     ).toMatchObject({
       name: "Tracy",
       folder: "projects/",
-      permissions: ["read"],
+      permissions: ["read", "delete"],
     });
     // One key from the setup and one from create_key; the refused one wrote nothing.
     expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(2);
