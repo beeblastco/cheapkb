@@ -72,6 +72,11 @@ export interface Document {
   updatedAt?: string;
   userId?: string;
   dedupeKey?: string;
+  filename?: string;
+  // "a/b/" like an S3 key prefix, "" at the top level.
+  folder?: string;
+  // The folder a queued move is taking it to, or null.
+  movingTo?: string | null;
   // Set by GET /documents: the upload cap counts this document as processing.
   inFlight?: boolean;
   // Set by GET /documents: stored file size and chunk count, null before ingest and chunking.
@@ -87,6 +92,10 @@ export interface DocumentRow {
   sourceKey?: string;
   mimeType?: string | null;
   dedupeKey?: string;
+  // "a/b/" like an S3 key prefix; missing or "" at the top level.
+  folder?: string;
+  // Set while a queued move has yet to land; the move worker clears it.
+  movingTo?: string;
   title?: string | null;
   lastError?: string | null;
   retryCount?: number;
@@ -133,6 +142,17 @@ export interface EmbedMessage {
   pageEnd: number;
 }
 
+// A folder or document move sends one per document; the worker moves it to the row's
+// movingTo under the edit lease. attempt counts waits for a busy document.
+export interface MoveMessage {
+  stage: "move";
+  documentId: string;
+  userId: string;
+  // The folder this message moves the document to; a newer move's message owns any other.
+  to: string;
+  attempt?: number;
+}
+
 export interface Plan {
   planId: string;
   label: string;
@@ -144,6 +164,7 @@ export interface QueryResult {
   documentId: string;
   chunkId: string;
   score: number;
+  folder?: string;
   title?: string;
   modality?: "image" | "text";
   mimeType?: string;

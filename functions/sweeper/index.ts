@@ -29,6 +29,25 @@ export async function handler(): Promise<void> {
   await drain(AdapterDlqUrl, redriveAdapterEvent);
 }
 
+/** A move that kept failing is given up: its document stays where it is and stops saying it
+ * is moving, unless a newer move replaced the target. */
+async function cancelMove(documentId: string, to: string): Promise<void> {
+  try {
+    await dynamo.send(
+      new UpdateCommand({
+        TableName: TableName,
+        Key: { pk: `DOC#${documentId}`, sk: "META" },
+        UpdateExpression: "REMOVE movingTo",
+        ConditionExpression: "movingTo = :to",
+        ExpressionAttributeValues: { ":to": to },
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+  }
+  console.error(`[sweeper] Gave up moving ${documentId} to ${to}`);
+}
+
 /** Drains a dead-letter queue through handle, which returns false to leave
  * a message for the next run. */
 async function drain(
@@ -130,7 +149,16 @@ async function redrivePipelineMessage(body: string): Promise<boolean> {
     documentId?: string;
     stage?: string;
     sweeps?: number;
+    to?: string;
   } | null;
+  if (
+    message?.stage === "move" &&
+    message.documentId &&
+    typeof message.to === "string"
+  ) {
+    await cancelMove(message.documentId, message.to);
+    return true;
+  }
   if (
     !message?.documentId ||
     !message.stage ||

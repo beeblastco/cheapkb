@@ -52,7 +52,7 @@
  {"text": "ConditionExpression: \"#s = :queued\",", "file": "functions/s3/ingest-adapter.ts"},
  {"text": ": \"countedBytes = :previous AND #s <> :deleting\",",
   "file": "functions/s3/ingest-adapter.ts"},
- {"text": "({ countedBytes } = await markDeleting(documentId, null));",
+ {"text": "({ countedBytes } = await markDeleting(documentId, null, scope));",
   "file": "functions/admin/delete.ts"},
  {"text": "({ countedBytes } = marked);", "file": "functions/s3/cleanup-adapter.ts"},
  {"text": "`delete:${documentId}`,", "file": "functions/admin/delete.ts"},

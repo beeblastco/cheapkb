@@ -7,6 +7,7 @@ import {
   docId,
   dynamo,
   extractUserId,
+  isOwnedInScope,
   getDocument,
   listDocumentChunkItems,
 } from "../utils";
@@ -15,9 +16,12 @@ const TableName = process.env.TABLE_NAME!;
 
 /** GET /documents/{id}: returns one owned document and its chunk statuses. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   const documentId = event.pathParameters?.id;
@@ -29,8 +33,9 @@ export async function handler(
     };
   }
 
-  const doc = await getDocument(documentId, dynamo, TableName, false);
-  if (!doc || doc.userId !== userId) {
+  // A folder key reads strongly, so a document just moved out of its folder stays hidden.
+  const doc = await getDocument(documentId, dynamo, TableName, Boolean(scope));
+  if (!isOwnedInScope(doc, userId, scope)) {
     return {
       statusCode: 404,
       headers: { "Content-Type": "application/json" },

@@ -18,6 +18,7 @@ import {
   type S3VectorsClient,
 } from "@aws-sdk/client-s3vectors";
 import {
+  BatchGetCommand,
   BatchWriteCommand,
   type BatchWriteCommandInput,
   DeleteCommand,
@@ -51,6 +52,9 @@ import type {
 // and authors share MAX_METADATA_BYTES of it, so the rest of a chunk's metadata fits.
 const MAX_FILTERABLE_METADATA_BYTES = 2048;
 export const MAX_METADATA_BYTES = 1200;
+// A folder path rides on every vector as filterable metadata, so it is capped well under 2 KB.
+const MAX_FOLDER_BYTES = 512;
+const MAX_FOLDER_NAME_LENGTH = 100;
 // Upload, ingest and embed share these limits. Cohere embeds an image of at most
 // 5 MB, so a larger image setting is clamped here.
 export const MAX_UPLOAD_BYTES = parseInt(
@@ -439,6 +443,35 @@ export async function getDocument(
   return (result.Item as DocumentRow | undefined) ?? null;
 }
 
+/** Reads document rows strongly, 100 per call, keyed by document id. A folder-limited search
+ * and list check each result against its row, which a move updates before the index settles. */
+export async function getDocumentsById(
+  documentIds: string[],
+  tableName: string,
+): Promise<Map<string, DocumentRow>> {
+  const rows = new Map<string, DocumentRow>();
+  const ids = [...new Set(documentIds)];
+  for (let start = 0; start < ids.length; start += 100) {
+    let keys = ids
+      .slice(start, start + 100)
+      .map((id) => ({ pk: `DOC#${id}`, sk: "META" }));
+    for (let attempt = 0; keys.length > 0 && attempt < 3; attempt += 1) {
+      const result = await dynamo.send(
+        new BatchGetCommand({
+          RequestItems: { [tableName]: { Keys: keys, ConsistentRead: true } },
+        }),
+      );
+      for (const item of result.Responses?.[tableName] ?? []) {
+        rows.set(docId(String(item.pk)), item as DocumentRow);
+      }
+      keys = (result.UnprocessedKeys?.[tableName]?.Keys ?? []) as typeof keys;
+    }
+    if (keys.length > 0) throw new Error("Failed to read documents");
+  }
+
+  return rows;
+}
+
 /** Returns the user's account profile, creating it on the default plan once.
  * Used by getUsageSummary so every caller has an account row. */
 export async function getOrCreateAccount(
@@ -645,6 +678,8 @@ export async function listDocumentChunkItems(
           ":pk": `DOC#${documentId}`,
           ":prefix": "CHUNK#",
         },
+        // An edit or move right after indexing must see every chunk the row already counts.
+        ConsistentRead: true,
         ExclusiveStartKey: lastKey,
       }),
     );
@@ -797,11 +832,17 @@ export async function recordUsage(
   }
 }
 
-/** Swaps the tags on a document's vectors and returns how many were rewritten.
- * PutVectors replaces metadata, so each vector is fetched and re-put whole. */
-export async function retagDocumentVectors(
+/** Sets the tags and folder on a document's vectors and returns how many were rewritten.
+ * PutVectors replaces metadata, so each vector is fetched and re-put whole with its embedding. */
+export async function rewriteDocumentVectors(
   chunkItems: ChunkItem[],
-  tags: string[] | null,
+  fields: {
+    folder: string;
+    tags: string[] | null;
+    title?: string | null;
+    authors?: string[] | null;
+    sourceKey?: string;
+  },
   vectorClient: S3VectorsClient,
   vectorBucketName: string,
   vectorIndexName: string,
@@ -827,12 +868,12 @@ export async function retagDocumentVectors(
       );
 
       const vectors = (existing.vectors ?? [])
-        // A chunk with no text is never embedded, so it has no vector to retag.
+        // A chunk with no text is never embedded, so it has no vector to rewrite.
         .filter((vector) => vector.key && vector.data)
         .map((vector) => ({
           key: vector.key!,
           data: vector.data!,
-          metadata: applyTags(vector.metadata, tags),
+          metadata: applyDocumentFields(vector.metadata, fields),
         }));
       if (vectors.length === 0) return 0;
 
@@ -1051,6 +1092,19 @@ export function chunkId(sk: string): string {
   return sk.replace("CHUNK#", "");
 }
 
+/** The document's identity within its owner: folder, file name and type. Upload and move
+ * key the file-name row by it; a top-level document keeps the key it had before folders. */
+export function createDedupeKey(
+  userId: string,
+  folder: string,
+  filename: string,
+  mimeType: string,
+): string {
+  return createHash("sha256")
+    .update(`${userId}\0${folder}${filename}\0${mimeType}`)
+    .digest("hex");
+}
+
 /** Returns the billing cycle containing nowMs, from midnight UTC on the creation
  * day-of-month (29-31 clamp to month end), so each usage day is in one cycle. */
 export function currentCycle(
@@ -1117,12 +1171,20 @@ export function embeddingModel(): string {
 /** Returns the caller's user id, which the API's Lambda authorizer verified.
  * Handlers return `response` as-is when it is set, which is a 401. */
 export function extractUserId(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
-): { userId: string; response?: APIGatewayProxyStructuredResultV2 } {
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
+): {
+  userId: string;
+  folder: string;
+  response?: APIGatewayProxyStructuredResultV2;
+} {
   const userId = event.requestContext.authorizer?.lambda?.userId;
   if (!userId) {
     return {
       userId: "",
+      folder: "",
       response: {
         statusCode: 401,
         headers: { "Content-Type": "application/json" },
@@ -1131,7 +1193,11 @@ export function extractUserId(
     };
   }
 
-  return { userId: userId };
+  // Only the MCP server sets folder, for a key limited to one; "" is the whole account.
+  return {
+    userId: userId,
+    folder: event.requestContext.authorizer?.lambda?.folder ?? "",
+  };
 }
 
 /** Keeps a vector's filterable metadata under the S3 Vectors cap. When it is over,
@@ -1199,6 +1265,18 @@ export function isDocumentInFlight(
     item.status === "UPLOADED" ? REPLACEMENT_TTL_MS : IN_FLIGHT_WINDOW_MS;
 
   return nowMs - Date.parse(String(item.updatedAt ?? "")) < windowMs;
+}
+
+/** Whether the caller owns the row and it sits in their key's folder ("" for the whole account).
+ * A row outside answers as not found, so a folder key never learns of the rest. */
+export function isOwnedInScope(
+  document: DocumentRow | null | undefined,
+  userId: string,
+  scope: string,
+): document is DocumentRow {
+  return (
+    document?.userId === userId && (document.folder ?? "").startsWith(scope)
+  );
 }
 
 /** Checks a tags or authors list: at most 20 strings of at most 100 characters.
@@ -1275,6 +1353,39 @@ export function normalizeTags(tags: unknown): string[] | null {
   return deduped.size > 0 ? [...deduped.values()] : null;
 }
 
+/** Reads a folder path into its stored form, "a/b/" or "" for the top level, like an S3 key prefix.
+ * Upload, move, the folder routes and the MCP key share it, so every path follows one rule. */
+export function parseFolder(
+  value: unknown,
+): { folder: string } | { error: string } {
+  if (value === undefined || value === null || value === "") {
+    return { folder: "" };
+  }
+  if (typeof value !== "string") return { error: "Folder must be a string" };
+  const path = value.normalize("NFC");
+  if (path.startsWith("/")) return { error: "Folder must not start with /" };
+  const names = (path.endsWith("/") ? path.slice(0, -1) : path).split("/");
+  for (const name of names) {
+    if (!name.trim() || name === "." || name === "..") {
+      return { error: "Folder names must not be blank, . or .." };
+    }
+    if (name.length > MAX_FOLDER_NAME_LENGTH) {
+      return {
+        error: `Each folder name must be ${MAX_FOLDER_NAME_LENGTH} characters or fewer`,
+      };
+    }
+    if (/\p{Cc}/u.test(name)) {
+      return { error: "Folder names must not contain control characters" };
+    }
+  }
+  const folder = `${names.join("/")}/`;
+  if (Buffer.byteLength(folder) > MAX_FOLDER_BYTES) {
+    return { error: `Folder path must be ${MAX_FOLDER_BYTES} bytes or fewer` };
+  }
+
+  return { folder: folder };
+}
+
 export function storageCostNanoUsd(bytes: number, seconds: number): number {
   const gb = bytes / (1024 * 1024 * 1024);
   const prorated = (seconds / SECONDS_PER_MONTH) * gb;
@@ -1314,19 +1425,24 @@ async function sumUsageNano(
   return total;
 }
 
-/** Returns vector metadata with its tags replaced, dropping the key when empty.
- * Used by retagDocumentVectors. */
-function applyTags(
+/** Returns vector metadata with its tags and folder replaced, dropping a key when empty, and
+ * the row's title, authors and file link put back. Used by rewriteDocumentVectors. */
+function applyDocumentFields(
   metadata: DocumentType | undefined,
-  tags: string[] | null,
+  fields: Parameters<typeof rewriteDocumentVectors>[1],
 ): DocumentType {
   const next: Record<string, DocumentType> = {
     ...(metadata as Record<string, DocumentType> | undefined),
   };
-  // The embed step omits the key rather than storing an empty value; match it so
-  // retagged vectors keep the same shape as freshly built ones.
-  if (tags && tags.length > 0) next.tags = tags;
+  // The embed step omits a key rather than storing an empty value; match it so
+  // rewritten vectors keep the same shape as freshly built ones.
+  if (fields.tags && fields.tags.length > 0) next.tags = fields.tags;
   else delete next.tags;
+  if (fields.folder) next.folder = fields.folder;
+  else delete next.folder;
+  if (fields.title) next.title = fields.title;
+  if (fields.authors?.length) next.authors = fields.authors;
+  if (fields.sourceKey) next.sourceKey = fields.sourceKey;
 
   return fitFilterableMetadata(next);
 }

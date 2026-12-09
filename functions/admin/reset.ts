@@ -27,7 +27,7 @@ const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
 const BATCH_SIZE = 25;
 const TAG_DELETE_BACKOFF_MS = 100;
 
-/** DELETE /account/data: deletes every document and tag the caller owns and brings stored
+/** DELETE /account/data: deletes every document, folder and tag the caller owns and brings stored
  * bytes to 0. Usage history stays, so a reset never grants a fresh allowance. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
@@ -100,6 +100,7 @@ export async function handler(
     }
 
     const deletedTags = await deleteTags(userId);
+    await deleteFolders(userId);
     return json(202, {
       deletingDocuments: documents.length,
       deletedTags: deletedTags,
@@ -108,6 +109,41 @@ export async function handler(
     console.error("[reset]", error);
     return json(500, { error: "Failed to delete your data. Try again." });
   }
+}
+
+/** Removes the empty folders the user made; folders with documents go with them. */
+async function deleteFolders(userId: string): Promise<void> {
+  let lastKey: Record<string, unknown> | undefined;
+  do {
+    const page = await dynamo.send(
+      new QueryCommand({
+        TableName: TableName,
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        ExpressionAttributeValues: {
+          ":pk": `USER#${userId}`,
+          ":prefix": "FOLDER#",
+        },
+        ProjectionExpression: "pk, sk",
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    const keys = page.Items ?? [];
+    for (let start = 0; start < keys.length; start += BATCH_SIZE) {
+      let requests = keys.slice(start, start + BATCH_SIZE).map((key) => ({
+        DeleteRequest: { Key: { pk: key.pk, sk: key.sk } },
+      }));
+      // Throttled deletes come back unprocessed and are sent again.
+      for (let attempt = 0; requests.length > 0 && attempt < 3; attempt += 1) {
+        const response = await dynamo.send(
+          new BatchWriteCommand({ RequestItems: { [TableName]: requests } }),
+        );
+        requests = (response.UnprocessedItems?.[TableName] ??
+          []) as typeof requests;
+      }
+      if (requests.length > 0) throw new Error("Failed to delete folders");
+    }
+    lastKey = page.LastEvaluatedKey;
+  } while (lastKey);
 }
 
 async function deleteTags(userId: string): Promise<number> {

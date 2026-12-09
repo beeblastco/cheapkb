@@ -16,7 +16,9 @@ import {
   embeddingDimension,
   embeddingModel,
   extractUserId,
+  getDocumentsById,
   invokeEmbeddingModel,
+  isOwnedInScope,
   matchesImageSignature,
   recordUsage,
 } from "../utils";
@@ -27,13 +29,15 @@ const bedrock = new BedrockRuntimeClient({});
 const FILTER_KEYS = new Set([
   "authors",
   "documentId",
+  "folder",
   "mimeType",
   "modality",
   "tags",
   "title",
   "year",
 ]);
-const FILTER_OPERATORS = new Set(["$eq", "$gte", "$lte", "$in"]);
+// $startsWith limits a search to a folder and its subfolders, like an S3 prefix.
+const FILTER_OPERATORS = new Set(["$eq", "$gte", "$lte", "$in", "$startsWith"]);
 // S3 Vectors caps a filter at 100 constraints, counting each $in value
 const MAX_FILTER_CONSTRAINTS = 100;
 const IMAGE_DATA_URI =
@@ -51,6 +55,7 @@ interface VectorMetadata {
   text?: string;
   documentId?: string;
   embeddingModel?: string;
+  folder?: string;
   title?: string;
   pageStart?: number;
   pageEnd?: number;
@@ -61,9 +66,12 @@ interface VectorMetadata {
 
 /** API handler for POST /query; embeds the text or image and searches the caller's vectors. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
   // Both limits are read at once; the rate limit still answers first.
   const [{ allowed: rateAllowed, remaining }, { allowed: usageAllowed }] =
@@ -163,7 +171,7 @@ export async function handler(
     let vectorFilter: Record<string, DocumentType>;
     try {
       vectorFilter = buildFilter(
-        filters as Record<string, unknown> | undefined,
+        scopeFilters(filters as Record<string, unknown> | undefined, scope),
         userId,
       );
     } catch (err) {
@@ -205,7 +213,24 @@ export async function handler(
     ]);
     if (billed.status === "rejected") throw billed.reason;
     if (search.status === "rejected") throw search.reason;
-    const matches = search.value.vectors ?? [];
+    let matches = search.value.vectors ?? [];
+    // A move rewrites vectors before its row, so a folder key keeps only documents whose row
+    // is in its folder too.
+    if (scope && matches.length > 0) {
+      const rows = await getDocumentsById(
+        matches.map(
+          (match) =>
+            (match.metadata as VectorMetadata | undefined)?.documentId ?? "",
+        ),
+        env("TABLE_NAME"),
+      );
+      matches = matches.filter((match) => {
+        const row = rows.get(
+          (match.metadata as VectorMetadata | undefined)?.documentId ?? "",
+        );
+        return isOwnedInScope(row, userId, scope);
+      });
+    }
     // Vectors carry their full chunk text. Only legacy vectors, cut to 500
     // characters, point at a chunk object that still holds the full text.
     const chunks = await Promise.all(
@@ -238,6 +263,7 @@ export async function handler(
         documentId: metadata.documentId ?? "",
         chunkId: match.key ?? "",
         score: 1 - (match.distance ?? 0),
+        folder: metadata.folder ?? "",
         title: metadata.title,
         pageStart: metadata.pageStart,
         pageEnd: metadata.pageEnd,
@@ -394,6 +420,7 @@ function isValidOperatorValue(operator: string, value: unknown): boolean {
   if (operator === "$gte" || operator === "$lte") {
     return typeof value === "number" && Number.isFinite(value);
   }
+  if (operator === "$startsWith") return typeof value === "string";
   if (operator === "$in") {
     return (
       Array.isArray(value) &&
@@ -412,4 +439,36 @@ function isValidOperatorValue(operator: string, value: unknown): boolean {
     (typeof value === "number" && Number.isFinite(value)) ||
     typeof value === "boolean"
   );
+}
+
+/** Narrows a folder key's filters to its folder. A $startsWith inside it is kept, and any other
+ * folder condition stays ANDed, so a caller can only narrow the search further. */
+function scopeFilters(
+  filters: Record<string, unknown> | undefined,
+  scope: string,
+): Record<string, unknown> | undefined {
+  if (!scope) return filters;
+  const requested = filters?.folder;
+  const conditions: Record<string, unknown> =
+    requested && typeof requested === "object" && !Array.isArray(requested)
+      ? { ...(requested as Record<string, unknown>) }
+      : requested === undefined
+        ? {}
+        : { $eq: requested };
+  const prefix = conditions.$startsWith;
+  // A prefix above the key's folder narrows to it; one beside it is refused, not widened.
+  if (
+    typeof prefix === "string" &&
+    !prefix.startsWith(scope) &&
+    !scope.startsWith(prefix)
+  ) {
+    throw new Error(`This key only reaches folder "${scope.slice(0, -1)}"`);
+  }
+  // A non-string prefix is left for buildFilter to refuse with a 400.
+  if (prefix === undefined || typeof prefix === "string") {
+    conditions.$startsWith =
+      typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
+  }
+
+  return { ...filters, folder: conditions };
 }

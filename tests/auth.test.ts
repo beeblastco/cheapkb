@@ -89,7 +89,7 @@ describe("API authorizer", () => {
 
 describe("extractUserId", () => {
   it("reads the user id the authorizer verified", () => {
-    expect(extractUserId(apiEvent())).toEqual({ userId: "owner" });
+    expect(extractUserId(apiEvent())).toEqual({ userId: "owner", folder: "" });
   });
 
   it("rejects a route reached without the authorizer", () => {

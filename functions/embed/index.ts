@@ -50,6 +50,7 @@ interface ChunkMetadata {
   userId: string;
   chunkId: string;
   embeddingModel?: string;
+  folder?: string;
   tokenCount?: number;
   title?: string;
   tags?: string[];
@@ -270,6 +271,7 @@ async function batchProcess(
           chunkId: chunk.chunkId,
           modality: modality,
           ...(tokenCount ? { tokenCount: tokenCount } : {}),
+          ...(doc.folder ? { folder: doc.folder } : {}),
           ...(doc.title ? { title: doc.title } : {}),
           ...(doc.tags ? { tags: doc.tags } : {}),
           ...(doc.authors ? { authors: doc.authors } : {}),
@@ -676,7 +678,8 @@ async function markEmbedded(documentId: string): Promise<void> {
   const doc = await getDocument(documentId, dynamo, TableName);
   const expected = doc?.chunkCount ?? 0;
   const done = doc?.embeddedCount ?? 0;
-  if (expected <= 0 || done < expected) return;
+  // A repeated message must not end an edit's lease, which a status change here would.
+  if (expected <= 0 || done < expected || doc?.status === "UPDATING") return;
 
   try {
     await dynamo.send(

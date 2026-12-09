@@ -1,4 +1,7 @@
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import {
   DeleteVectorsCommand,
@@ -10,9 +13,11 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
+  TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const usage = vi.hoisted(() => ({ checkUsageLimit: vi.fn() }));
@@ -21,7 +26,7 @@ vi.mock("../functions/utils", async (importOriginal) => ({
   checkUsageLimit: usage.checkUsageLimit,
 }));
 
-import { handler as update } from "../functions/admin/update";
+import { editDocument, handler as update } from "../functions/admin/update";
 import { apiEvent, jsonApiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -153,6 +158,220 @@ describe("PATCH /documents/{id}", () => {
       const put = vectorsMock.commandCalls(PutVectorsCommand)[0].args[0].input;
       expect(put.vectors![0].metadata).not.toHaveProperty("tags");
       expect((put.vectors![0].metadata as any).userId).toBe("owner");
+    });
+  });
+
+  describe("moving to another folder", () => {
+    const fromKey = createHash("sha256")
+      .update("owner\0a.pdf\0application/pdf")
+      .digest("hex");
+    const toKey = createHash("sha256")
+      .update("owner\0Projects/acme/a.pdf\0application/pdf")
+      .digest("hex");
+
+    beforeEach(() => {
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (input.Key?.pk?.startsWith("DOC#")) {
+          // Once the edit took its lease, a read sees the row it holds.
+          const lease = dynamoMock
+            .commandCalls(UpdateCommand)
+            .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
+            .find((values) => values[":updating"] && values[":restoreTo"]);
+          return embeddedDocument({
+            filename: "a.pdf",
+            mimeType: "application/pdf",
+            dedupeKey: fromKey,
+            ...(lease ? { status: "UPDATING", updatedAt: lease[":now"] } : {}),
+          });
+        }
+        return {};
+      });
+      dynamoMock.on(TransactWriteCommand).resolves({});
+    });
+
+    it("re-puts each vector with the new folder and moves META and the name together", async () => {
+      const response = await update(patchEvent({ folder: "Projects/acme" }));
+
+      expect(response.statusCode).toBe(200);
+      const put = vectorsMock.commandCalls(PutVectorsCommand)[0].args[0].input;
+      expect(put.vectors![0].data).toEqual({ float32: [0.25, -0.5, 0.75] });
+      expect(put.vectors![0].metadata).toMatchObject({
+        folder: "Projects/acme/",
+        tags: ["old"],
+      });
+      const [meta, claim, release] =
+        dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+          .TransactItems!;
+      expect(meta.Update!.ExpressionAttributeValues).toMatchObject({
+        ":folder": "Projects/acme/",
+        ":key": toKey,
+      });
+      expect(claim.Put!.Item).toMatchObject({
+        sk: `DOCUMENT#${toKey}`,
+        documentId: "doc-1",
+      });
+      expect(claim.Put!.ConditionExpression).toBe(
+        "attribute_not_exists(pk) OR documentId = :documentId",
+      );
+      expect(release.Delete!.Key).toEqual({
+        pk: "USER#owner",
+        sk: `DOCUMENT#${fromKey}`,
+      });
+    });
+
+    it("refuses a folder that already holds the name, before writing any vector", async () => {
+      dynamoMock
+        .on(GetCommand, { Key: { pk: "USER#owner", sk: `DOCUMENT#${toKey}` } })
+        .resolves({ Item: { documentId: "doc-2" } });
+
+      const response = await update(patchEvent({ folder: "Projects/acme" }));
+
+      expect(response.statusCode).toBe(409);
+      expect(JSON.parse(response.body!)).toEqual({
+        error: '"a.pdf" already exists in folder "Projects/acme"',
+        code: "NAME_TAKEN",
+      });
+      expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(0);
+    });
+
+    it("puts the vectors back when an upload takes the name mid-move", async () => {
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "None" },
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+          ],
+        }),
+      );
+
+      const response = await update(patchEvent({ folder: "Projects/acme" }));
+
+      expect(response.statusCode).toBe(409);
+      const puts = vectorsMock.commandCalls(PutVectorsCommand);
+      expect(puts).toHaveLength(2);
+      expect(puts[1].args[0].input.vectors![0].metadata).not.toHaveProperty(
+        "folder",
+      );
+      expect(
+        dynamoMock.commandCalls(UpdateCommand).at(-1)!.args[0].input
+          .UpdateExpression,
+      ).toBe("SET #s = :restoreTo, updatedAt = :now REMOVE previousStatus");
+    });
+
+    it("puts back the vectors a timed-out move left in a folder whose name was then taken", async () => {
+      dynamoMock
+        .on(GetCommand, { Key: { pk: "USER#owner", sk: `DOCUMENT#${toKey}` } })
+        .resolves({ Item: { documentId: "doc-2" } });
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "None" },
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+          ],
+        }),
+      );
+      const document = embeddedDocument({
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        dedupeKey: fromKey,
+        status: "UPDATING",
+        previousStatus: "EMBEDDED",
+        updatedAt: "2026-11-02T12:00:00.000Z",
+        movingTo: "Projects/acme/",
+      }).Item as Parameters<typeof editDocument>[0];
+
+      const response = await editDocument(
+        document,
+        ["old"],
+        "Projects/acme/",
+        "Projects/acme/",
+      );
+
+      expect(response.statusCode).toBe(409);
+      const puts = vectorsMock.commandCalls(PutVectorsCommand);
+      expect(puts).toHaveLength(2);
+      expect(puts[1].args[0].input.vectors![0].metadata).not.toHaveProperty(
+        "folder",
+      );
+      expect(
+        dynamoMock.commandCalls(UpdateCommand).at(-1)!.args[0].input
+          .UpdateExpression,
+      ).toBe("SET #s = :restoreTo, updatedAt = :now REMOVE previousStatus");
+    });
+
+    it("loses to a newer move recorded meanwhile and puts the vectors back", async () => {
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+            { Code: "None" },
+          ],
+        }),
+      );
+      const document = embeddedDocument({
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        dedupeKey: fromKey,
+        movingTo: "Projects/acme/",
+      }).Item as Parameters<typeof editDocument>[0];
+
+      const response = await editDocument(
+        document,
+        ["old"],
+        "Projects/acme/",
+        "Projects/acme/",
+      );
+
+      expect(response.statusCode).toBe(500);
+      const [meta] =
+        dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+          .TransactItems!;
+      expect(meta.Update!.ExpressionAttributeValues![":movingTo"]).toBe(
+        "Projects/acme/",
+      );
+      const puts = vectorsMock.commandCalls(PutVectorsCommand);
+      expect(puts).toHaveLength(2);
+      expect(puts[1].args[0].input.vectors![0].metadata).not.toHaveProperty(
+        "folder",
+      );
+    });
+  });
+
+  describe("after the edit lease expired", () => {
+    it("leaves the vectors to the newer edit that took it over", async () => {
+      dynamoMock.on(GetCommand).resolves(
+        embeddedDocument({
+          filename: "a.pdf",
+          mimeType: "application/pdf",
+          status: "EMBEDDED",
+          updatedAt: "2026-11-02T12:00:00.000Z",
+        }),
+      );
+      dynamoMock.on(TransactWriteCommand).rejects(
+        new TransactionCanceledException({
+          message: "cancelled",
+          $metadata: {},
+          CancellationReasons: [
+            { Code: "ConditionalCheckFailed" },
+            { Code: "None" },
+            { Code: "None" },
+          ],
+        }),
+      );
+
+      const response = await update(patchEvent({ folder: "Projects/acme" }));
+
+      expect(response.statusCode).toBe(500);
+      expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(1);
     });
   });
 
@@ -345,7 +564,7 @@ describe("PATCH /documents/{id}", () => {
       expect(response).toEqual({
         statusCode: 500,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ error: "Failed to update document tags" }),
+        body: JSON.stringify({ error: "Failed to update document" }),
       });
 
       const release = dynamoMock.commandCalls(UpdateCommand)[1].args[0].input;

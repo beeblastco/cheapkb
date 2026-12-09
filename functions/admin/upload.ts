@@ -12,11 +12,12 @@ import type {
   APIGatewayProxyEventV2WithLambdaAuthorizer,
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { DocumentRow } from "../types";
 import {
   checkRateLimit,
   checkUsageLimit,
+  createDedupeKey,
   docId,
   dynamo,
   extractUserId,
@@ -30,6 +31,7 @@ import {
   MAX_UPLOAD_BYTES,
   metadataBytes,
   normalizeTags,
+  parseFolder,
   recordUsage,
   REPLACEMENT_TTL_MS,
 } from "../utils";
@@ -62,9 +64,12 @@ const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /** POST /upload: creates or reserves a document and returns a presigned S3 POST for its source. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   // Both limits are read at once; the rate limit still answers first.
@@ -134,7 +139,19 @@ export async function handler(
 
   try {
     const filename = sanitizeFilename(body.filename as string);
-    const dedupeKey = createDedupeKey(userId, filename, mimeType);
+    // validateBody already refused a bad path, so this is the stored form.
+    const parsed = parseFolder(body.folder);
+    const folder = "folder" in parsed ? parsed.folder : "";
+    if (!folder.startsWith(scope)) {
+      return {
+        statusCode: 403,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          error: "This key cannot upload outside its folder",
+        }),
+      };
+    }
+    const dedupeKey = createDedupeKey(userId, folder, filename, mimeType);
     const contentSha256 = body.contentSha256 as string | undefined;
     const [mapping, contentClaim] = await Promise.all([
       dynamo.send(
@@ -176,13 +193,15 @@ export async function handler(
         holder?.userId === userId &&
         holdsContent(holder, contentSha256, Date.parse(now))
       ) {
+        const holderFolder = holder.folder ?? "";
         return {
           statusCode: 409,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            error: `This file is already stored as "${holder.title ?? holder.filename}"`,
+            error: `This file is already stored as "${holder.title ?? holder.filename}" ${holderFolder ? `in folder "${holderFolder.slice(0, -1)}"` : "at the top level"}`,
             code: "DUPLICATE_CONTENT",
             documentId: docId(holder.pk),
+            folder: holderFolder,
           }),
         };
       }
@@ -224,6 +243,7 @@ export async function handler(
         document
           ? reserveReplacement(
               document,
+              dedupeKey,
               replacementToken,
               filename,
               body,
@@ -235,6 +255,7 @@ export async function handler(
           : createDocument(
               documentId,
               userId,
+              folder,
               filename,
               mimeType,
               dedupeKey,
@@ -445,6 +466,7 @@ async function commitWithinCaps(
 async function createDocument(
   documentId: string,
   userId: string,
+  folder: string,
   filename: string,
   mimeType: string,
   dedupeKey: string,
@@ -478,6 +500,7 @@ async function createDocument(
                 pk: `DOC#${documentId}`,
                 sk: "META",
                 userId: userId,
+                folder: folder,
                 filename: filename,
                 dedupeKey: dedupeKey,
                 title: body.title ?? filename,
@@ -533,6 +556,7 @@ async function createDocument(
  * when another upload holds the document or it is busy, "busy" when another upload moved uploadSeq. */
 async function reserveReplacement(
   document: DocumentRow,
+  dedupeKey: string,
   replacementToken: string,
   filename: string,
   body: Record<string, unknown>,
@@ -556,7 +580,7 @@ async function reserveReplacement(
               UpdateExpression:
                 "SET replacementToken = :token, replacementExpiresAt = :expires, replacementPreviousStatus = :previous, pendingFilename = :filename, pendingTitle = :title, pendingTags = :tags, pendingAuthors = :authors, pendingYear = :year, pendingContentSha256 = :sha, updatedAt = :now",
               ConditionExpression:
-                "userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now)",
+                "userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now) AND (attribute_not_exists(dedupeKey) OR dedupeKey = :dedupeKey)",
               ExpressionAttributeNames: { "#s": "status" },
               ExpressionAttributeValues: {
                 ":token": replacementToken,
@@ -571,6 +595,8 @@ async function reserveReplacement(
                 ":now": now,
                 ":userId": document.userId,
                 ":expected": document.status,
+                // A move since the name row was read gave the document another name.
+                ":dedupeKey": dedupeKey,
               },
             },
           },
@@ -638,16 +664,6 @@ function holdsContent(
   );
 }
 
-function createDedupeKey(
-  userId: string,
-  filename: string,
-  mimeType: string,
-): string {
-  return createHash("sha256")
-    .update(`${userId}\0${filename}\0${mimeType}`)
-    .digest("hex");
-}
-
 /** Feeds the S3 key and the dedupe key. Unicode letters, marks and digits are kept so
  * distinct non-ASCII names stay distinct; an ASCII name maps exactly as before. */
 function sanitizeFilename(filename: string): string {
@@ -697,6 +713,8 @@ function validateBody(body: Record<string, unknown>): string | null {
   ) {
     return "Year must be an integer from 1000 to 9999";
   }
+  const folder = parseFolder(body.folder);
+  if ("error" in folder) return folder.error;
   if (
     body.contentSha256 !== undefined &&
     (typeof body.contentSha256 !== "string" ||

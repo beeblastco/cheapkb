@@ -25,7 +25,7 @@ vi.mock("sst", () => ({
 
 vi.mock("../functions/utils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../functions/utils")>()),
-  extractUserId: vi.fn().mockReturnValue({ userId: "user-1" }),
+  extractUserId: vi.fn().mockReturnValue({ userId: "user-1", folder: "" }),
   checkUsageLimit: vi.fn(async () => ({ allowed: true, summary: {} })),
   recordUsage: vi.fn(async () => {}),
 }));

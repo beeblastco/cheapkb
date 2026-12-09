@@ -12,7 +12,7 @@ structure Cond (V : Type) where
   op : String
   value : V
 
-def allowedKeys : List String := ["authors", "documentId", "mimeType", "modality", "tags", "title", "year"]
+def allowedKeys : List String := ["authors", "documentId", "folder", "mimeType", "modality", "tags", "title", "year"]
 
 /-- A caller's filter entry: a scalar, or an object of operators. `valid` stands for the
 operator and value checks, which do not affect isolation. -/

@@ -47,7 +47,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: Document is being processed, is being uploaded, or mapping is invalid. With code DUPLICATE_CONTENT, another document already holds the same bytes; documentId names it. Two uploads of the same bytes at the same moment leave one committed, and the other gets the plain 409.
+          description: Document is being processed, is being uploaded, or mapping is invalid. With code DUPLICATE_CONTENT, another document already holds the same bytes; documentId and folder name it. Two uploads of the same bytes at the same moment leave one committed, and the other gets the plain 409.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -126,8 +126,14 @@ paths:
   /documents:
     get:
       operationId: listDocuments
-      summary: List all documents for the authenticated user
+      summary: List all documents for the authenticated user, with their empty folders
       tags: [documents]
+      parameters:
+        - name: folder
+          in: query
+          required: false
+          description: Only documents and empty folders in this folder or under it
+          schema: { $ref: "#/components/schemas/FolderPath" }
       responses:
         "200":
           description: Document list
@@ -162,8 +168,8 @@ paths:
           $ref: "#/components/responses/NotFound"
     patch:
       operationId: updateDocument
-      summary: Update document tags in metadata and vectors
-      description: Limited to 20 per hour per user.
+      summary: Update document tags or move it to another folder, in metadata and vectors
+      description: Limited to 20 per hour per user. A move re-puts every vector with the same embedding and the new folder.
       tags: [documents]
       parameters:
         - { $ref: "#/components/parameters/DocumentId" }
@@ -182,7 +188,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Only completed or failed documents can be edited, one edit at a time and not while a replacement upload is pending
+          description: Only completed or failed documents can be edited, one edit at a time and not while a replacement upload is pending. With code NAME_TAKEN, the target folder already holds a file with this name and type. A document with a queued move cannot be moved again until it lands.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -397,10 +403,111 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /folders:
+    post:
+      operationId: createFolder
+      summary: Create an empty folder
+      description: Folders with documents exist through their documents; this keeps an empty one. Folder changes are limited to 60 per hour per user.
+      tags: [documents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { $ref: "#/components/schemas/FolderPath" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folder: { type: string, example: "Projects/acme/" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    patch:
+      operationId: moveFolder
+      summary: Move or rename a folder with everything under it, or move chosen documents into a folder
+      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. An agent key limited to a renamed folder stays on the old path; make a new key for the new one. A rename that would make a path longer than 512 bytes is refused with 400.
+      tags: [documents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                documentIds:
+                  type: array
+                  items: { type: string }
+                  minItems: 1
+                  maxItems: 1000
+                from: { $ref: "#/components/schemas/FolderPath" }
+                to:
+                  $ref: "#/components/schemas/FolderPath"
+      responses:
+        "202":
+          description: Moves queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folder: { type: string }
+                  movingDocuments: { type: integer }
+        "400":
+          description: Bad path, or a folder moved into itself
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: With code NAME_TAKEN, the target already holds files with the same names; nothing moved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: deleteFolder
+      summary: Delete a folder with every document under it
+      tags: [documents]
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/FolderPath" }
+      responses:
+        "202":
+          description: Documents marked deleting; their data is removed in the background
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folder: { type: string }
+                  deletingDocuments: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /account/mcp-key:
     get:
       operationId: getMcpKey
-      summary: Get when the caller's MCP key was created
+      summary: Get when the caller's MCP key was created and the folder it is limited to
       tags: [account]
       responses:
         "200":
@@ -411,6 +518,11 @@ paths:
                 type: object
                 properties:
                   createdAt: { type: string, format: date-time, nullable: true }
+                  folder:
+                    {
+                      type: string,
+                      description: '"" when the key reaches every folder',
+                    }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -418,8 +530,16 @@ paths:
     post:
       operationId: rotateMcpKey
       summary: Create the caller's MCP key, replacing any previous one
-      description: The key is returned once. Only its SHA-256 hash is stored.
+      description: The key is returned once. Only its SHA-256 hash is stored. A key made with a folder can only search, list, add, read, retag, reindex and delete inside that folder and its subfolders.
       tags: [account]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folder: { $ref: "#/components/schemas/FolderPath" }
       responses:
         "201":
           description: New key
@@ -429,6 +549,7 @@ paths:
                 type: object
                 properties:
                   apiKey: { type: string, example: "ckb_b3duZXI.Xk3..." }
+                  folder: { type: string }
                   createdAt: { type: string, format: date-time }
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -592,7 +713,9 @@ components:
           type: string
           minLength: 1
           maxLength: 255
-          description: Unicode letters, digits, dots, underscores and hyphens are kept; any other character becomes an underscore. The same sanitized name and MIME type replace the existing document.
+          description: Unicode letters, digits, dots, underscores and hyphens are kept; any other character becomes an underscore. The same sanitized name and MIME type in the same folder replace the existing document.
+        folder:
+          $ref: "#/components/schemas/FolderPath"
         mimeType:
           type: string
           enum:
@@ -687,6 +810,8 @@ components:
           properties:
             documentId:
               $ref: "#/components/schemas/FilterValue"
+            folder:
+              $ref: "#/components/schemas/FilterValue"
             title:
               $ref: "#/components/schemas/FilterValue"
             tags:
@@ -714,6 +839,9 @@ components:
               type: array
               items: {}
               maxItems: 98
+            $startsWith:
+              type: string
+              description: 'A prefix, e.g. {"folder": {"$startsWith": "Projects/acme/"}} for one folder and its subfolders. Top-level documents have no folder on their vectors, so no folder filter matches them; leave it out to search every folder.'
 
     QueryResponse:
       type: object
@@ -747,6 +875,9 @@ components:
           type: number
           format: float
           description: 1 minus the cosine distance (1 = perfect match). Can be negative.
+        folder:
+          type: string
+          description: '"Projects/acme/", or "" at the top level'
         title:
           type: string
         modality:
@@ -772,13 +903,23 @@ components:
 
     DocumentListResponse:
       type: object
-      required: [count, documents]
+      required: [count, documents, folders]
       properties:
         count:
           type: integer
         documents:
           type: array
           items: { $ref: "#/components/schemas/DocumentSummary" }
+        folders:
+          type: array
+          items: { type: string }
+          description: Folders made with POST /folders or by a rename, such as "Projects/acme/". A folder can also hold documents.
+
+    FolderPath:
+      type: string
+      maxLength: 512
+      example: Projects/acme
+      description: Folder names joined by "/", case-sensitive, with no leading slash; a trailing slash is optional. Each name is 1 to 100 characters and not . or ..; the whole path is at most 512 bytes. Responses give it with a trailing slash, and "" is the top level.
 
     DocumentSummary:
       type: object
@@ -800,6 +941,16 @@ components:
         userId:
           type: string
           description: GET /documents only. The owner's user id.
+        filename:
+          type: string
+          description: GET /documents only. The stored file name.
+        folder:
+          type: string
+          description: GET /documents only. "Projects/acme/", or "" at the top level.
+        movingTo:
+          type: string
+          nullable: true
+          description: GET /documents only. The folder a queued move is taking it to.
         title:
           type: string
         status:
@@ -891,8 +1042,12 @@ components:
 
     DocumentUpdateRequest:
       type: object
-      required: [tags]
+      anyOf:
+        - required: [tags]
+        - required: [folder]
       properties:
+        folder:
+          $ref: "#/components/schemas/FolderPath"
         tags:
           type: array
           items: { type: string, maxLength: 100 }
@@ -902,9 +1057,11 @@ components:
 
     DocumentUpdateResponse:
       type: object
-      required: [documentId, tags, updatedVectors, updatedAt]
+      required: [documentId, tags, folder, updatedVectors, updatedAt]
       properties:
         documentId:
+          type: string
+        folder:
           type: string
         tags:
           type: array

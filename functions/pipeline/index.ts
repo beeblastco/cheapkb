@@ -6,11 +6,13 @@ import type {
 } from "aws-lambda";
 import { handler as chunkHandler } from "../chunk";
 import { handler as embedHandler } from "../embed";
+import { handler as moveHandler } from "../move";
 import { handler as parseHandler } from "../parse";
 
 const STAGE_HANDLERS = {
   chunk: chunkHandler,
   embed: embedHandler,
+  move: moveHandler,
   parse: parseHandler,
 };
 

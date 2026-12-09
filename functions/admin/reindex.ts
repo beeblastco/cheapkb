@@ -10,6 +10,7 @@ import {
   checkUsageLimit,
   dynamo,
   extractUserId,
+  isOwnedInScope,
   getDocument,
 } from "../utils";
 
@@ -35,9 +36,12 @@ const PROCESSING_STATUSES = new Set([
 
 /** POST /documents/{id}/reindex: requeues a settled or stuck document from its last good stage. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   const { allowed, remaining } = await checkRateLimit(
@@ -83,8 +87,9 @@ export async function handler(
     };
   }
 
-  const doc = await getDocument(documentId, dynamo, TableName, false);
-  if (!doc || doc.userId !== userId) {
+  // A folder key reads strongly, so a document just moved out of its folder stays hidden.
+  const doc = await getDocument(documentId, dynamo, TableName, Boolean(scope));
+  if (!isOwnedInScope(doc, userId, scope)) {
     return {
       statusCode: 404,
       headers: { "Content-Type": "application/json" },

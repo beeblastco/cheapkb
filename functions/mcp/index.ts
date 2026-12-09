@@ -28,6 +28,7 @@ import {
   hashMcpKey,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
+  parseFolder,
 } from "../utils";
 
 const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
@@ -59,7 +60,11 @@ const mcp = createMcpHandler(
     if (!event || !authInfo?.clientId)
       throw new Error("MCP request without a user");
 
-    return createServer(event, authInfo.clientId);
+    return createServer(
+      event,
+      authInfo.clientId,
+      String(authInfo.extra?.scope ?? ""),
+    );
   },
   // Only MCP 2026-07-28: stateless by design, so there is no 2025 session fallback.
   { legacy: "reject", responseMode: "json" },
@@ -71,10 +76,10 @@ export async function handler(
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const authorization = event.headers.authorization ?? "";
-  const userId = await verifyMcpKey(
+  const key = await verifyMcpKey(
     /^bearer /i.test(authorization) ? authorization.slice(7).trim() : "",
   );
-  if (!userId) {
+  if (!key) {
     return {
       statusCode: 401,
       headers: {
@@ -107,9 +112,10 @@ export async function handler(
     {
       authInfo: {
         token: "",
-        clientId: userId,
+        clientId: key.userId,
         scopes: [],
         extra: {
+          scope: key.folder,
           event: {
             ...event,
             headers: { ...event.headers, authorization: undefined },
@@ -132,10 +138,12 @@ export async function handler(
 async function addDocument(
   event: APIGatewayProxyEventV2,
   userId: string,
+  scope: string,
   args: {
     filename: string;
     mimeType: string;
     content: string;
+    folder: string;
     title?: string;
     tags?: string[];
     authors?: string[];
@@ -167,13 +175,30 @@ async function addDocument(
   }
   // The hash lets the upload handler refuse bytes the user already stored.
   const created = await uploadHandler(
-    withUser(event, userId, {
+    withUser(event, userId, scope, {
       body: JSON.stringify({
         ...metadata,
         contentSha256: createHash("sha256").update(bytes).digest("hex"),
       }),
     }),
   );
+  const refused = JSON.parse(created.body ?? "{}") as {
+    code?: string;
+    folder?: string;
+  };
+  // A folder key learns only that the bytes are stored, never where or as what.
+  if (
+    refused.code === "DUPLICATE_CONTENT" &&
+    !(refused.folder ?? "").startsWith(scope)
+  ) {
+    return {
+      statusCode: 409,
+      body: JSON.stringify({
+        error: "This file is already stored outside this key's folder",
+        code: "DUPLICATE_CONTENT",
+      }),
+    };
+  }
   if ((created.statusCode ?? 500) >= 400) return created;
   const { documentId, uploadUrl, uploadFields } = JSON.parse(
     created.body ?? "{}",
@@ -205,9 +230,12 @@ async function addDocument(
   };
 }
 
-/** Returns the user id a well-formed, current MCP key belongs to, or null.
- * A key is ckb_<base64url user id>.<secret>; a rotated or revoked key no longer matches. */
-async function verifyMcpKey(apiKey: string): Promise<string | null> {
+/** Returns the user a well-formed, current MCP key belongs to and the folder it is limited to
+ * ("" for all), or null. A key is ckb_<base64url user id>.<secret>; a rotated or revoked key
+ * no longer matches. */
+async function verifyMcpKey(
+  apiKey: string,
+): Promise<{ userId: string; folder: string } | null> {
   const match = /^ckb_([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}$/.exec(apiKey);
   if (!match) return null;
   const userId = Buffer.from(match[1], "base64url").toString();
@@ -220,14 +248,17 @@ async function verifyMcpKey(apiKey: string): Promise<string | null> {
     }),
   );
 
-  return result.Item?.keyHash === hashMcpKey(apiKey) ? userId : null;
+  return result.Item?.keyHash === hashMcpKey(apiKey)
+    ? { userId: userId, folder: String(result.Item.folder ?? "") }
+    : null;
 }
 
-/** Builds the per-request server bound to the key's user: everything the web app does except
- * deleting all data and managing the MCP key, which stay in the web app. */
+/** Builds the per-request server bound to the key's user and folder: everything the web app does
+ * except deleting all data, managing folders and the MCP key, and for a folder key, tags and usage. */
 function createServer(
   event: APIGatewayProxyEventV2,
   userId: string,
+  scope: string,
 ): McpServer {
   const server = new McpServer({ name: "cheapkb", version: "1.0.0" });
   server.registerTool(
@@ -258,7 +289,7 @@ function createServer(
           .record(z.string(), z.unknown())
           .optional()
           .describe(
-            'Metadata filters on authors, documentId, mimeType, modality, tags, title or year, e.g. {"tags": {"$in": ["work"]}}. {"modality": "image"} returns only images and {"modality": "text"} only document text',
+            'Metadata filters on authors, documentId, folder, mimeType, modality, tags, title or year, e.g. {"tags": {"$in": ["work"]}}. {"folder": {"$startsWith": "projects/acme/"}} searches one folder and its subfolders. {"modality": "image"} returns only images and {"modality": "text"} only document text',
           ),
       }),
       annotations: READ_ONLY,
@@ -266,7 +297,7 @@ function createServer(
     async (args) =>
       toToolResult(
         await queryHandler(
-          withUser(event, userId, {
+          withUser(event, userId, scope, {
             body: JSON.stringify(args),
           }),
         ),
@@ -277,11 +308,28 @@ function createServer(
     {
       title: "List documents",
       description:
-        "List every document in the user's cheapkb with its id, title, status, tags and dates.",
-      inputSchema: z.object({}),
+        "List every document in the user's cheapkb with its id, folder, title, status, tags and dates, and the empty folders.",
+      inputSchema: z.object({
+        folder: z
+          .string()
+          .optional()
+          .describe(
+            'Only this folder and its subfolders, e.g. "projects/acme"',
+          ),
+      }),
       annotations: READ_ONLY,
     },
-    async () => toToolResult(await listHandler(withUser(event, userId, {}))),
+    async (args) => {
+      const folder = resolveFolder(args.folder, scope);
+      if ("error" in folder) return toolError(folder.error);
+      return toToolResult(
+        await listHandler(
+          withUser(event, userId, scope, {
+            queryStringParameters: { folder: folder.folder },
+          }),
+        ),
+      );
+    },
   );
   server.registerTool(
     "get_document",
@@ -297,7 +345,9 @@ function createServer(
     async ({ documentId }) =>
       toToolResult(
         await getHandler(
-          withUser(event, userId, { pathParameters: { id: documentId } }),
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
+          }),
         ),
       ),
   );
@@ -306,12 +356,18 @@ function createServer(
     {
       title: "Add document",
       description:
-        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type replaces the old one; the same content under another name is refused with the id of the document that already holds it. Indexing runs in the background; check it with get_document.",
+        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; larger files go through the web app. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
       inputSchema: z.object({
         filename: z
           .string()
           .describe('File name with extension, e.g. "notes.md"'),
         mimeType: z.enum(MIME_TYPES),
+        folder: z
+          .string()
+          .optional()
+          .describe(
+            'Folder path such as "projects/acme"; the top level, or the key\'s folder, by default',
+          ),
         content: z
           .string()
           .describe("UTF-8 text for text/*, base64 for PDF and images"),
@@ -326,10 +382,19 @@ function createServer(
           .optional()
           .describe("Publication year"),
       }),
-      // A file with the same name and type replaces the old one.
+      // A file with the same name and type in the same folder replaces the old one.
       annotations: DESTRUCTIVE,
     },
-    async (args) => toToolResult(await addDocument(event, userId, args)),
+    async (args) => {
+      const folder = resolveFolder(args.folder, scope);
+      if ("error" in folder) return toolError(folder.error);
+      return toToolResult(
+        await addDocument(event, userId, scope, {
+          ...args,
+          folder: folder.folder,
+        }),
+      );
+    },
   );
   server.registerTool(
     "update_document_tags",
@@ -346,7 +411,7 @@ function createServer(
     async ({ documentId, tags }) =>
       toToolResult(
         await updateHandler(
-          withUser(event, userId, {
+          withUser(event, userId, scope, {
             pathParameters: { id: documentId },
             body: JSON.stringify({ tags: tags }),
           }),
@@ -367,7 +432,9 @@ function createServer(
     async ({ documentId }) =>
       toToolResult(
         await reindexHandler(
-          withUser(event, userId, { pathParameters: { id: documentId } }),
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
+          }),
         ),
       ),
   );
@@ -385,92 +452,121 @@ function createServer(
     async ({ documentId }) =>
       toToolResult(
         await deleteHandler(
-          withUser(event, userId, { pathParameters: { id: documentId } }),
-        ),
-      ),
-  );
-  server.registerTool(
-    "list_tags",
-    {
-      title: "List tags",
-      description: "List the user's tags with their colors.",
-      inputSchema: z.object({}),
-      annotations: READ_ONLY,
-    },
-    async () =>
-      toToolResult(await listTagsHandler(withUser(event, userId, {}))),
-  );
-  server.registerTool(
-    "create_tag",
-    {
-      title: "Create tag",
-      description:
-        "Create a tag, or return the existing one with that name. Tags on documents are set with update_document_tags.",
-      inputSchema: z.object({
-        name: z.string(),
-        color: z.enum(TAG_COLORS).optional(),
-      }),
-      annotations: WRITE,
-    },
-    async (args) =>
-      toToolResult(
-        await createTagHandler(
-          withUser(event, userId, { body: JSON.stringify(args) }),
-        ),
-      ),
-  );
-  server.registerTool(
-    "update_tag",
-    {
-      title: "Update tag color",
-      description: "Change a tag's color.",
-      inputSchema: z.object({
-        name: z.string(),
-        color: z.enum(TAG_COLORS),
-      }),
-      annotations: WRITE,
-    },
-    async ({ name, color }) =>
-      toToolResult(
-        await updateTagHandler(
-          withUser(event, userId, {
-            pathParameters: { name: encodeURIComponent(name) },
-            body: JSON.stringify({ color: color }),
+          withUser(event, userId, scope, {
+            pathParameters: { id: documentId },
           }),
         ),
       ),
   );
-  server.registerTool(
-    "delete_tag",
-    {
-      title: "Delete tag",
-      description:
-        "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
-      inputSchema: z.object({ name: z.string() }),
-      annotations: DESTRUCTIVE,
-    },
-    async ({ name }) =>
-      toToolResult(
-        await deleteTagHandler(
-          withUser(event, userId, {
-            pathParameters: { name: encodeURIComponent(name) },
-          }),
+  // Tags and usage are account-wide, so a key limited to one folder does not get them.
+  if (!scope) {
+    server.registerTool(
+      "list_tags",
+      {
+        title: "List tags",
+        description: "List the user's tags with their colors.",
+        inputSchema: z.object({}),
+        annotations: READ_ONLY,
+      },
+      async () =>
+        toToolResult(await listTagsHandler(withUser(event, userId, scope, {}))),
+    );
+    server.registerTool(
+      "create_tag",
+      {
+        title: "Create tag",
+        description:
+          "Create a tag, or return the existing one with that name. Tags on documents are set with update_document_tags.",
+        inputSchema: z.object({
+          name: z.string(),
+          color: z.enum(TAG_COLORS).optional(),
+        }),
+        annotations: WRITE,
+      },
+      async (args) =>
+        toToolResult(
+          await createTagHandler(
+            withUser(event, userId, scope, { body: JSON.stringify(args) }),
+          ),
         ),
-      ),
-  );
-  server.registerTool(
-    "get_usage",
-    {
-      title: "Get usage",
-      description:
-        "This month's usage: spend against the plan allowance, storage, and the reset date.",
-      inputSchema: z.object({}),
-      annotations: READ_ONLY,
-    },
-    async () => toToolResult(await usageHandler(withUser(event, userId, {}))),
-  );
+    );
+    server.registerTool(
+      "update_tag",
+      {
+        title: "Update tag color",
+        description: "Change a tag's color.",
+        inputSchema: z.object({
+          name: z.string(),
+          color: z.enum(TAG_COLORS),
+        }),
+        annotations: WRITE,
+      },
+      async ({ name, color }) =>
+        toToolResult(
+          await updateTagHandler(
+            withUser(event, userId, scope, {
+              pathParameters: { name: encodeURIComponent(name) },
+              body: JSON.stringify({ color: color }),
+            }),
+          ),
+        ),
+    );
+    server.registerTool(
+      "delete_tag",
+      {
+        title: "Delete tag",
+        description:
+          "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
+        inputSchema: z.object({ name: z.string() }),
+        annotations: DESTRUCTIVE,
+      },
+      async ({ name }) =>
+        toToolResult(
+          await deleteTagHandler(
+            withUser(event, userId, scope, {
+              pathParameters: { name: encodeURIComponent(name) },
+            }),
+          ),
+        ),
+    );
+    server.registerTool(
+      "get_usage",
+      {
+        title: "Get usage",
+        description:
+          "This month's usage: spend against the plan allowance, storage, and the reset date.",
+        inputSchema: z.object({}),
+        annotations: READ_ONLY,
+      },
+      async () =>
+        toToolResult(await usageHandler(withUser(event, userId, scope, {}))),
+    );
+  }
 
   return server;
+}
+
+/** Picks the folder a tool works in: the one asked for, else the key's own. A folder outside
+ * the key's is refused. */
+function resolveFolder(
+  requested: string | undefined,
+  scope: string,
+): { folder: string } | { error: string } {
+  const parsed =
+    requested === undefined ? { folder: scope } : parseFolder(requested);
+  if ("error" in parsed) return parsed;
+  if (!parsed.folder.startsWith(scope)) {
+    return { error: `This key only reaches folder "${scope.slice(0, -1)}"` };
+  }
+
+  return parsed;
+}
+
+function toolError(message: string): CallToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+    isError: true,
+  };
 }
 
 /** Wraps an API handler response as an MCP tool result, an error for 4xx and 5xx. */
@@ -493,15 +589,22 @@ function toToolResult(
 function withUser(
   event: APIGatewayProxyEventV2,
   userId: string,
-  input: Pick<APIGatewayProxyEventV2, "body" | "pathParameters">,
+  scope: string,
+  input: Pick<
+    APIGatewayProxyEventV2,
+    "body" | "pathParameters" | "queryStringParameters"
+  >,
 ): Parameters<typeof listHandler>[0] {
+  // The /mcp request's own query string never reaches a handler.
   return {
     ...event,
     pathParameters: {},
+    queryStringParameters: {},
     ...input,
     requestContext: {
       ...event.requestContext,
-      authorizer: { lambda: { userId: userId } },
+      // Each handler holds a folder key to its folder on the same read it acts on.
+      authorizer: { lambda: { userId: userId, folder: scope } },
     },
   };
 }

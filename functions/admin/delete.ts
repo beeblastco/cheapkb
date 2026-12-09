@@ -15,6 +15,7 @@ import {
   deleteS3Prefix,
   dynamo,
   extractUserId,
+  isOwnedInScope,
   getDocument,
   updateStorageBytes,
 } from "../utils";
@@ -32,9 +33,12 @@ const UPDATE_LEASE_TTL_MS = 5 * 60 * 1000;
 
 /** DELETE /documents/{id}: removes an owned document's vectors, S3 data and rows. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
+    userId: string;
+    folder?: string;
+  }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  const { userId, response: authError } = extractUserId(event);
+  const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
   const documentId = event.pathParameters?.id;
@@ -46,8 +50,8 @@ export async function handler(
     };
   }
 
-  const doc = await getDocument(documentId, dynamo, TableName, false);
-  if (!doc || doc.userId !== userId) {
+  const doc = await getDocument(documentId, dynamo, TableName, Boolean(scope));
+  if (!isOwnedInScope(doc, userId, scope)) {
     return {
       statusCode: 404,
       headers: { "Content-Type": "application/json" },
@@ -60,10 +64,10 @@ export async function handler(
   // mark, for a legacy document, so the refund uses the value the mark returns.
   let countedBytes: number | undefined;
   try {
-    ({ countedBytes } = await markDeleting(documentId, null));
+    ({ countedBytes } = await markDeleting(documentId, null, scope));
   } catch (error) {
     if (!(error instanceof ConditionalCheckFailedException)) throw error;
-    return markRefusedResponse(documentId);
+    return markRefusedResponse(documentId, scope);
   }
 
   // Older documents have no countedBytes, so the size is read and saved before
@@ -159,15 +163,7 @@ export async function handler(
       `delete:${documentId}`,
     );
     await deleteDocumentChunkRecords(chunkItems, dynamo, TableName);
-    await dynamo.send(
-      new DeleteCommand({
-        TableName: TableName,
-        Key: {
-          pk: `USER#${doc.userId}`,
-          sk: `DOCUMENT#${doc.dedupeKey}`,
-        },
-      }),
-    );
+    await deleteNameRow(documentId, doc);
     await deleteContentClaims(
       doc,
       [doc.contentSha256, doc.pendingContentSha256],
@@ -201,11 +197,35 @@ export async function handler(
   };
 }
 
+/** A move may have finished between the handler's read and the mark, which froze the row, so
+ * the name comes from the row now; the condition keeps a new upload's name row. */
+async function deleteNameRow(
+  documentId: string,
+  doc: DocumentRow,
+): Promise<void> {
+  const { dedupeKey } =
+    (await getDocument(documentId, dynamo, TableName)) ?? doc;
+  try {
+    await dynamo.send(
+      new DeleteCommand({
+        TableName: TableName,
+        Key: { pk: `USER#${doc.userId}`, sk: `DOCUMENT#${dedupeKey}` },
+        ConditionExpression:
+          "attribute_not_exists(pk) OR documentId = :documentId",
+        ExpressionAttributeValues: { ":documentId": documentId },
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+  }
+}
+
 /** A failed delete stays DELETING so in-flight pipeline work still cannot write
  * to it; lastError tells the user to delete again. Returns the counted bytes to refund. */
 async function markDeleting(
   documentId: string,
   lastError: string | null,
+  scope = "",
 ): Promise<{ countedBytes?: number }> {
   const now = new Date().toISOString();
   const result = await dynamo.send(
@@ -215,10 +235,11 @@ async function markDeleting(
       UpdateExpression:
         "SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t",
       // Never take over a live edit lease; a DELETING row always passes.
-      ConditionExpression:
-        "attribute_exists(pk) AND (#s <> :updating OR updatedAt < :leaseCutoff)",
+      // A folder key's delete holds only while the document is still in its folder.
+      ConditionExpression: `attribute_exists(pk) AND (#s <> :updating OR updatedAt < :leaseCutoff)${scope ? " AND begins_with(folder, :scope)" : ""}`,
       ExpressionAttributeNames: { "#s": "status" },
       ExpressionAttributeValues: {
+        ...(scope ? { ":scope": scope } : {}),
         ":leaseCutoff": new Date(
           Date.now() - UPDATE_LEASE_TTL_MS,
         ).toISOString(),
@@ -237,12 +258,14 @@ async function markDeleting(
   };
 }
 
-/** The first mark fails when the row vanished or an edit lease is live; tell the two apart. */
+/** The first mark fails when the row vanished, left the key's folder or an edit lease is
+ * live; tell them apart. */
 async function markRefusedResponse(
   documentId: string,
+  scope: string,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const current = await getDocument(documentId, dynamo, TableName);
-  if (!current) {
+  if (!current || !(current.folder ?? "").startsWith(scope)) {
     return {
       statusCode: 404,
       headers: { "Content-Type": "application/json" },

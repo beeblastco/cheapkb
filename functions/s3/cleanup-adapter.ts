@@ -118,15 +118,23 @@ async function deleteDynamoRecords(
 ): Promise<void> {
   await deleteDocumentChunkRecords(chunkItems, dynamo, TableName);
   if (document) {
-    await dynamo.send(
-      new DeleteCommand({
-        TableName: TableName,
-        Key: {
-          pk: `USER#${document.userId}`,
-          sk: `DOCUMENT#${document.dedupeKey}`,
-        },
-      }),
-    );
+    // A direct delete and a new upload of the same name may have finished meanwhile.
+    try {
+      await dynamo.send(
+        new DeleteCommand({
+          TableName: TableName,
+          Key: {
+            pk: `USER#${document.userId}`,
+            sk: `DOCUMENT#${document.dedupeKey}`,
+          },
+          ConditionExpression:
+            "attribute_not_exists(pk) OR documentId = :documentId",
+          ExpressionAttributeValues: { ":documentId": documentId },
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof ConditionalCheckFailedException)) throw error;
+    }
     await deleteContentClaims(
       document,
       [document.contentSha256, document.pendingContentSha256],
