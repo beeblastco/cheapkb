@@ -841,7 +841,7 @@ components:
               maxItems: 98
             $startsWith:
               type: string
-              description: 'A prefix, e.g. {"folder": {"$startsWith": "Projects/acme/"}} for one folder and its subfolders'
+              description: 'A prefix, e.g. {"folder": {"$startsWith": "Projects/acme/"}} for one folder and its subfolders. Top-level documents have no folder on their vectors, so no folder filter matches them; leave it out to search every folder.'
 
     QueryResponse:
       type: object
