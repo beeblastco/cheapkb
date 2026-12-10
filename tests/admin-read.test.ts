@@ -216,7 +216,7 @@ describe("document read APIs", () => {
         const body = JSON.parse(response.body!);
 
         expect(body.fileUrl).toEqual(expect.any(String));
-        expect(body.textUrl === null).toBe(!linked);
+        expect(body.textUrl).toEqual(linked ? expect.any(String) : null);
       },
     );
 

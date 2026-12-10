@@ -29,7 +29,8 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:p/>
 <w:p><w:r><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">Motivated </w:t></w:r><w:r><w:rPr/><w:lastRenderedPageBreak/></w:r><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">by guilt </w:t></w:r><w:r><w:t xml:space="preserve">then </w:t></w:r><w:r><w:rPr><w:highlight w:val="darkYellow"/></w:rPr><w:t>habit</w:t></w:r></w:p>
 <w:p><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="c5e0b3"/></w:rPr><w:t xml:space="preserve">Coded </w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t>passage</w:t></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:r><w:rPr><w:highlight w:val="cyan"/><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t>both</w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:rPr><w:t xml:space="preserve"> plain</w:t></w:r></w:p>
-<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:pPr><w:r><w:t>Whole paragraph</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:pPr><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t xml:space="preserve">Whole </w:t></w:r><w:r><w:t xml:space="preserve">mixed </w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t xml:space="preserve">paragraph</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:pPr><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t xml:space="preserve">Ends </w:t></w:r><w:r><w:t xml:space="preserve">plain</w:t></w:r></w:p>
 <w:p><w:r><w:t>Before</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:pPrChange><w:pPr><w:pStyle w:val="Kop1"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>No longer a list or heading</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
@@ -41,7 +42,7 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:trPr><w:del w:id="8" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr><w:tc><w:p><w:r><w:t>Deleted row</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:tcPr><w:p><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t>Kept</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:cellDel w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:tcPr><w:p><w:r><w:t>Deleted cell</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/></w:pPr><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
 function parseRecord(): ReturnType<typeof sqsEvent> {
@@ -98,13 +99,14 @@ describe("parse stage for Word files", () => {
       "I felt sluggish & guilty. [Comment: Codes: MOT Memo: trigger] Then 007 rides, it’s COVID-19.",
       "Plain [Highlight yellow: Motivated by guilt] then [Highlight dark yellow: habit]",
       "[Shading #C5E0B3: Coded passage] and [Highlight cyan: both] plain",
-      "[Shading #C5E0B3: Whole paragraph]",
+      "[Shading #C5E0B3: Whole mixed paragraph]",
+      "[Shading #C5E0B3: Ends plain]",
       "Before\nboxed",
       "No longer a list or heading",
       "  - Nested point",
       "- Broken level",
       "Chosen",
-      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |\n| [Shading #C5E0B3: Kept] |\n| Odd span |",
+      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |\n| [Shading #C5E0B3: Kept] |\n| [Shading #FFE599: Odd span] |",
     ].join("\n\n");
     const puts = s3Mock
       .commandCalls(PutObjectCommand)
@@ -142,7 +144,7 @@ describe("parse stage for Word files", () => {
     [
       "XML nested deeper than the parser allows",
       zipSync({ "word/document.xml": strToU8("<w:sdt>".repeat(200)) }),
-      /^Could not read Word document: /,
+      /^Could not read Word document: Maximum nested tags exceeded$/,
     ],
     [
       "an XML error that repeats the file, stored short",

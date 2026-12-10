@@ -75,6 +75,8 @@ type XmlNode = Record<string, unknown>;
 type DocxContext = {
   comments: Map<string, string>;
   headingLevels: Map<string, number>;
+  // The color of the paragraph or cell around the text, so runs of that color are not marked again.
+  mark: string;
 };
 
 /** Parse stage entry, called by the pipeline router with parse records. */
@@ -398,6 +400,7 @@ function docxToMarkdown(bytes: Uint8Array): string {
   const context: DocxContext = {
     comments: new Map(),
     headingLevels: new Map(),
+    mark: "",
   };
   for (const comment of findAll(
     parseXml(files["word/comments.xml"]),
@@ -445,7 +448,8 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
     // Runs without text, such as page break marks, keep a highlight open.
     if (tag === "w:r" && !part) continue;
     if (tag === "w:r") {
-      const runMark = colorMark(childElement(node, "w:rPr"));
+      const color = colorMark(childElement(node, "w:rPr"));
+      const runMark = color === context.mark ? "" : color;
       if (runMark !== mark) {
         text += markColor(marked, mark);
         marked = "";
@@ -467,11 +471,22 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
 /** Wraps colored text as [mark: ...], such as [Highlight yellow: ...], keeping its outer spaces outside. */
 function markColor(text: string, mark: string): string {
   const body = text.trim();
-  // Text already marked with the same color, such as shaded runs in a shaded cell, is not marked twice.
-  if (!mark || !body || (body.startsWith(`[${mark}: `) && body.endsWith("]")))
-    return text;
+  if (!mark || !body) return text;
 
   return text.replace(body, () => `[${mark}: ${body}]`);
+}
+
+/** The text of a paragraph or cell, marked once with its own highlight or shade, since that colors all of it. */
+function markedText(
+  node: XmlNode,
+  properties: XmlNode | undefined,
+  context: DocxContext,
+): string {
+  const color = colorMark(properties);
+  const mark = color || context.mark;
+  const text = inlineText(children(node), { ...context, mark: mark });
+
+  return markColor(text, mark === context.mark ? "" : mark);
 }
 
 /** The text of one Word element: run text, a tab, a break, a comment or nested content. */
@@ -493,7 +508,9 @@ function nodeText(node: XmlNode, context: DocxContext): string {
     return comment ? ` [Comment: ${comment}]` : "";
   }
   // Paragraphs inside text boxes and table cells sit on their own lines.
-  if (tag === "w:p") return `\n${inlineText(children(node), context)}\n`;
+  if (tag === "w:p") {
+    return `\n${markedText(node, childElement(node, "w:pPr"), context)}\n`;
+  }
 
   return inlineText(children(node), context);
 }
@@ -502,11 +519,7 @@ function nodeText(node: XmlNode, context: DocxContext): string {
  * Only the current properties count, not the old copy Word keeps for a tracked change. */
 function paragraphMarkdown(paragraph: XmlNode, context: DocxContext): string {
   const properties = childElement(paragraph, "w:pPr");
-  // A shaded paragraph codes all of its text, as shaded runs do.
-  const text = markColor(
-    inlineText(children(paragraph), context).trim(),
-    colorMark(properties),
-  );
+  const text = markedText(paragraph, properties, context).trim();
   if (!text) return "";
   const level = context.headingLevels.get(
     attribute(childElement(properties, "w:pStyle"), "w:val"),
@@ -545,13 +558,10 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
         .slice(0, 63)
         .flatMap((cell) => {
           // A shaded cell, such as a code in a legend, carries its shade like coded text does.
-          const text = markColor(
-            inlineText(children(cell), context)
-              .replace(/\s+/g, " ")
-              .trim()
-              .replace(/[\\|]/g, "\\$&"),
-            colorMark(childElement(cell, "w:tcPr")),
-          );
+          const text = markedText(cell, childElement(cell, "w:tcPr"), context)
+            .replace(/\s+/g, " ")
+            .trim()
+            .replace(/[\\|]/g, "\\$&");
           // A merged cell keeps its columns, so later cells stay under their headers.
           // Word tables have at most 63 columns, so wider spans and tables are cut there.
           const span =
