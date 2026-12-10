@@ -38,7 +38,7 @@ const IMAGE_MIME_TYPES = new Set([
 ]);
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-// Dense parsed XML takes up to about 50 times its size in memory, so 10 MB fits the 1 GB pipeline function.
+// Dense parsed XML takes up to about 70 times its size in memory, so 10 MB fits the 1 GB pipeline function.
 const MAX_DOCX_XML_BYTES = 10 * 1024 * 1024;
 // The zip is read in 64 KB pieces, so a part that inflates past the cap is stopped early.
 const DOCX_CHUNK_BYTES = 64 * 1024;
@@ -355,7 +355,7 @@ function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
   });
 }
 
-/** Converts a Word file to Markdown, with comments as [Comment: ...] and highlights as [Highlight color: ...].
+/** Converts a Word file to Markdown, with comments as [Comment: ...] and colors as [Highlight color: ...] or [Shading #hex: ...].
  * Only the body, comments and styles are unzipped, and unzipping stops once they pass the cap. */
 function docxToMarkdown(bytes: Uint8Array): string {
   const files: Record<string, string> = {};
@@ -467,7 +467,9 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
 /** Wraps colored text as [mark: ...], such as [Highlight yellow: ...], keeping its outer spaces outside. */
 function markColor(text: string, mark: string): string {
   const body = text.trim();
-  if (!mark || !body) return text;
+  // Text already marked with the same color, such as shaded runs in a shaded cell, is not marked twice.
+  if (!mark || !body || (body.startsWith(`[${mark}: `) && body.endsWith("]")))
+    return text;
 
   return text.replace(body, () => `[${mark}: ${body}]`);
 }
@@ -499,9 +501,13 @@ function nodeText(node: XmlNode, context: DocxContext): string {
 /** One Word paragraph as Markdown: a heading by its style, a list item when numbered, else text.
  * Only the current properties count, not the old copy Word keeps for a tracked change. */
 function paragraphMarkdown(paragraph: XmlNode, context: DocxContext): string {
-  const text = inlineText(children(paragraph), context).trim();
-  if (!text) return "";
   const properties = childElement(paragraph, "w:pPr");
+  // A shaded paragraph codes all of its text, as shaded runs do.
+  const text = markColor(
+    inlineText(children(paragraph), context).trim(),
+    colorMark(properties),
+  );
+  if (!text) return "";
   const level = context.headingLevels.get(
     attribute(childElement(properties, "w:pStyle"), "w:val"),
   );
@@ -536,6 +542,7 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
         .filter(
           (cell) => !childElement(childElement(cell, "w:tcPr"), "w:cellDel"),
         )
+        .slice(0, 63)
         .flatMap((cell) => {
           // A shaded cell, such as a code in a legend, carries its shade like coded text does.
           const text = markColor(
