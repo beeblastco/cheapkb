@@ -426,6 +426,8 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
     const tag = tagName(node);
     if (DOCX_SKIPPED_TAGS.has(tag)) continue;
     const part = nodeText(node, context);
+    // Runs without text, such as page break marks, keep a highlight open.
+    if (tag === "w:r" && !part) continue;
     if (tag === "w:r") {
       const runColor = highlightColor(node);
       if (runColor !== color) {
@@ -466,7 +468,10 @@ function nodeText(node: XmlNode, context: DocxContext): string {
   if (tag === "w:noBreakHyphen") return "-";
   if (tag === "w:br" || tag === "w:cr") return "\n";
   if (tag === "w:commentReference") {
-    const comment = context.comments.get(attribute(node, "w:id"));
+    // Word references each comment once, so a repeated reference cannot copy its text again.
+    const id = attribute(node, "w:id");
+    const comment = context.comments.get(id);
+    context.comments.delete(id);
     return comment ? ` [Comment: ${comment}]` : "";
   }
   // Paragraphs inside text boxes and table cells sit on their own lines.
@@ -535,7 +540,7 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
     63,
   );
   if (width === 0) return "";
-  // Markdown fills short rows with empty cells, so only the header is padded.
+  // GitHub Markdown fills short rows with empty cells, so only the header is padded.
   const header = Array.from({ length: width }, (_, i) => rows[0][i] ?? "");
 
   return [

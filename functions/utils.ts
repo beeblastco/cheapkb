@@ -721,7 +721,8 @@ export async function recordStageError(
   let lastError = "Processing failed. Reindex to try again.";
   if (step === "EMBEDDING")
     lastError = "Embedding failed. Reindex to try again.";
-  else if (err instanceof ContentError) lastError = err.message;
+  // Parser messages can repeat the file, so a long one would not fit the item.
+  else if (err instanceof ContentError) lastError = err.message.slice(0, 500);
 
   try {
     const { Attributes } = await dynamo.send(

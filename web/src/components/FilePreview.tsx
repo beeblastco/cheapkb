@@ -13,11 +13,13 @@ const DOCX_MIME_TYPE =
 /** Shows a stored file from its signed link: every PDF page, an image, Markdown or text, or a
  * Word file as its indexed Markdown from textUrl. DocumentDialog places it beside the details sheet. */
 export function FilePreview({
+  failed,
   mimeType,
   textUrl,
   title,
   url,
 }: {
+  failed: boolean;
   mimeType: string;
   textUrl: string | null;
   title: string;
@@ -50,7 +52,13 @@ export function FilePreview({
             src={url}
           />
         ) : mimeType === DOCX_MIME_TYPE && !textUrl ? (
-          <PreviewNote text="Preview not available yet. It appears once the file is processed." />
+          <PreviewNote
+            text={
+              failed
+                ? "Preview not available. The file could not be processed."
+                : "Preview not available yet. It appears once the file is processed."
+            }
+          />
         ) : (
           // Only a Word file has textUrl: the Markdown it was indexed as.
           <TextFile
