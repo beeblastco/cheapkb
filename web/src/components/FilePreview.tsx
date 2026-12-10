@@ -56,7 +56,7 @@ export function FilePreview({
             text={
               failed
                 ? "Preview not available. The file could not be processed."
-                : "Preview not available yet. It appears once the file is processed."
+                : "Preview not available yet. Reopen the file once it is processed."
             }
           />
         ) : (
