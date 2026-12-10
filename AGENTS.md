@@ -2,11 +2,11 @@ The current project name is `cheapkb`: a dirt-cheap, production-grade RAG knowle
 
 ## Core principles
 
-Weigh every feature, suggestion, dependency and AWS service against these five. Cost is the default lens, but a saving never costs search quality, search speed or security. Background work such as ingestion may trade latency for cost.
+Weigh every feature, suggestion, dependency and AWS service against these five. When they conflict, pick price, then search quality, then processing speed. Never trade away security or drop search below principle 2.
 
 1. **Dirt cheap.** Serverless and pay-per-use only (S3 Vectors, Lambda, SQS, DynamoDB, API Gateway), with no idle compute cost, so a quiet month pays only for stored data and aims to fit the free tier. A new feature reuses what we already pay for before it adds a service.
 2. **Production-quality search.** Not best-in-class, but good enough for businesses under real, high traffic, never an MVP or a proof of concept. Results stay correct and complete under load, retries, duplicates and concurrent requests.
-3. **Fast and scalable.** We don't tune the managed search engine, so speed comes from our own code and backend: lean handlers, few round trips, batching, and runtimes that cold-start and deploy fast. Everything scales out with no capacity planning.
+3. **Fast for the user, cheap to scale.** Setup, the web app and uploads respond fast, through lean handlers, few round trips, batching and fast cold starts. Parsing, chunking, indexing and querying may run slower when that buys better results or a lower price. Large uploads of many files still process in parallel, and everything scales out with no capacity planning.
 4. **One-prompt setup.** A new user deploys and searches from a single prompt or command, with no manual console steps and safe defaults. Connecting from the web app, the API or an agent works immediately.
 5. **Secure and private per customer.** Every customer's documents, vectors and metadata are scoped to that customer on every read and write, and encrypted at rest. No request, filter or log can show one customer another's data. This is a hard constraint: never trade it for cost, speed or convenience.
 
