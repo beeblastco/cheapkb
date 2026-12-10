@@ -364,8 +364,8 @@ export async function uploadDocument(
   return metadata.documentId;
 }
 
-/** Adds a page of server documents to the loaded ones, newest first. A page covers only
- * itself, so nothing else leaves; a document marked deleting here keeps its mark. */
+/** Adds a page of server documents to the loaded ones, newest first. Nothing else leaves, and a
+ * row marked deleting or updated more recently than the page keeps what it has. */
 export function addDocuments(
   currentDocuments: Document[],
   page: Document[],
@@ -377,6 +377,8 @@ export function addDocuments(
   for (const document of page) {
     const current = byId.get(document.documentId);
     if (current?.status === "DELETING") continue;
+    // A page that left before a newer refresh landed must not put older data back.
+    if ((current?.updatedAt ?? "") > (document.updatedAt ?? "")) continue;
     if (current && JSON.stringify(current) === JSON.stringify(document)) {
       continue;
     }

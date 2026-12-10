@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  addDocuments,
   apiCall,
   countProcessingDocuments,
   formatRelativeDate,
@@ -583,6 +584,31 @@ describe("frontend", () => {
           { ...current[0], lastError: "Replacement arrived too late" },
         ]),
       ).not.toBe(current);
+    });
+
+    it("keeps a newer row when an older page of the same document lands late", () => {
+      const newer: Document = {
+        createdAt: "2026-01-01T00:00:00.000Z",
+        documentId: "doc-1",
+        status: "EMBEDDED",
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      };
+      const current = [newer];
+
+      expect(
+        addDocuments(current, [
+          {
+            ...newer,
+            status: "PARSING",
+            updatedAt: "2026-01-01T00:01:00.000Z",
+          },
+        ]),
+      ).toBe(current);
+      expect(
+        addDocuments(current, [
+          { ...newer, title: "Renamed", updatedAt: "2026-01-01T00:06:00.000Z" },
+        ])[0].title,
+      ).toBe("Renamed");
     });
 
     it("keeps the object of every row a poll left unchanged", () => {
