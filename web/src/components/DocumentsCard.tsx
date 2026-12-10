@@ -79,6 +79,7 @@ import type { TagVocabulary } from "@/hooks/use-tags";
 import {
   countProcessingDocuments,
   createFolder,
+  delay,
   deleteFolder,
   extractMetadata,
   formatRelativeDate,
@@ -2867,12 +2868,6 @@ function actionsCell({
       </TableRowActions>
     </TableCell>
   );
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
 
 /** Muted one-line cell for a detail column; an empty value shows a dash. A plain

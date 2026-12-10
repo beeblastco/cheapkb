@@ -101,6 +101,7 @@ describe("frontend", () => {
     globalThis.sessionStorage = originalSessionStorage;
     globalThis.FormData = originalFormData;
     globalThis.fetch = originalFetch;
+    vi.useRealTimers();
     if (originalViteApiUrl === undefined) {
       delete process.env.VITE_API_URL;
     } else {
@@ -212,6 +213,29 @@ describe("frontend", () => {
         message: "Too many documents processing. Try again when they finish.",
         status: 429,
       });
+    });
+
+    it("retries a read once the network settles, but never a write", async () => {
+      vi.useFakeTimers();
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValue(
+          new Response(JSON.stringify({ documents: [] }), { status: 200 }),
+        );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const read = apiCall("token", "GET", "/documents");
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(read).resolves.toEqual({ documents: [] });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      fetchMock.mockReset();
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      await expect(apiCall("token", "POST", "/folders")).rejects.toThrow(
+        "Network error. Please check your connection.",
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it("rejects requests without an identity token", async () => {
