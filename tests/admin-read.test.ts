@@ -19,6 +19,8 @@ import { handler as listDocuments } from "../functions/admin/list";
 import { apiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const DOCX =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 describe("document read APIs", () => {
   beforeEach(() => {
@@ -152,8 +154,6 @@ describe("document read APIs", () => {
     });
 
     it("downloads a Word file and previews the Markdown it was indexed as", async () => {
-      const docx =
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
       dynamoMock.on(GetCommand).resolves({
         Item: {
           pk: "DOC#doc-1",
@@ -161,7 +161,7 @@ describe("document read APIs", () => {
           userId: "owner",
           status: "EMBEDDED",
           sourceKey: "raw/doc-1/codebook.docx",
-          mimeType: docx,
+          mimeType: DOCX,
         },
       });
       dynamoMock.on(QueryCommand).resolves({ Items: [] });
@@ -179,7 +179,7 @@ describe("document read APIs", () => {
       expect(fileUrl.searchParams.get("response-content-disposition")).toBe(
         "attachment",
       );
-      expect(fileUrl.searchParams.get("response-content-type")).toBe(docx);
+      expect(fileUrl.searchParams.get("response-content-type")).toBe(DOCX);
       const textUrl = new URL(body.textUrl);
       expect(textUrl.pathname).toBe("/parsed/doc-1/v1/document.md");
       expect(textUrl.searchParams.get("response-content-type")).toBe(
@@ -202,8 +202,7 @@ describe("document read APIs", () => {
             status: status,
             failedStep: failedStep,
             sourceKey: "raw/doc-1/codebook.docx",
-            mimeType:
-              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            mimeType: DOCX,
           },
         });
         dynamoMock.on(QueryCommand).resolves({ Items: [] });

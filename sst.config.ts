@@ -648,7 +648,7 @@ export default $config({
           actions: ["s3:GetObject"],
           resources: [
             pulumi.interpolate`${storage.arn}/raw/*`,
-            pulumi.interpolate`${storage.arn}/parsed/*`,
+            pulumi.interpolate`${storage.arn}/parsed/*/v1/document.md`,
           ],
         },
       ],

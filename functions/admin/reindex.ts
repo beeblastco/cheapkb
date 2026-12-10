@@ -12,6 +12,7 @@ import {
   extractUserId,
   isOwnedInScope,
   getDocument,
+  hasParsedText,
 } from "../utils";
 
 const sqs = new SQSClient({});
@@ -136,14 +137,7 @@ export async function handler(
 
   // Chunking is deterministic from the parsed file, so a document that reached
   // chunking restarts there and re-embeds every chunk it produces.
-  const rechunk =
-    status === "PARSED" ||
-    status === "CHUNKING" ||
-    status === "CHUNKED" ||
-    status === "EMBEDDING" ||
-    status === "EMBEDDED" ||
-    (status === "FAILED" &&
-      (failedStep === "CHUNKING" || failedStep === "EMBEDDING"));
+  const rechunk = hasParsedText(status, failedStep);
   const targetStep = rechunk ? "CHUNKING" : "PARSING";
 
   // The status and updatedAt match makes a second concurrent reindex lose. A pending

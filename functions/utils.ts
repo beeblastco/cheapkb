@@ -1250,6 +1250,23 @@ export function hashMcpKey(apiKey: string): string {
   return createHash("sha256").update(apiKey).digest("hex");
 }
 
+/** True once the parse stage has written a document's text, so reindex can re-chunk it
+ * and the preview can link its Markdown. */
+export function hasParsedText(
+  status: string,
+  failedStep: string | null | undefined,
+): boolean {
+  return (
+    status === "PARSED" ||
+    status === "CHUNKING" ||
+    status === "CHUNKED" ||
+    status === "EMBEDDING" ||
+    status === "EMBEDDED" ||
+    (status === "FAILED" &&
+      (failedStep === "CHUNKING" || failedStep === "EMBEDDING"))
+  );
+}
+
 /** Whether a document counts against the in-flight limit: a pending replacement until it can
  * no longer land, UPLOADED for 15 minutes and other unsettled statuses for an hour. */
 export function isDocumentInFlight(

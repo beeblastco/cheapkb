@@ -49,14 +49,14 @@ export function FilePreview({
             referrerPolicy="no-referrer"
             src={url}
           />
-        ) : mimeType === DOCX_MIME_TYPE ? (
-          textUrl ? (
-            <TextFile markdown={false} url={textUrl} />
-          ) : (
-            <PreviewNote text="Preview not available yet. It appears once the file is processed." />
-          )
+        ) : mimeType === DOCX_MIME_TYPE && !textUrl ? (
+          <PreviewNote text="Preview not available yet. It appears once the file is processed." />
         ) : (
-          <TextFile markdown={mimeType === "text/markdown"} url={url} />
+          // Only a Word file has textUrl: the Markdown it was indexed as.
+          <TextFile
+            markdown={mimeType === "text/markdown"}
+            url={textUrl ?? url}
+          />
         )}
       </div>
     </div>

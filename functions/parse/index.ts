@@ -55,10 +55,12 @@ const DOCX_SKIPPED_TAGS = new Set([
   "w:pPr",
   "w:rPr",
 ]);
+const DOCX_ATTRIBUTES = new Set(["w:id", "w:styleId", "w:val"]);
 const xmlParser = new XMLParser({
   // The only switch that decodes numeric references such as &#8217; in this version.
   htmlEntities: true,
-  ignoreAttributes: false,
+  // Only the attributes the converter reads are kept, which makes the parsed tree smaller.
+  ignoreAttributes: (name: string) => !DOCX_ATTRIBUTES.has(name),
   parseAttributeValue: false,
   parseTagValue: false,
   preserveOrder: true,
@@ -251,32 +253,34 @@ async function parseDocument(
     throw new ContentError(`Document exceeds the ${maxChunks} chunk limit`);
   }
 
-  // The web preview shows a Word file as the Markdown that was indexed.
-  if (mimeType === DOCX_MIME_TYPE) {
-    await s3.send(
+  const parsedKey = `parsed/${documentId}/v1/pages.json`;
+  await Promise.all([
+    // The web preview shows a Word file as the Markdown that was indexed.
+    mimeType === DOCX_MIME_TYPE
+      ? s3.send(
+          new PutObjectCommand({
+            Bucket: StorageBucketName,
+            Key: `parsed/${documentId}/v1/document.md`,
+            Body: pages[0].text,
+            ContentType: "text/markdown; charset=utf-8",
+          }),
+        )
+      : null,
+    s3.send(
       new PutObjectCommand({
         Bucket: StorageBucketName,
-        Key: `parsed/${documentId}/v1/document.md`,
-        Body: pages[0].text,
-        ContentType: "text/markdown; charset=utf-8",
+        Key: parsedKey,
+        Body: JSON.stringify({
+          documentId: documentId,
+          parserVersion: mimeType === DOCX_MIME_TYPE ? "docx-v1" : "unpdf-v1",
+          extractedAt: now,
+          pageCount: pages.length,
+          pages: pages,
+        }),
+        ContentType: "application/json",
       }),
-    );
-  }
-  const parsedKey = `parsed/${documentId}/v1/pages.json`;
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: StorageBucketName,
-      Key: parsedKey,
-      Body: JSON.stringify({
-        documentId: documentId,
-        parserVersion: mimeType === DOCX_MIME_TYPE ? "docx-v1" : "unpdf-v1",
-        extractedAt: now,
-        pageCount: pages.length,
-        pages: pages,
-      }),
-      ContentType: "application/json",
-    }),
-  );
+    ),
+  ]);
 
   await finishParsing(documentId, parsedKey, now);
 
@@ -310,24 +314,15 @@ function children(node: XmlNode | undefined): XmlNode[] {
 
 /** Turns body-level Word elements into Markdown blocks: paragraphs, headings, list items and tables. */
 function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
-  const blocks: string[] = [];
-  for (const node of nodes) {
+  return nodes.flatMap((node) => {
     const tag = tagName(node);
-    if (tag === "w:p") {
-      const paragraph = paragraphMarkdown(node, context);
-      if (paragraph) blocks.push(paragraph);
-    } else if (tag === "w:tbl") {
-      const table = tableMarkdown(node, context);
-      if (table) blocks.push(table);
-    } else {
-      // Content controls and custom XML wrap ordinary paragraphs and tables.
-      for (const block of docxBlocks(children(node), context)) {
-        blocks.push(block);
-      }
-    }
-  }
+    if (tag === "w:p")
+      return [paragraphMarkdown(node, context)].filter(Boolean);
+    if (tag === "w:tbl") return [tableMarkdown(node, context)].filter(Boolean);
 
-  return blocks;
+    // Content controls and custom XML wrap ordinary paragraphs and tables.
+    return docxBlocks(children(node), context);
+  });
 }
 
 /** Converts a Word file to Markdown, with comments as [Comment: ...] and highlights as [Highlight color: ...].
@@ -390,16 +385,9 @@ function docxToMarkdown(bytes: Uint8Array): string {
 
 /** Finds every element with the tag, without looking inside a match. */
 function findAll(nodes: XmlNode[], tag: string): XmlNode[] {
-  const found: XmlNode[] = [];
-  for (const node of nodes) {
-    if (tagName(node) === tag) {
-      found.push(node);
-      continue;
-    }
-    for (const match of findAll(children(node), tag)) found.push(match);
-  }
-
-  return found;
+  return nodes.flatMap((node) =>
+    tagName(node) === tag ? [node] : findAll(children(node), tag),
+  );
 }
 
 /** Returns a run's highlight color in words, such as "dark yellow", or "" when it has none. */
@@ -421,7 +409,7 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
   for (const node of nodes) {
     const tag = tagName(node);
     if (DOCX_SKIPPED_TAGS.has(tag)) continue;
-    const part = nodeText(node, tag, context);
+    const part = nodeText(node, context);
     if (tag === "w:r") {
       const runColor = highlightColor(node);
       if (runColor !== color) {
@@ -444,15 +432,15 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
 
 /** Wraps highlighted text as [Highlight color: ...], keeping its outer spaces outside. */
 function markHighlight(text: string, color: string): string {
-  const [, before = "", body = "", after = ""] =
-    /^(\s*)([\s\S]*?)(\s*)$/.exec(text) ?? [];
+  const body = text.trim();
   if (!color || !body) return text;
 
-  return `${before}[Highlight ${color}: ${body}]${after}`;
+  return text.replace(body, () => `[Highlight ${color}: ${body}]`);
 }
 
 /** The text of one Word element: run text, a tab, a break, a comment or nested content. */
-function nodeText(node: XmlNode, tag: string, context: DocxContext): string {
+function nodeText(node: XmlNode, context: DocxContext): string {
+  const tag = tagName(node);
   if (tag === "w:t") {
     return children(node)
       .map((child) => String(child["#text"] ?? ""))

@@ -11,6 +11,7 @@ import {
   extractUserId,
   isOwnedInScope,
   getDocument,
+  hasParsedText,
   listDocumentChunkItems,
 } from "../utils";
 
@@ -24,13 +25,6 @@ const FILE_URL_WINDOW_SECONDS = 300;
 const NO_FILE_STATUSES = new Set(["DELETING", "UPLOADED"]);
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const PARSED_STATUSES = new Set([
-  "CHUNKED",
-  "CHUNKING",
-  "EMBEDDED",
-  "EMBEDDING",
-  "PARSED",
-]);
 // The upload's allowed types, which the browser renders as themselves. Files stored before
 // that list, HTML included, read as plain text.
 const INLINE_MIME_TYPES = new Set([
@@ -85,7 +79,9 @@ export async function handler(
     listDocumentChunkItems(documentId, dynamo, TableName),
     fileKey ? signFileLink(fileKey, mimeType) : null,
     // The preview shows a Word file as the Markdown the parse stage indexed, once it exists.
-    fileKey && mimeType === DOCX_MIME_TYPE && hasParsedText(doc)
+    fileKey &&
+    mimeType === DOCX_MIME_TYPE &&
+    hasParsedText(doc.status, doc.failedStep)
       ? signFileLink(
           `parsed/${documentId}/v1/document.md`,
           "text/plain; charset=utf-8",
@@ -149,17 +145,5 @@ async function signFileLink(key: string, mimeType: string): Promise<string> {
       // Signed at the window's start, so a reopen within it gets the same URL and cached file.
       signingDate: new Date(Math.floor(Date.now() / windowMs) * windowMs),
     },
-  );
-}
-
-/** True once the parse stage has written the document's text, by the same rule reindex uses. */
-function hasParsedText(doc: {
-  status: string;
-  failedStep?: string | null;
-}): boolean {
-  return (
-    PARSED_STATUSES.has(doc.status) ||
-    (doc.status === "FAILED" &&
-      (doc.failedStep === "CHUNKING" || doc.failedStep === "EMBEDDING"))
   );
 }
