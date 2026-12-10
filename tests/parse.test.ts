@@ -31,9 +31,13 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:p><w:r><w:t>Before</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:pPrChange><w:pPr><w:pStyle w:val="Kop1"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>No longer a list or heading</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="-1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Broken level</w:t></w:r></w:p>
+<mc:AlternateContent><mc:Choice Requires="wps"><w:p><w:r><w:t>Chosen</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>Fallback copy</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>
+<w:del><w:p><w:r><w:t>Deleted paragraph</w:t></w:r></w:p></w:del>
 <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Example</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free \\| easy</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Any class</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
 function parseRecord(): ReturnType<typeof sqsEvent> {
@@ -51,6 +55,15 @@ function storeSource(bytes: Uint8Array): void {
   s3Mock.on(GetObjectCommand).resolves({
     Body: { transformToByteArray: async () => bytes } as any,
   });
+}
+
+/** Rewrites a one-file zip so its local and central headers both say the file unzips to 1 byte. */
+function zipClaimingOneByte(zip: Uint8Array): Uint8Array {
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  view.setUint32(22, 1, true);
+  view.setUint32(view.getUint32(zip.length - 6, true) + 24, 1, true);
+
+  return zip;
 }
 
 describe("parse stage for Word files", () => {
@@ -83,7 +96,9 @@ describe("parse stage for Word files", () => {
       "Before\nboxed",
       "No longer a list or heading",
       "  - Nested point",
-      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |",
+      "- Broken level",
+      "Chosen",
+      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |\n| Odd span |",
     ].join("\n\n");
     const puts = s3Mock
       .commandCalls(PutObjectCommand)
@@ -119,17 +134,24 @@ describe("parse stage for Word files", () => {
       /^Could not read Word document: /,
     ],
     [
-      "a zip with no document body",
+      "a zip with no word/document.xml",
       zipSync({ "word/styles.xml": strToU8(STYLES) }),
       /^Could not read Word document: no document body$/,
     ],
     [
-      "XML over the 25 MB limit, refused before it is unzipped",
-      zipSync(
-        { "word/document.xml": new Uint8Array(25 * 1024 * 1024 + 1) },
-        { level: 1 },
+      "XML nested deeper than the parser allows",
+      zipSync({ "word/document.xml": strToU8("<w:sdt>".repeat(200)) }),
+      /^Could not read Word document: /,
+    ],
+    [
+      "XML over the 10 MB limit, even when the zip says it is 1 byte",
+      zipClaimingOneByte(
+        zipSync(
+          { "word/document.xml": new Uint8Array(10 * 1024 * 1024 + 1) },
+          { level: 1 },
+        ),
       ),
-      /^Word document exceeds the 25 MB text limit$/,
+      /^Word document exceeds the 10 MB text limit$/,
     ],
   ])("fails %s without a retry", async (_, bytes, message) => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);

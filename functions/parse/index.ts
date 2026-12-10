@@ -11,7 +11,7 @@ import type {
   SQSEvent,
 } from "aws-lambda";
 import { XMLParser } from "fast-xml-parser";
-import { unzipSync } from "fflate";
+import { Unzip, UnzipInflate } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import {
   ContentError,
@@ -38,8 +38,10 @@ const IMAGE_MIME_TYPES = new Set([
 ]);
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-// Parsed XML takes about 20 times its size in memory, so 25 MB fits the 1 GB pipeline function.
-const MAX_DOCX_XML_BYTES = 25 * 1024 * 1024;
+// Dense parsed XML takes up to 35 times its size in memory, so 10 MB fits the 1 GB pipeline function.
+const MAX_DOCX_XML_BYTES = 10 * 1024 * 1024;
+// The zip is read in 64 KB pieces, so a part that inflates past the cap is stopped early.
+const DOCX_CHUNK_BYTES = 64 * 1024;
 const DOCX_PARTS = new Set([
   "word/comments.xml",
   "word/document.xml",
@@ -226,7 +228,15 @@ async function parseDocument(
   if (mimeType === "application/pdf") {
     pages = await extractPdfText(bytes);
   } else if (mimeType === DOCX_MIME_TYPE) {
-    pages = [{ pageNumber: 1, text: docxToMarkdown(bytes) }];
+    // Conversion depends only on the file, so any failure is final and not retried.
+    try {
+      pages = [{ pageNumber: 1, text: docxToMarkdown(bytes) }];
+    } catch (err) {
+      if (err instanceof ContentError) throw err;
+      throw new ContentError(
+        `Could not read Word document: ${(err as Error).message}`,
+      );
+    }
   } else if (
     mimeType === "text/markdown" ||
     mimeType === "text/plain" ||
@@ -316,6 +326,7 @@ function children(node: XmlNode | undefined): XmlNode[] {
 function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
   return nodes.flatMap((node) => {
     const tag = tagName(node);
+    if (DOCX_SKIPPED_TAGS.has(tag)) return [];
     if (tag === "w:p")
       return [paragraphMarkdown(node, context)].filter(Boolean);
     if (tag === "w:tbl") return [tableMarkdown(node, context)].filter(Boolean);
@@ -326,27 +337,32 @@ function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
 }
 
 /** Converts a Word file to Markdown, with comments as [Comment: ...] and highlights as [Highlight color: ...].
- * Only the body, comments and styles are unzipped, and only when their stated sizes fit the cap. */
+ * Only the body, comments and styles are unzipped, and unzipping stops once they pass the cap. */
 function docxToMarkdown(bytes: Uint8Array): string {
-  let files: Record<string, Uint8Array>;
-  try {
-    let totalBytes = 0;
-    files = unzipSync(bytes, {
-      filter: (file) => {
-        if (!DOCX_PARTS.has(file.name)) return false;
-        totalBytes += file.originalSize;
-        if (totalBytes > MAX_DOCX_XML_BYTES) {
-          throw new ContentError(
-            `Word document exceeds the ${MAX_DOCX_XML_BYTES / 1024 / 1024} MB text limit`,
-          );
-        }
-        return true;
-      },
-    });
-  } catch (err) {
-    if (err instanceof ContentError) throw err;
-    throw new ContentError(
-      `Could not read Word document: ${(err as Error).message}`,
+  const files: Record<string, string> = {};
+  let totalBytes = 0;
+  const unzip = new Unzip((file) => {
+    if (!DOCX_PARTS.has(file.name)) return;
+    const decoder = new TextDecoder();
+    files[file.name] = "";
+    file.ondata = (err, data, final) => {
+      if (err) throw err;
+      // Count the bytes that come out, since a zip can state any size for a part.
+      totalBytes += data.length;
+      if (totalBytes > MAX_DOCX_XML_BYTES) {
+        throw new ContentError(
+          `Word document exceeds the ${MAX_DOCX_XML_BYTES / 1024 / 1024} MB text limit`,
+        );
+      }
+      files[file.name] += decoder.decode(data, { stream: !final });
+    };
+    file.start();
+  });
+  unzip.register(UnzipInflate);
+  for (let offset = 0; offset < bytes.length; offset += DOCX_CHUNK_BYTES) {
+    unzip.push(
+      bytes.subarray(offset, offset + DOCX_CHUNK_BYTES),
+      offset + DOCX_CHUNK_BYTES >= bytes.length,
     );
   }
   if (!files["word/document.xml"]) {
@@ -475,8 +491,9 @@ function paragraphMarkdown(paragraph: XmlNode, context: DocxContext): string {
     numbering &&
     attribute(childElement(numbering, "w:numId"), "w:val") !== "0"
   ) {
-    const depth =
-      Number(attribute(childElement(numbering, "w:ilvl"), "w:val")) || 0;
+    // Word has list levels 0 to 8.
+    const level = Number(attribute(childElement(numbering, "w:ilvl"), "w:val"));
+    const depth = Math.min(Math.max(level || 0, 0), 8);
     return `${"  ".repeat(depth)}- ${text}`;
   }
 
@@ -484,15 +501,8 @@ function paragraphMarkdown(paragraph: XmlNode, context: DocxContext): string {
 }
 
 /** Parses one unzipped Word part; a missing part is empty. */
-function parseXml(bytes: Uint8Array | undefined): XmlNode[] {
-  if (!bytes) return [];
-  try {
-    return xmlParser.parse(new TextDecoder().decode(bytes)) as XmlNode[];
-  } catch (err) {
-    throw new ContentError(
-      `Could not read Word document: ${(err as Error).message}`,
-    );
-  }
+function parseXml(xml: string | undefined): XmlNode[] {
+  return xml ? (xmlParser.parse(xml) as XmlNode[]) : [];
 }
 
 /** One Word table as a Markdown table whose first row is the header. */
@@ -504,12 +514,14 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
         .trim()
         .replace(/[\\|]/g, "\\$&");
       // A merged cell keeps its columns, so later cells stay under their headers.
-      // Word tables have at most 63 columns, so a larger span is not trusted.
+      // Word tables have at most 63 columns, so wider spans and tables are cut there.
       const span =
-        Number(
-          attribute(
-            childElement(childElement(cell, "w:tcPr"), "w:gridSpan"),
-            "w:val",
+        Math.trunc(
+          Number(
+            attribute(
+              childElement(childElement(cell, "w:tcPr"), "w:gridSpan"),
+              "w:val",
+            ),
           ),
         ) || 1;
       return [
@@ -518,16 +530,21 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
       ];
     }),
   );
-  const width = rows.reduce((widest, row) => Math.max(widest, row.length), 0);
+  const width = Math.min(
+    rows.reduce((widest, row) => Math.max(widest, row.length), 0),
+    63,
+  );
   if (width === 0) return "";
-  const line = (cells: string[]): string =>
-    `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+  // Markdown fills short rows with empty cells, so only the header is padded.
+  const header = Array.from({ length: width }, (_, i) => rows[0][i] ?? "");
 
   return [
-    line(rows[0]),
-    line(Array<string>(width).fill("---")),
-    ...rows.slice(1).map(line),
-  ].join("\n");
+    header,
+    Array<string>(width).fill("---"),
+    ...rows.slice(1).map((row) => row.slice(0, width)),
+  ]
+    .map((cells) => `| ${cells.join(" | ")} |`)
+    .join("\n");
 }
 
 /** Returns a parsed XML node's tag, "#text" for text. */
