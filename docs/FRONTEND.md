@@ -20,7 +20,7 @@ Errors drop down as a notification at the top center of the screen, above any op
 
 Clicking a row opens its details sheet on the right and the file itself on the blurred space to its left, through a link the details request signs: every PDF page drawn as it scrolls near, an image, Markdown rendered without raw HTML, or the first megabyte of a text file. Open shows the file in a new tab. On phones the file sits above the details. Clicking the title renames the document (Enter or leaving the field saves, Escape cancels), the icon beside the ID copies it, tags change in place and save when the tag list closes, and Delete document sits at the bottom behind a confirm. A rename or tag change shows at once, saves one at a time, and goes back with a notice if the API refuses it, for example while the document is still processing.
 
-Upload PDF, Markdown, text, JPEG, PNG, WebP, and GIF files. Images over 5 MiB and other files over 50 MiB are rejected before upload. Newly uploaded files remain visible while processing continues in the background.
+Upload PDF, Markdown, text, JPEG, PNG, WebP, and GIF files. Images over 5 MiB and other files over 50 MiB are rejected before upload. Each added file gets its title, authors and year from the PDF's info, or, for a paper whose info is empty, from its first page: the largest text above Abstract is the title and the name lines under it the authors. You can edit them before Sync. Newly uploaded files remain visible while processing continues in the background.
 
 Completed or failed documents can be replaced. Existing content remains searchable until the replacement upload is accepted.
 

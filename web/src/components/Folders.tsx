@@ -63,7 +63,8 @@ export type FolderAction =
   | { kind: "new"; parent: string }
   | { kind: "rename"; path: string };
 
-/** Confirms deleting a folder with everything in it. Opens for a delete FolderAction. */
+/** Confirms deleting a folder with everything in it, files waiting for Sync included. Opens for
+ * a delete FolderAction. */
 export function DeleteFolderDialog({
   action,
   counts,
@@ -93,7 +94,7 @@ export function DeleteFolderDialog({
           <AlertDialogTitle>Delete folder {folderName(path)}?</AlertDialogTitle>
           <AlertDialogDescription>
             {count
-              ? `${path.slice(0, -1)} and its ${count} ${count === 1 ? "document" : "documents"}, with their sources, parsed content, chunks and vectors, will be removed.`
+              ? `${path.slice(0, -1)} and its ${count} ${count === 1 ? "file" : "files"} will be removed, with the sources, parsed content, chunks and vectors of those already uploaded.`
               : `${path.slice(0, -1)} and its subfolders will be removed.`}
           </AlertDialogDescription>
         </AlertDialogHeader>

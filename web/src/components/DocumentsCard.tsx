@@ -561,17 +561,22 @@ export function DocumentsCard({
   // Filters in a background render, so typing never waits on the table.
   const deferredQuery = useDeferredValue(query);
   // Keyed by their contents, so a poll that changes no folder or count renders no folder view.
+  // Staged files count and show their folders before Sync, as their rows already do.
+  const stagedFolders = useMemo(
+    () => items.map((item) => item.folder),
+    [items],
+  );
   const folderKey = useMemo(
-    () => folderPaths(documents, folders).join("\n"),
-    [documents, folders],
+    () => folderPaths(documents, [...folders, ...stagedFolders]).join("\n"),
+    [documents, folders, stagedFolders],
   );
   const folderList = useMemo(
     () => (folderKey ? folderKey.split("\n") : []),
     [folderKey],
   );
   const countsKey = useMemo(
-    () => JSON.stringify([...folderCounts(documents)]),
-    [documents],
+    () => JSON.stringify([...folderCounts(documents, stagedFolders)]),
+    [documents, stagedFolders],
   );
   const counts = useMemo(
     () => new Map<string, number>(JSON.parse(countsKey)),

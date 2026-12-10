@@ -674,8 +674,11 @@ async function extractPdfMetadata(
   file: File,
   fallback: { title: string; year: number | null; authors: string[] },
 ): Promise<{ title: string; year: number | null; authors: string[] }> {
-  // Lazy, so pdf.js only loads when a PDF is added.
-  const pdfjs = await import("pdfjs-dist");
+  // Lazy, so pdf.js and the header reader only load when a PDF is added.
+  const [pdfjs, { readPaperHeader }] = await Promise.all([
+    import("pdfjs-dist"),
+    import("./pdf-header"),
+  ]);
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
     "pdfjs-dist/build/pdf.worker.mjs",
     import.meta.url,
@@ -685,6 +688,12 @@ async function extractPdfMetadata(
   const metadata = await pdf.getMetadata().catch(() => ({}));
   const info = (metadata as { info?: Record<string, string> }).info ?? {};
   let title = info.Title || info.title;
+  // Word and LaTeX often save a placeholder or the file name as the title.
+  if (
+    /^(untitled|microsoft \w+ - )|\.(docx?|pdf|tex|dvi)$/i.test(title ?? "")
+  ) {
+    title = "";
+  }
   let authors = info.Author || info.author;
   let year = info.CreationDate?.match(/D:(\d{4})/)?.[1];
 
@@ -693,13 +702,17 @@ async function extractPdfMetadata(
       Array.from({ length: Math.min(3, pdf.numPages) }, async (_, index) => {
         const page = await pdf.getPage(index + 1);
         const content = await page.getTextContent();
-        return content.items
-          .filter((item) => "str" in item)
-          .map((item) => (item as { str: string }).str)
-          .join(" ");
+        return content.items.filter((item) => "str" in item);
       }),
     );
-    const parsed = parseMetadata(pages.join("\n"), fallback);
+    // Most papers leave the PDF's Info empty, so the first page's layout names them.
+    const header = readPaperHeader(pages[0] ?? []);
+    title ||= header.title;
+    authors ||= header.authors.join(", ");
+    const parsed = parseMetadata(
+      pages.map((items) => items.map((item) => item.str).join(" ")).join("\n"),
+      fallback,
+    );
     title ||= parsed.title;
     authors ||= parsed.authors.join(", ");
     year ||= parsed.year?.toString();
