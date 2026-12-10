@@ -24,6 +24,7 @@ import {
   parentOf,
   validateFolderName,
 } from "../web/src/lib/folders";
+import { readPaperHeader } from "../web/src/lib/pdf-header";
 import type { Document } from "../web/src/lib/types";
 import { formatPercent } from "../web/src/lib/utils";
 
@@ -438,11 +439,24 @@ describe("frontend", () => {
         "projects/team/",
       ]);
       // A move counts where it is going, so the top level holds documents 2 and 3.
-      expect(Object.fromEntries(folderCounts(documents))).toEqual({
+      expect(Object.fromEntries(folderCounts(documents, []))).toEqual({
         "": 4,
         "a b/": 1,
         "a b/x/": 1,
         "projects/": 1,
+        "projects/team/": 1,
+      });
+      // Files staged for Sync count in their folders before they upload.
+      expect(
+        Object.fromEntries(
+          folderCounts(documents, ["projects/papers/", "projects/papers/"]),
+        ),
+      ).toEqual({
+        "": 6,
+        "a b/": 1,
+        "a b/x/": 1,
+        "projects/": 3,
+        "projects/papers/": 2,
         "projects/team/": 1,
       });
       expect(parentOf("projects/team/")).toBe("projects/");
@@ -703,6 +717,70 @@ describe("frontend", () => {
   });
 
   describe("document helpers", () => {
+    it("reads a paper's title and authors from its first page", () => {
+      // Runs as pdf.js lays them out: [text, size, x, y, width, font].
+      const page = (
+        runs: Array<[string, number, number, number, number, string]>,
+      ) =>
+        runs.map(([str, size, x, y, width, fontName]) => ({
+          dir: "ltr",
+          fontName: fontName,
+          hasEOL: false,
+          height: size,
+          str: str,
+          transform: [size, 0, 0, size, x, y],
+          width: width,
+        }));
+      // Superscript marks split names; affiliations end the authors.
+      expect(
+        readPaperHeader(
+          page([
+            ["Smarter, Better, Faster: A Modern", 14.3, 74, 761, 300, "f1"],
+            ["Encoder for Long Context", 14.3, 105, 745, 200, "f1"],
+            ["Benjamin Warner", 12, 148, 724, 90, "f2"],
+            ["1†", 8, 241, 729, 8, "f2"],
+            ["Antoine Chaffin", 12, 258, 724, 80, "f2"],
+            ["2", 8, 340, 729, 4, "f2"],
+            ["Victor SANH, Djam´", 12, 148, 710, 100, "f2"],
+            ["e Seddah and Lola Le Breton", 12, 249, 710, 150, "f2"],
+            ["Hugging Face", 12, 200, 696, 60, "f3"],
+            ["Abstract", 12, 280, 650, 50, "f1"],
+          ]),
+        ),
+      ).toEqual({
+        authors: [
+          "Benjamin Warner",
+          "Antoine Chaffin",
+          "Victor Sanh",
+          "Djamé Seddah",
+          "Lola Le Breton",
+        ],
+        title: "Smarter, Better, Faster: A Modern Encoder for Long Context",
+      });
+      // Small capitals turn lowercase, and a word broken over two lines joins.
+      expect(
+        readPaperHeader(
+          page([
+            ["D", 17.2, 108, 699, 12, "f1"],
+            ["E", 13.8, 120, 699, 9, "f1"],
+            ["BERT", 17.2, 129, 699, 45, "f1"],
+            ["A", 13.8, 174, 699, 10, "f1"],
+            [": D", 17.2, 184, 699, 15, "f1"],
+            ["IS", 13.8, 199, 699, 12, "f1"],
+            ["-", 17.2, 211, 699, 5, "f1"],
+            ["ENTANGLED", 13.8, 108, 679, 80, "f1"],
+            ["A", 17.2, 192, 679, 12, "f1"],
+            ["TTENTION", 13.8, 204, 679, 70, "f1"],
+            ["Abstract", 12, 280, 650, 50, "f1"],
+          ]),
+        ),
+      ).toEqual({ authors: [], title: "DeBERTa: Disentangled Attention" });
+      // A page with no abstract is not a paper, so it names nothing.
+      expect(
+        readPaperHeader(page([["INVOICE", 24, 100, 700, 90, "f1"]])),
+      ).toEqual({ authors: [], title: "" });
+    });
+
     it("counts the documents the server marks as in flight", () => {
       const count = countProcessingDocuments([
         { documentId: "a", inFlight: true, status: "EMBEDDING" },

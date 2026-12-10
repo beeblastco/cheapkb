@@ -4,13 +4,17 @@ import type { Document } from "@/lib/types";
 const MAX_FOLDER_BYTES = 512;
 const MAX_FOLDER_NAME_LENGTH = 100;
 
-/** How many documents sit in each folder or anywhere under it; "" counts every document.
- * A document being deleted counts nowhere, so a deleted folder empties at once. */
-export function folderCounts(documents: Document[]): Map<string, number> {
+/** How many documents and staged files sit in each folder or anywhere under it, so a folder
+ * counts its files before Sync; "" counts all of them. A document being deleted counts nowhere,
+ * so a deleted folder empties at once. */
+export function folderCounts(
+  documents: Document[],
+  staged: string[],
+): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const document of documents) {
-    if (document.status === "DELETING") continue;
-    for (const path of withAncestors(placedIn(document))) {
+  const kept = documents.filter((document) => document.status !== "DELETING");
+  for (const folder of [...kept.map(placedIn), ...staged]) {
+    for (const path of withAncestors(folder)) {
       counts.set(path, (counts.get(path) ?? 0) + 1);
     }
   }
