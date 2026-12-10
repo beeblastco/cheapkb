@@ -61,6 +61,7 @@ export type Naming =
 
 // What the tree asks of the page; one stable object, so the memoized tree skips renders.
 export interface TreeActions {
+  cut: (target: TreeTarget) => void;
   delete: (target: TreeTarget) => void;
   drag: (event: React.PointerEvent, target: TreeTarget) => void;
   expand: (path: string, expand: boolean) => void;
@@ -68,6 +69,7 @@ export interface TreeActions {
   loadMore: (path: string) => void;
   name: (naming: Naming | null) => void;
   open: (target: TreeTarget) => void;
+  paste: (path: string) => void;
   // Saves a typed name and returns why it is refused, or "" once taken.
   submitName: (naming: Naming, name: string) => string;
 }
@@ -387,6 +389,17 @@ export function FolderTree({
       actions.delete(target);
       return;
     }
+    const cutKey = (event.metaKey || event.ctrlKey) && !pick;
+    if (cutKey && event.key.toLowerCase() === "x" && target) {
+      event.preventDefault();
+      actions.cut(target);
+      return;
+    }
+    if (cutKey && event.key.toLowerCase() === "v") {
+      event.preventDefault();
+      actions.paste(row.kind === "folder" ? row.path : parent);
+      return;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (!run[key]) return;
     event.preventDefault();
@@ -501,7 +514,7 @@ export function FolderTree({
           />
         );
       })}
-      {rows.length === 0 && !pick ? (
+      {folders.length === 0 && !pick ? (
         <p className="px-2 text-muted-foreground">
           {loading ? "Loading folders" : hint}
         </p>

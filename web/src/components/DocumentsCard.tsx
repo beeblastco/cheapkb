@@ -367,8 +367,8 @@ export function DocumentsCard({
   const [held, setHeld] = useState<TreeTarget | null>(null);
   // The folder that just took a move, which glows once.
   const [landedFolder, setLandedFolder] = useState<string | null>(null);
-  // Documents cut with ⌘X, waiting for ⌘V in another folder.
-  const [cut, setCut] = useState<string[]>([]);
+  // Documents or a folder cut with ⌘X, waiting for ⌘V in another folder.
+  const [cut, setCut] = useState<MovePayload | null>(null);
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
@@ -806,7 +806,7 @@ export function DocumentsCard({
   } = useMoveDrag<MovePayload>(endMove, liftMove);
   // Rows being dragged or cut dim until they land or the move is dropped.
   const dimmed = new Set([
-    ...cut,
+    ...(cut && "documentIds" in cut ? cut.documentIds : []),
     ...(drag && "documentIds" in drag.payload ? drag.payload.documentIds : []),
   ]);
 
@@ -830,6 +830,7 @@ export function DocumentsCard({
   });
 
   // ⌘X cuts the selected documents and ⌘V moves them into the open folder; Escape drops the cut.
+  // In the tree, ⌘X and ⌘V work on the focused row instead.
   useEffect(() => {
     function key(event: KeyboardEvent): void {
       const target = event.target as Element | null;
@@ -841,17 +842,18 @@ export function DocumentsCard({
       ) {
         return;
       }
-      if (event.key === "Escape" && cut.length) return setCut([]);
+      if (event.key === "Escape" && cut) return setCut(null);
+      if (target?.closest("[role=tree]")) return;
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
       if (key === "x" && selectedIdsRef.current.length) {
         event.preventDefault();
-        setCut(selectedIdsRef.current);
+        setCut({ documentIds: selectedIdsRef.current });
       }
-      if (key === "v" && cut.length) {
+      if (key === "v" && cut) {
         event.preventDefault();
-        setCut([]);
-        void moveDocuments(cut, openFolderRef.current);
+        setCut(null);
+        endMove(cut, openFolderRef.current);
       }
     }
     // Captured, since a row's checkbox stops its keys from bubbling to the row.
@@ -919,7 +921,9 @@ export function DocumentsCard({
     nameTarget: nameTarget,
     openFolderAt: openFolderAt,
     openTarget: openTarget,
+    paste: paste,
     removeFolder: removeFolder,
+    startListing: startListing,
     submitName: submitName,
   });
   useEffect(() => {
@@ -929,7 +933,9 @@ export function DocumentsCard({
       nameTarget: nameTarget,
       openFolderAt: openFolderAt,
       openTarget: openTarget,
+      paste: paste,
       removeFolder: removeFolder,
+      startListing: startListing,
       submitName: submitName,
     };
   });
@@ -961,14 +967,25 @@ export function DocumentsCard({
   const treeActions = useMemo<TreeActions>(
     () => ({
       delete: (target) => folderHandlers.current.deleteTarget(target),
+      cut: (target) =>
+        setCut(
+          "path" in target
+            ? { from: target.path }
+            : { documentIds: [target.document.documentId] },
+        ),
       drag: (event, target) => folderHandlers.current.dragTarget(event, target),
-      expand: expandFolder,
+      // Opening a folder by its arrow starts its listing, so its files load.
+      expand: (path, expand) => {
+        expandFolder(path, expand);
+        if (expand) folderHandlers.current.startListing(path);
+      },
       hold: setHeld,
       loadMore: (path) => {
         void loadMore(path);
       },
       name: (next) => folderHandlers.current.nameTarget(next),
       open: (target) => folderHandlers.current.openTarget(target),
+      paste: (path) => folderHandlers.current.paste(path),
       submitName: (next, name) => folderHandlers.current.submitName(next, name),
     }),
     [expandFolder, folderHandlers, loadMore],
@@ -1494,6 +1511,18 @@ export function DocumentsCard({
     );
     setSheetOpen(false);
     startOver();
+    startListing(path);
+  }
+
+  /** Moves what ⌘X cut into a folder. */
+  function paste(path: string): void {
+    if (!cut) return;
+    setCut(null);
+    endMove(cut, path);
+  }
+
+  /** Starts a folder's own listing, newest first, when it was never listed and not all loaded. */
+  function startListing(path: string): void {
     const loaded = localCounts.get(path) ?? 0;
     if (!(path in pages) && loaded < (summaryByPath.get(path)?.count ?? 0)) {
       void loadMore(path);
@@ -1811,14 +1840,14 @@ export function DocumentsCard({
                       onClick={() => fileInput.current?.click()}
                     >
                       <FilePlus2 />
-                      Upload files
+                      Add files
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       className="cursor-pointer"
                       onClick={() => folderInput.current?.click()}
                     >
                       <FolderUp />
-                      Upload folder
+                      Add folder
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       className="cursor-pointer"
