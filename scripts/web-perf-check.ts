@@ -215,7 +215,7 @@ async function answerApi(
   await new Promise<void>((release) => {
     session.pending.push({ key: key, release: release });
   });
-  const [status, body] = apiResponse(session, key);
+  const [status, body] = apiResponse(session, key, url.searchParams);
   if (status === 404) session.errors.push(`unmocked API call ${key}`);
   session.served[key] = (session.served[key] ?? 0) + 1;
   await route.fulfill({
@@ -431,12 +431,45 @@ async function waitForQuiet(session: Session): Promise<void> {
   throw new Error("the page never went quiet");
 }
 
-// Routes one held API call to its fixture.
-function apiResponse(session: Session, key: string): [number, unknown] {
+// Routes one held API call to its fixture. Pages use the next document's index as the cursor.
+function apiResponse(
+  session: Session,
+  key: string,
+  query: URLSearchParams,
+): [number, unknown] {
   if (key === "GET /documents") {
+    const since = query.get("since") ?? "";
+    const listed = session.documents.filter(
+      (document) => (document.createdAt ?? "") >= since,
+    );
+    const limit = Number(query.get("limit")) || listed.length;
+    const start = Number(query.get("cursor")) || 0;
+    const page = listed.slice(start, start + limit);
+    const next = start + limit < listed.length ? String(start + limit) : null;
     return [
       200,
-      { count: session.documents.length, documents: session.documents },
+      { count: page.length, cursor: next, documents: page, folders: [] },
+    ];
+  }
+  if (key === "GET /folders") {
+    const kept = session.documents.filter(
+      (document) => document.status !== "DELETING",
+    );
+    const count = (status: string): number =>
+      kept.filter((document) => document.status === status).length;
+    return [
+      200,
+      {
+        folders: [
+          {
+            count: kept.length,
+            failed: count("FAILED"),
+            files: kept.length,
+            indexed: count("EMBEDDED"),
+            path: "",
+          },
+        ],
+      },
     ];
   }
   if (key === "GET /tags") return [200, { tags: TAGS }];

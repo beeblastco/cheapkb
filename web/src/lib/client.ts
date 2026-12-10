@@ -25,6 +25,8 @@ const PENDING_DOCUMENTS_KEY = "cheapkb_pending_documents";
 const PENDING_DOCUMENT_MAX_AGE_MS = 30 * 60 * 1000;
 const FAILED_DOCUMENT_MAX_AGE_MS = 5 * 60 * 1000;
 const API_TIMEOUT_MS = 20000;
+// Chromium cancels requests when the device's network changes, so a read waits and retries.
+const READ_RETRY_DELAYS_MS = [500, 1500];
 const UPLOAD_TIMEOUT_MS = 120000;
 const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -72,7 +74,7 @@ let signingOut = false;
 /**
  * Sends an authenticated JSON request to the API and returns the parsed body.
  * A 401 or the authorizer's 403 signs the user out; other failures throw with the
- * server's message and code.
+ * server's message and code. A GET whose connection drops is tried again twice.
  */
 export async function apiCall(
   token: string,
@@ -92,13 +94,19 @@ export async function apiCall(
   if (body) options.body = JSON.stringify(body);
 
   let response: Response;
-  try {
-    response = await fetch(`${apiUrl()}${path}`, options);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
-      throw new Error("The server took too long to respond. Please retry.");
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await fetch(`${apiUrl()}${path}`, options);
+      break;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw new Error("The server took too long to respond. Please retry.");
+      }
+      if (method !== "GET" || attempt >= READ_RETRY_DELAYS_MS.length) {
+        throw new Error("Network error. Please check your connection.");
+      }
+      await delay(READ_RETRY_DELAYS_MS[attempt]);
     }
-    throw new Error("Network error. Please check your connection.");
   }
 
   const data: Record<string, unknown> = await response.json().catch(() => ({}));
@@ -365,6 +373,34 @@ export async function uploadDocument(
   return metadata.documentId;
 }
 
+/** Adds a page of server documents to the loaded ones, newest first. Nothing else leaves, and a
+ * row marked deleting or updated more recently than the page keeps what it has. */
+export function addDocuments(
+  currentDocuments: Document[],
+  page: Document[],
+): Document[] {
+  const byId = new Map(
+    currentDocuments.map((document) => [document.documentId, document]),
+  );
+  let changed = false;
+  for (const document of page) {
+    const current = byId.get(document.documentId);
+    if (current?.status === "DELETING") continue;
+    // A page that left before a newer refresh landed must not put older data back.
+    if ((current?.updatedAt ?? "") > (document.updatedAt ?? "")) continue;
+    if (current && JSON.stringify(current) === JSON.stringify(document)) {
+      continue;
+    }
+    byId.set(document.documentId, document);
+    changed = true;
+  }
+  if (!changed) return currentDocuments;
+
+  return [...byId.values()].sort((a, b) =>
+    (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+  );
+}
+
 /** The configured API base URL without a trailing slash, read at call time. */
 export function apiUrl(): string {
   return (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
@@ -374,6 +410,13 @@ export function apiUrl(): string {
  * room under the upload cap instead of hitting its 429. */
 export function countProcessingDocuments(documents: Document[]): number {
   return documents.filter((document) => document.inFlight).length;
+}
+
+/** Resolves after ms milliseconds, for polls and retries that wait. */
+export function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** Settings shows the date only; the document details add the time. */
@@ -535,6 +578,8 @@ export function isActiveStatus(status: string): boolean {
 export function mergeDocuments(
   currentDocuments: Document[],
   serverDocuments: Document[],
+  // Whether the server list covers a document; one it does not cover stays as it is.
+  covers: (document: Document) => boolean = () => true,
 ): Document[] {
   const merged: Document[] = [];
   const currentById = new Map<string, Document>();
@@ -570,15 +615,7 @@ export function mergeDocuments(
       );
       continue;
     }
-    const maxAge =
-      document.status === "FAILED"
-        ? FAILED_DOCUMENT_MAX_AGE_MS
-        : PENDING_DOCUMENT_MAX_AGE_MS;
-    const isRecent = Date.now() - localUpdatedAt < maxAge;
-    if (
-      isRecent &&
-      (document.status === "FAILED" || isActiveStatus(document.status))
-    ) {
+    if (keepsLocal(document, covers(document), localUpdatedAt)) {
       merged.push(document);
     }
   }
@@ -743,6 +780,25 @@ async function sha256Hex(file: File): Promise<string> {
 
 function cleanTitle(title: string | undefined): string {
   return title?.trim().replace(/\s+/g, " ").slice(0, 200) ?? "";
+}
+
+/** Whether a local document the server did not list stays: one outside what the list covers,
+ * or a recent upload or failure the list has yet to show. */
+function keepsLocal(
+  document: Document,
+  covered: boolean,
+  updatedAt: number,
+): boolean {
+  if (!covered) return true;
+  const maxAge =
+    document.status === "FAILED"
+      ? FAILED_DOCUMENT_MAX_AGE_MS
+      : PENDING_DOCUMENT_MAX_AGE_MS;
+
+  return (
+    Date.now() - updatedAt < maxAge &&
+    (document.status === "FAILED" || isActiveStatus(document.status))
+  );
 }
 
 /** Trims upload metadata to the upload handler's limits, so long PDF metadata

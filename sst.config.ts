@@ -1302,6 +1302,7 @@ export default $config({
     api.route("POST /documents/{id}/reindex", adminReindexFn.arn, auth);
     api.route("PATCH /documents/{id}", adminUpdateFn.arn, auth);
     api.route("DELETE /documents/{id}", adminDeleteFn.arn, auth);
+    api.route("GET /folders", adminListFn.arn, auth);
     api.route("POST /folders", adminFoldersFn.arn, auth);
     api.route("PATCH /folders", adminFoldersFn.arn, auth);
     api.route("DELETE /folders", adminFoldersFn.arn, auth);

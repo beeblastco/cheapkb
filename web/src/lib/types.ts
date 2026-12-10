@@ -5,6 +5,7 @@ export {
 } from "../../../functions/types";
 export type {
   Document,
+  FolderSummary,
   McpKey,
   McpPermission,
   Tag,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// A mouse drag starts once it moves this far; a touch drag after a still hold this long.
+// A mouse drag starts once it moves this far; a touch opens actions after a still hold this long.
 const MOUSE_START_PX = 6;
 const TOUCH_HOLD_MS = 500;
 const TOUCH_SLOP_PX = 8;
@@ -10,10 +10,49 @@ const CHIP_OFFSET_PX = 12;
 export interface MoveDrag<Payload> {
   label: string;
   payload: Payload;
-  pointerType: string;
 }
 
-/** Drags rows or folders onto folders with a mouse or a held finger. Drop targets carry
+/** Calls onHold after a still half-second touch, unless the finger moves or lifts first, and
+ * swallows the click its release sends. Touch rows open their actions this way instead of dragging. */
+export function startHold(event: React.PointerEvent, onHold: () => void): void {
+  const { clientX: startX, clientY: startY } = event;
+  const timer = window.setTimeout(() => {
+    stop();
+    onHold();
+    window.addEventListener("click", swallowClick, { capture: true });
+    window.addEventListener("pointerup", release, { once: true });
+    window.addEventListener("pointercancel", release, { once: true });
+  }, TOUCH_HOLD_MS);
+
+  function move(moveEvent: PointerEvent): void {
+    const distance = Math.hypot(
+      moveEvent.clientX - startX,
+      moveEvent.clientY - startY,
+    );
+    if (distance > TOUCH_SLOP_PX) stop();
+  }
+
+  function release(): void {
+    window.setTimeout(
+      () =>
+        window.removeEventListener("click", swallowClick, { capture: true }),
+      0,
+    );
+  }
+
+  function stop(): void {
+    window.clearTimeout(timer);
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+  }
+
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
+}
+
+/** Drags rows or folders onto folders with a mouse or pen. Drop targets carry
  * data-drop-folder with their path. The pointer's place is set as --drag-x and --drag-y on the
  * page, so the chip follows it without a render; only a new target or the drag starting or
  * ending renders. onEnd gets the folder it was dropped on, or null when dropped elsewhere or
@@ -46,25 +85,22 @@ export function useMoveDrag<Payload>(
     (event: React.PointerEvent, payload: Payload, label: string): void => {
       if (event.button !== 0 || busy.current) return;
       busy.current = true;
-      const { clientX: startX, clientY: startY, pointerType } = event;
-      const touch = pointerType !== "mouse";
+      const { clientX: startX, clientY: startY } = event;
       const root = window.document.documentElement.style;
       let active = false;
       let over: string | null = null;
       let dropped: string | null = null;
-      let timer = 0;
 
       function activate(): void {
         active = true;
         const next = {
           label: label,
           payload: payload,
-          pointerType: pointerType,
         };
         place(startX, startY);
         setDrag(next);
         onLiftRef.current(next);
-        // Dragging across rows must not select their text, nor a held finger's.
+        // Dragging across rows must not select their text.
         window.getSelection()?.removeAllRanges();
         root.setProperty("user-select", "none");
         root.setProperty("-webkit-user-select", "none");
@@ -81,8 +117,7 @@ export function useMoveDrag<Payload>(
           moveEvent.clientY - startY,
         );
         if (!active) {
-          if (touch && distance > TOUCH_SLOP_PX) return stop();
-          if (!touch && distance > MOUSE_START_PX) activate();
+          if (distance > MOUSE_START_PX) activate();
           if (!active) return;
         }
         place(moveEvent.clientX, moveEvent.clientY);
@@ -119,18 +154,11 @@ export function useMoveDrag<Payload>(
         if (keyEvent.key === "Escape") stop();
       }
 
-      // While lifted, a moving finger drags instead of scrolling the page.
-      function holdScroll(touchEvent: TouchEvent): void {
-        if (active) touchEvent.preventDefault();
-      }
-
       function stop(): void {
-        window.clearTimeout(timer);
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
         window.removeEventListener("pointercancel", stop);
         window.removeEventListener("keydown", key);
-        window.removeEventListener("touchmove", holdScroll);
         busy.current = false;
         if (!active) return;
         active = false;
@@ -145,8 +173,6 @@ export function useMoveDrag<Payload>(
       window.addEventListener("pointerup", up);
       window.addEventListener("pointercancel", stop);
       window.addEventListener("keydown", key);
-      window.addEventListener("touchmove", holdScroll, { passive: false });
-      if (touch) timer = window.setTimeout(activate, TOUCH_HOLD_MS);
     },
     [],
   );

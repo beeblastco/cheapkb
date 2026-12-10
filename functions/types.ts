@@ -91,6 +91,15 @@ export interface Document {
   chunkCount?: number | null;
 }
 
+// GET /folders: one folder with the documents in it and under it, and how many sit directly in it.
+export interface FolderSummary {
+  count: number;
+  failed: number;
+  files: number;
+  indexed: number;
+  path: string;
+}
+
 export interface DocumentRow {
   pk: string;
   sk: string;
@@ -112,6 +121,8 @@ export interface DocumentRow {
   year?: number | null;
   createdAt?: string;
   updatedAt?: string;
+  // The GSI2 sort key, the createdAt the document was uploaded with.
+  gsi2sk?: string;
   previousStatus?: string;
   replacementToken?: string;
   replacementExpiresAt?: string;

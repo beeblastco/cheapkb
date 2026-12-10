@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  addDocuments,
   apiCall,
   countProcessingDocuments,
   extractMetadata,
@@ -101,6 +102,7 @@ describe("frontend", () => {
     globalThis.sessionStorage = originalSessionStorage;
     globalThis.FormData = originalFormData;
     globalThis.fetch = originalFetch;
+    vi.useRealTimers();
     if (originalViteApiUrl === undefined) {
       delete process.env.VITE_API_URL;
     } else {
@@ -212,6 +214,29 @@ describe("frontend", () => {
         message: "Too many documents processing. Try again when they finish.",
         status: 429,
       });
+    });
+
+    it("retries a read once the network settles, but never a write", async () => {
+      vi.useFakeTimers();
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValue(
+          new Response(JSON.stringify({ documents: [] }), { status: 200 }),
+        );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const read = apiCall("token", "GET", "/documents");
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(read).resolves.toEqual({ documents: [] });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      fetchMock.mockReset();
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      await expect(apiCall("token", "POST", "/folders")).rejects.toThrow(
+        "Network error. Please check your connection.",
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it("rejects requests without an identity token", async () => {
@@ -584,6 +609,31 @@ describe("frontend", () => {
           { ...current[0], lastError: "Replacement arrived too late" },
         ]),
       ).not.toBe(current);
+    });
+
+    it("keeps a newer row when an older page of the same document lands late", () => {
+      const newer: Document = {
+        createdAt: "2026-01-01T00:00:00.000Z",
+        documentId: "doc-1",
+        status: "EMBEDDED",
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      };
+      const current = [newer];
+
+      expect(
+        addDocuments(current, [
+          {
+            ...newer,
+            status: "PARSING",
+            updatedAt: "2026-01-01T00:01:00.000Z",
+          },
+        ]),
+      ).toBe(current);
+      expect(
+        addDocuments(current, [
+          { ...newer, title: "Renamed", updatedAt: "2026-01-01T00:06:00.000Z" },
+        ])[0].title,
+      ).toBe("Renamed");
     });
 
     it("keeps the object of every row a poll left unchanged", () => {

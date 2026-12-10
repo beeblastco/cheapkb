@@ -7,7 +7,12 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useTags } from "@/hooks/use-tags";
 import { signOut } from "@/lib/client";
 import { loadPostHog } from "@/lib/posthog";
-import type { Document, ShooIdentity, UsageSummary } from "@/lib/types";
+import type {
+  Document,
+  FolderSummary,
+  ShooIdentity,
+  UsageSummary,
+} from "@/lib/types";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -35,11 +40,14 @@ function WorkspaceContent({
   documents,
   folders,
   identity,
+  loadAll,
   loadDocuments,
+  loadMore,
   loadingDocument,
   loadingDocuments,
   notices,
   notify,
+  pages,
   refreshUsage,
   reindexDocument,
   selectedDocument,
@@ -47,6 +55,8 @@ function WorkspaceContent({
   setDocuments,
   setFolders,
   showDocument,
+  summaries,
+  unlist,
   usage,
 }: {
   closeDocument: () => void;
@@ -57,11 +67,14 @@ function WorkspaceContent({
   documents: Document[];
   folders: string[];
   identity: ShooIdentity;
+  loadAll: (folder: string) => Promise<void>;
   loadDocuments: (showLoading?: boolean) => Promise<void>;
+  loadMore: (folder: string) => Promise<boolean>;
   loadingDocument: boolean;
   loadingDocuments: boolean;
   notices: Notice[];
   notify: (title: string, message: string) => void;
+  pages: Record<string, string | null>;
   refreshUsage: () => void;
   reindexDocument: (documentId: string) => void;
   selectedDocument: Document | null;
@@ -69,6 +82,8 @@ function WorkspaceContent({
   setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
   setFolders: React.Dispatch<React.SetStateAction<string[]>>;
   showDocument: (documentId: string) => void;
+  summaries: FolderSummary[];
+  unlist: (path: string) => void;
   usage: UsageSummary | null;
 }): React.JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
@@ -92,8 +107,13 @@ function WorkspaceContent({
           }
           documents={documents}
           folders={folders}
+          loadAll={loadAll}
           loading={loadingDocuments}
+          loadMore={loadMore}
+          pages={pages}
+          summaries={summaries}
           token={identity.token}
+          unlist={unlist}
           setDocuments={setDocuments}
           setFolders={setFolders}
           loadDocuments={loadDocuments}
