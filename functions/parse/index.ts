@@ -330,7 +330,7 @@ function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
   return blocks;
 }
 
-/** Converts a Word file to Markdown with each comment inline as [Comment: ...] after the text it marks.
+/** Converts a Word file to Markdown, with comments as [Comment: ...] and highlights as [Highlight color: ...].
  * Only the body, comments and styles are unzipped, and only when their stated sizes fit the cap. */
 function docxToMarkdown(bytes: Uint8Array): string {
   let files: Record<string, Uint8Array>;
@@ -402,34 +402,73 @@ function findAll(nodes: XmlNode[], tag: string): XmlNode[] {
   return found;
 }
 
-/** Joins the text of Word runs, with tabs, line breaks and comments in place. */
+/** Returns a run's highlight color in words, such as "dark yellow", or "" when it has none. */
+function highlightColor(run: XmlNode): string {
+  const color = attribute(
+    childElement(childElement(run, "w:rPr"), "w:highlight"),
+    "w:val",
+  );
+
+  return color === "none" ? "" : color.replace(/([A-Z])/g, " $1").toLowerCase();
+}
+
+/** Joins the text of Word runs, with tabs, line breaks and comments in place. Neighboring runs
+ * of one highlight color become a single [Highlight color: ...], since color can carry a code. */
 function inlineText(nodes: XmlNode[], context: DocxContext): string {
   let text = "";
+  let marked = "";
+  let color = "";
   for (const node of nodes) {
     const tag = tagName(node);
     if (DOCX_SKIPPED_TAGS.has(tag)) continue;
-    if (tag === "w:t") {
-      text += children(node)
-        .map((child) => String(child["#text"] ?? ""))
-        .join("");
-    } else if (tag === "w:tab") {
-      text += "\t";
-    } else if (tag === "w:noBreakHyphen") {
-      text += "-";
-    } else if (tag === "w:br" || tag === "w:cr") {
-      text += "\n";
-    } else if (tag === "w:commentReference") {
-      const comment = context.comments.get(attribute(node, "w:id"));
-      if (comment) text += ` [Comment: ${comment}]`;
-    } else if (tag === "w:p") {
-      // Paragraphs inside text boxes and table cells sit on their own lines.
-      text += `\n${inlineText(children(node), context)}\n`;
-    } else {
-      text += inlineText(children(node), context);
+    const part = nodeText(node, tag, context);
+    if (tag === "w:r") {
+      const runColor = highlightColor(node);
+      if (runColor !== color) {
+        text += markHighlight(marked, color);
+        marked = "";
+        color = runColor;
+      }
+      if (color) marked += part;
+      else text += part;
+    } else if (part) {
+      // Bookmarks and proofing marks between runs have no text, so they keep a highlight open.
+      text += markHighlight(marked, color) + part;
+      marked = "";
+      color = "";
     }
   }
 
-  return text;
+  return text + markHighlight(marked, color);
+}
+
+/** Wraps highlighted text as [Highlight color: ...], keeping its outer spaces outside. */
+function markHighlight(text: string, color: string): string {
+  const [, before = "", body = "", after = ""] =
+    /^(\s*)([\s\S]*?)(\s*)$/.exec(text) ?? [];
+  if (!color || !body) return text;
+
+  return `${before}[Highlight ${color}: ${body}]${after}`;
+}
+
+/** The text of one Word element: run text, a tab, a break, a comment or nested content. */
+function nodeText(node: XmlNode, tag: string, context: DocxContext): string {
+  if (tag === "w:t") {
+    return children(node)
+      .map((child) => String(child["#text"] ?? ""))
+      .join("");
+  }
+  if (tag === "w:tab") return "\t";
+  if (tag === "w:noBreakHyphen") return "-";
+  if (tag === "w:br" || tag === "w:cr") return "\n";
+  if (tag === "w:commentReference") {
+    const comment = context.comments.get(attribute(node, "w:id"));
+    return comment ? ` [Comment: ${comment}]` : "";
+  }
+  // Paragraphs inside text boxes and table cells sit on their own lines.
+  if (tag === "w:p") return `\n${inlineText(children(node), context)}\n`;
+
+  return inlineText(children(node), context);
 }
 
 /** One Word paragraph as Markdown: a heading by its style, a list item when numbered, else text.

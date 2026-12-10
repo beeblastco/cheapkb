@@ -188,6 +188,40 @@ describe("document read APIs", () => {
     });
 
     it.each([
+      ["while it is parsing", "PARSING", undefined, false],
+      ["when parsing failed", "FAILED", "PARSING", false],
+      ["when only embedding failed", "FAILED", "EMBEDDING", true],
+    ])(
+      "links a Word file's Markdown only once it is parsed: %s",
+      async (_, status, failedStep, linked) => {
+        dynamoMock.on(GetCommand).resolves({
+          Item: {
+            pk: "DOC#doc-1",
+            sk: "META",
+            userId: "owner",
+            status: status,
+            failedStep: failedStep,
+            sourceKey: "raw/doc-1/codebook.docx",
+            mimeType:
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          },
+        });
+        dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+        const response = await getDocument(
+          apiEvent({
+            pathParameters: { id: "doc-1" },
+            queryStringParameters: { file: "1" },
+          }),
+        );
+        const body = JSON.parse(response.body!);
+
+        expect(body.fileUrl).toEqual(expect.any(String));
+        expect(body.textUrl === null).toBe(!linked);
+      },
+    );
+
+    it.each([
       ["a request that did not ask for it", "EMBEDDED", undefined],
       ["a document being deleted", "DELETING", { file: "1" }],
       ["a document whose file has not landed", "UPLOADED", { file: "1" }],

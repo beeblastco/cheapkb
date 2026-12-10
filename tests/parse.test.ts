@@ -27,6 +27,7 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:p><w:pPr><w:pStyle w:val="Kop1"/><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Interview 1</w:t></w:r></w:p>
 <w:p><w:r><w:t xml:space="preserve">I felt </w:t></w:r><w:del><w:r><w:delText>very </w:delText></w:r></w:del><w:r><w:t>sluggish &amp; guilty.</w:t></w:r><w:r><w:commentReference w:id="7"/></w:r><w:r><w:t xml:space="preserve"> Then 007 rides, it&#8217;s COVID</w:t><w:noBreakHyphen/><w:t>19.</w:t></w:r></w:p>
 <w:p/>
+<w:p><w:r><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">Motivated </w:t></w:r><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">by guilt </w:t></w:r><w:r><w:t xml:space="preserve">then </w:t></w:r><w:r><w:rPr><w:highlight w:val="darkYellow"/></w:rPr><w:t>habit</w:t></w:r></w:p>
 <w:p><w:r><w:t>Before</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:pPrChange><w:pPr><w:pStyle w:val="Kop1"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>No longer a list or heading</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
@@ -78,6 +79,7 @@ describe("parse stage for Word files", () => {
     const markdown = [
       "# Interview 1",
       "I felt sluggish & guilty. [Comment: Codes: MOT Memo: trigger] Then 007 rides, it’s COVID-19.",
+      "Plain [Highlight yellow: Motivated by guilt] then [Highlight dark yellow: habit]",
       "Before\nboxed",
       "No longer a list or heading",
       "  - Nested point",

@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from "react";
 const TEXT_PREVIEW_BYTES = 1024 * 1024;
 // Pages start drawing this far before they scroll into view.
 const PAGE_MARGIN = "1200px 0px";
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 /** Shows a stored file from its signed link: every PDF page, an image, Markdown or text, or a
  * Word file as its indexed Markdown from textUrl. DocumentDialog places it beside the details sheet. */
@@ -47,8 +49,12 @@ export function FilePreview({
             referrerPolicy="no-referrer"
             src={url}
           />
-        ) : textUrl ? (
-          <TextFile markdown={false} url={textUrl} />
+        ) : mimeType === DOCX_MIME_TYPE ? (
+          textUrl ? (
+            <TextFile markdown={false} url={textUrl} />
+          ) : (
+            <PreviewNote text="Preview not available yet. It appears once the file is processed." />
+          )
         ) : (
           <TextFile markdown={mimeType === "text/markdown"} url={url} />
         )}
