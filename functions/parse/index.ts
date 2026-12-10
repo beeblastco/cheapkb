@@ -59,7 +59,7 @@ const DOCX_SKIPPED_TAGS = new Set([
   "w:pPr",
   "w:rPr",
 ]);
-const DOCX_ATTRIBUTES = new Set(["w:id", "w:styleId", "w:val"]);
+const DOCX_ATTRIBUTES = new Set(["w:fill", "w:id", "w:styleId", "w:val"]);
 const xmlParser = new XMLParser({
   // The only switch that decodes numeric references such as &#8217; in this version.
   htmlEntities: true,
@@ -324,6 +324,23 @@ function children(node: XmlNode | undefined): XmlNode[] {
   return Array.isArray(value) ? (value as XmlNode[]) : [];
 }
 
+/** Names the color of a run's or cell's properties, such as "Highlight dark yellow" or "Shading #C5E0B3".
+ * Highlight is drawn over shading, so it wins; the exact shade is kept since each one can be a code. */
+function colorMark(properties: XmlNode | undefined): string {
+  const highlight = attribute(childElement(properties, "w:highlight"), "w:val");
+  if (highlight && highlight !== "none") {
+    return `Highlight ${highlight.replace(/([A-Z])/g, " $1").toLowerCase()}`;
+  }
+  const fill = attribute(
+    childElement(properties, "w:shd"),
+    "w:fill",
+  ).toUpperCase();
+
+  return /^[0-9A-F]{6}$/.test(fill) && fill !== "FFFFFF"
+    ? `Shading #${fill}`
+    : "";
+}
+
 /** Turns body-level Word elements into Markdown blocks: paragraphs, headings, list items and tables. */
 function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
   return nodes.flatMap((node) => {
@@ -415,22 +432,12 @@ function findAll(nodes: XmlNode[], tag: string): XmlNode[] {
   );
 }
 
-/** Returns a run's highlight color in words, such as "dark yellow", or "" when it has none. */
-function highlightColor(run: XmlNode): string {
-  const color = attribute(
-    childElement(childElement(run, "w:rPr"), "w:highlight"),
-    "w:val",
-  );
-
-  return color === "none" ? "" : color.replace(/([A-Z])/g, " $1").toLowerCase();
-}
-
-/** Joins the text of Word runs, with tabs, line breaks and comments in place. Neighboring runs
- * of one highlight color become a single [Highlight color: ...], since color can carry a code. */
+/** Joins the text of Word runs, with tabs, line breaks and comments in place. Neighboring runs of one
+ * highlight or shade become a single [Highlight color: ...] or [Shading #hex: ...], since color can carry a code. */
 function inlineText(nodes: XmlNode[], context: DocxContext): string {
   let text = "";
   let marked = "";
-  let color = "";
+  let mark = "";
   for (const node of nodes) {
     const tag = tagName(node);
     if (DOCX_SKIPPED_TAGS.has(tag)) continue;
@@ -438,31 +445,31 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
     // Runs without text, such as page break marks, keep a highlight open.
     if (tag === "w:r" && !part) continue;
     if (tag === "w:r") {
-      const runColor = highlightColor(node);
-      if (runColor !== color) {
-        text += markHighlight(marked, color);
+      const runMark = colorMark(childElement(node, "w:rPr"));
+      if (runMark !== mark) {
+        text += markColor(marked, mark);
         marked = "";
-        color = runColor;
+        mark = runMark;
       }
-      if (color) marked += part;
+      if (mark) marked += part;
       else text += part;
     } else if (part) {
-      // Bookmarks and proofing marks between runs have no text, so they keep a highlight open.
-      text += markHighlight(marked, color) + part;
+      // Bookmarks and proofing marks between runs have no text, so they keep a mark open.
+      text += markColor(marked, mark) + part;
       marked = "";
-      color = "";
+      mark = "";
     }
   }
 
-  return text + markHighlight(marked, color);
+  return text + markColor(marked, mark);
 }
 
-/** Wraps highlighted text as [Highlight color: ...], keeping its outer spaces outside. */
-function markHighlight(text: string, color: string): string {
+/** Wraps colored text as [mark: ...], such as [Highlight yellow: ...], keeping its outer spaces outside. */
+function markColor(text: string, mark: string): string {
   const body = text.trim();
-  if (!color || !body) return text;
+  if (!mark || !body) return text;
 
-  return text.replace(body, () => `[Highlight ${color}: ${body}]`);
+  return text.replace(body, () => `[${mark}: ${body}]`);
 }
 
 /** The text of one Word element: run text, a tab, a break, a comment or nested content. */
@@ -530,10 +537,14 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
           (cell) => !childElement(childElement(cell, "w:tcPr"), "w:cellDel"),
         )
         .flatMap((cell) => {
-          const text = inlineText(children(cell), context)
-            .replace(/\s+/g, " ")
-            .trim()
-            .replace(/[\\|]/g, "\\$&");
+          // A shaded cell, such as a code in a legend, carries its shade like coded text does.
+          const text = markColor(
+            inlineText(children(cell), context)
+              .replace(/\s+/g, " ")
+              .trim()
+              .replace(/[\\|]/g, "\\$&"),
+            colorMark(childElement(cell, "w:tcPr")),
+          );
           // A merged cell keeps its columns, so later cells stay under their headers.
           // Word tables have at most 63 columns, so wider spans and tables are cut there.
           const span =
