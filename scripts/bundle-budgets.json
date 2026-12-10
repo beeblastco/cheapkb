@@ -1,8 +1,8 @@
 {
-  "recordedAt": "2026-12-09T22:32:16.825Z",
+  "recordedAt": "2026-12-10T14:39:32.360Z",
   "metrics": {
-    "web/initial-js": 298790,
-    "web/initial-js-gzip": 95076,
-    "web/js-total": 3972633
+    "web/initial-js": 302217,
+    "web/initial-js-gzip": 96265,
+    "web/js-total": 3980118
   }
 }

@@ -10,98 +10,209 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import { FieldError } from "@/components/ui/field";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldLabel,
-} from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  folderName,
-  parentOf,
-  validateFolderName,
-  withAncestors,
-} from "@/lib/folders";
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { startHold } from "@/hooks/use-move-drag";
+import { folderName, parentOf } from "@/lib/folders";
+import type { Document } from "@/lib/types";
 import {
   ChevronDown,
   ChevronRight,
-  Ellipsis,
-  Files,
+  Eye,
+  File,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   Pencil,
   Trash2,
 } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 // Holding a dragged item over a closed folder this long opens it.
 const HOVER_OPEN_MS = 1000;
+const INDENT_PX = 12;
+// A folder shows this many files at first and this many more per "more" click, so a big
+// folder costs no more to draw than a small one.
+const FILES_SHOWN = 50;
 
-export type FolderAction =
-  | { kind: "delete"; path: string }
+// What the tree knows of a document: its id, title, and the folder it shows in.
+export type TreeFile = Pick<Document, "documentId" | "folder" | "title">;
+// A folder by its path, or a document, that a tree row, menu or action works on.
+export type TreeTarget = { path: string } | { document: TreeFile };
+// A name being typed in the tree: a new folder, or a new name for a folder or a document.
+export type Naming =
   | { kind: "new"; parent: string }
-  | { kind: "rename"; path: string };
+  | { kind: "rename"; path: string }
+  | { document: TreeFile; kind: "file" };
 
-/** Confirms deleting a folder with everything in it, files waiting for Sync included. Opens for
- * a delete FolderAction. */
+// What the tree asks of the page; one stable object, so the memoized tree skips renders.
+export interface TreeActions {
+  delete: (target: TreeTarget) => void;
+  drag: (event: React.PointerEvent, target: TreeTarget) => void;
+  expand: (path: string, expand: boolean) => void;
+  hold: (target: TreeTarget) => void;
+  loadMore: (path: string) => void;
+  name: (naming: Naming | null) => void;
+  open: (target: TreeTarget) => void;
+  // Saves a typed name and returns why it is refused, or "" once taken.
+  submitName: (naming: Naming, name: string) => string;
+}
+
+type TreeRow =
+  | { depth: number; key: string; kind: "folder"; path: string }
+  | { depth: number; document: TreeFile; key: string; kind: "file" }
+  | { count: number; depth: number; key: string; kind: "more"; path: string }
+  | { depth: number; key: string; kind: "new"; parent: string };
+
+/** The actions a held row offers on touch, in a sheet at the bottom of the screen within
+ * reach of the thumb. Opens while target is set. */
+export function ActionSheet({
+  onClose,
+  onDelete,
+  onMove,
+  onName,
+  onOpen,
+  target,
+}: {
+  onClose: () => void;
+  onDelete: (target: TreeTarget) => void;
+  onMove: (target: TreeTarget) => void;
+  onName: (naming: Naming) => void;
+  onOpen: (target: TreeTarget) => void;
+  target: TreeTarget | null;
+}): React.JSX.Element {
+  // The last target, so the sheet keeps its text while it slides away.
+  const [shown, setShown] = useState<TreeTarget | null>(null);
+  if (target && target !== shown) setShown(target);
+  const name = shown ? targetName(shown) : "";
+  const isFolder = shown !== null && "path" in shown;
+  const act = (run: (target: TreeTarget) => void): (() => void) => {
+    return () => {
+      onClose();
+      if (shown) run(shown);
+    };
+  };
+
+  return (
+    <Sheet onOpenChange={(open) => !open && onClose()} open={target !== null}>
+      <SheetContent side="bottom">
+        <SheetHeader>
+          <SheetTitle>
+            <span className="block truncate">{name}</span>
+          </SheetTitle>
+          <div className="flex flex-col pb-safe">
+            {isFolder ? (
+              <Button
+                className="cursor-pointer justify-start"
+                onClick={act((folder) => {
+                  if ("path" in folder)
+                    onName({ kind: "new", parent: folder.path });
+                })}
+                size="lg"
+                variant="ghost"
+              >
+                <FolderPlus data-icon="inline-start" />
+                New folder inside
+              </Button>
+            ) : (
+              <Button
+                className="cursor-pointer justify-start"
+                onClick={act(onOpen)}
+                size="lg"
+                variant="ghost"
+              >
+                <Eye data-icon="inline-start" />
+                Open
+              </Button>
+            )}
+            <Button
+              className="cursor-pointer justify-start"
+              onClick={act((renamed) => onName(namingFor(renamed)))}
+              size="lg"
+              variant="ghost"
+            >
+              <Pencil data-icon="inline-start" />
+              Rename
+            </Button>
+            <Button
+              className="cursor-pointer justify-start"
+              onClick={act(onMove)}
+              size="lg"
+              variant="ghost"
+            >
+              <FolderInput data-icon="inline-start" />
+              Move
+            </Button>
+            <Button
+              className="cursor-pointer justify-start"
+              onClick={act(onDelete)}
+              size="lg"
+              variant="destructive"
+            >
+              <Trash2 data-icon="inline-start" />
+              Delete
+            </Button>
+          </div>
+        </SheetHeader>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/** Confirms deleting a folder with everything in it, files waiting for Sync included. Opens
+ * while path is set. */
 export function DeleteFolderDialog({
-  action,
   counts,
   onClose,
   onConfirm,
+  path,
 }: {
-  action: FolderAction | null;
   counts: Map<string, number>;
   onClose: () => void;
   onConfirm: (path: string) => void;
+  path: string | null;
 }): React.JSX.Element {
   // The last folder asked about, so the text holds while the dialog fades out.
   const [shown, setShown] = useState("");
-  if (action?.kind === "delete" && action.path !== shown) setShown(action.path);
-  const path = shown;
-  const count = counts.get(path) ?? 0;
+  if (path && path !== shown) setShown(path);
+  const count = counts.get(shown) ?? 0;
 
   return (
     <AlertDialog
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      open={action?.kind === "delete"}
+      open={path !== null}
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete folder {folderName(path)}?</AlertDialogTitle>
+          <AlertDialogTitle>
+            Delete folder {folderName(shown)}?
+          </AlertDialogTitle>
           <AlertDialogDescription>
             {count
-              ? `${path.slice(0, -1)} and its ${count} ${count === 1 ? "file" : "files"} will be removed, with the sources, parsed content, chunks and vectors of those already uploaded.`
-              : `${path.slice(0, -1)} and its subfolders will be removed.`}
+              ? `${shown.slice(0, -1)} and its ${count} ${count === 1 ? "file" : "files"} will be removed, with the sources, parsed content, chunks and vectors of those already uploaded.`
+              : `${shown.slice(0, -1)} and its subfolders will be removed.`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            onClick={() => onConfirm(path)}
+            onClick={() => onConfirm(shown)}
             variant="destructive"
           >
             Delete
@@ -112,422 +223,632 @@ export function DeleteFolderDialog({
   );
 }
 
-/** Names a new folder or renames one. Opens for a new or rename FolderAction; onSubmit gets
- * the folder's new path and the dialog closes at once, since the change shows straight away. */
-export function FolderNameDialog({
-  action,
-  folders,
-  onClose,
-  onSubmit,
-}: {
-  action: FolderAction | null;
-  folders: string[];
-  onClose: () => void;
-  onSubmit: (path: string) => void;
-}): React.JSX.Element {
-  const open = action?.kind === "new" || action?.kind === "rename";
-  // The last new or rename asked for, so the text holds while the dialog fades out.
-  const [seed, setSeed] = useState<FolderAction | null>(null);
-  const [name, setName] = useState("");
-  const [error, setError] = useState("");
-  // Each opening starts from the folder's current name.
-  if (open && seed !== action) {
-    setSeed(action);
-    setName(action.kind === "rename" ? folderName(action.path) : "");
-    setError("");
-  }
-  const renaming = seed?.kind === "rename" ? seed.path : "";
-  const parent = seed?.kind === "new" ? seed.parent : parentOf(renaming);
-
-  /** Checks the name, then creates or renames and closes, or shows why the name is refused. */
-  function submit(event: React.FormEvent): void {
-    event.preventDefault();
-    const invalid = validateFolderName(name);
-    const path = `${parent}${name.trim()}/`;
-    if (invalid) return setError(invalid);
-    if (path === renaming) return onClose();
-    if (folders.includes(path)) {
-      return setError(`${name.trim()} is already here.`);
-    }
-    onSubmit(path);
-    onClose();
-  }
-
-  return (
-    <Dialog
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      open={open}
-    >
-      <DialogContent>
-        <form className="contents" onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>
-              {renaming ? "Rename folder" : "New folder"}
-            </DialogTitle>
-            <DialogDescription>
-              In {parent ? parent.slice(0, -1) : "All documents"}
-            </DialogDescription>
-          </DialogHeader>
-          <Field data-invalid={Boolean(error) || undefined}>
-            <FieldLabel htmlFor="folder-name">Name</FieldLabel>
-            <Input
-              aria-invalid={Boolean(error) || undefined}
-              autoFocus
-              id="folder-name"
-              onChange={(event) => {
-                setName(event.target.value);
-                setError("");
-              }}
-              value={name}
-            />
-            <FieldDescription>
-              Up to 100 characters, no &lsquo;/&rsquo;
-            </FieldDescription>
-            {error ? <FieldError>{error}</FieldError> : null}
-          </Field>
-          <DialogFooter>
-            <Button
-              className="cursor-pointer"
-              onClick={onClose}
-              type="button"
-              variant="outline"
-            >
-              Cancel
-            </Button>
-            <Button className="cursor-pointer" type="submit">
-              {renaming ? "Rename" : "Create"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** The folder button for phones and tablets and the panel it opens above it: the open folder's
- * subfolders as rows to step into, its path to step back up, and Open. While a row is dragged,
- * every row and path step is a drop target. */
-export function FolderPanel({
-  counts,
+/** The folder button below lg and the sheet it raises from the bottom, holding the tree. */
+export function FolderSheet({
+  children,
   current,
-  dragging,
-  dropTarget,
-  folders,
-  onAction,
-  onOpen,
   onOpenChange,
   open,
+  title,
 }: {
-  counts: Map<string, number>;
+  children: React.ReactNode;
   current: string;
-  dragging: boolean;
-  dropTarget: string | null;
-  folders: string[];
-  onAction: (action: FolderAction) => void;
-  onOpen: (path: string) => void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
+  title: string;
 }): React.JSX.Element {
-  const [browsing, setBrowsing] = useState(current);
-  const [wasOpen, setWasOpen] = useState(open);
-  // Each opening starts at the open folder.
-  if (wasOpen !== open) {
-    setWasOpen(open);
-    if (open) setBrowsing(current);
-  }
-  const children = folders.filter((path) => parentOf(path) === browsing);
-
-  // Holding a drag on a row steps into it, so a drop can reach deeper folders.
-  useEffect(() => {
-    if (!dropTarget || parentOf(dropTarget) !== browsing) return;
-    if (!folders.some((path) => parentOf(path) === dropTarget)) return;
-    const timer = window.setTimeout(
-      () => setBrowsing(dropTarget),
-      HOVER_OPEN_MS,
-    );
-    return () => window.clearTimeout(timer);
-  }, [browsing, dropTarget, folders]);
-
   return (
-    <Popover onOpenChange={onOpenChange} open={open}>
-      <PopoverTrigger
+    <Sheet onOpenChange={onOpenChange} open={open}>
+      <SheetTrigger
         render={
-          <Button className="cursor-pointer lg:hidden" variant="outline" />
+          <Button
+            className="cursor-pointer lg:hidden thumb:flex-1"
+            variant="outline"
+          />
         }
       >
         <Folder data-icon="inline-start" />
-        <span className="max-w-24 truncate">
-          {current ? folderName(current) : "All"}
+        <span className="max-w-32 truncate">
+          {current ? folderName(current) : "Folders"}
         </span>
-        <ChevronDown data-icon="inline-end" />
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="w-[min(24rem,calc(100vw-1.5rem))]"
-        side={dragging ? "top" : "bottom"}
-      >
-        <div className="flex items-center gap-2">
-          <div className="min-w-0">
-            <PopoverTitle>
-              <span className="block truncate">
-                {browsing ? folderName(browsing) : "All documents"}
-              </span>
-            </PopoverTitle>
+      </SheetTrigger>
+      <SheetContent className="max-h-[80dvh]" side="bottom">
+        <SheetHeader>
+          <SheetTitle>
+            <span className="block truncate">{title}</span>
+          </SheetTitle>
+          <div className="flex max-h-[60dvh] flex-col overflow-y-auto pb-safe">
+            {children}
           </div>
-          <span className="text-muted-foreground tabular-nums">
-            {counts.get(browsing) ?? 0}
-          </span>
-          <Button
-            className="ml-auto cursor-pointer"
-            onClick={() => onAction({ kind: "new", parent: browsing })}
-            size="sm"
-            variant="ghost"
-          >
-            <FolderPlus data-icon="inline-start" />
-            New
-          </Button>
-          {browsing ? (
-            <FolderMenu
-              name={folderName(browsing)}
-              onAction={onAction}
-              path={browsing}
-            />
-          ) : null}
-        </div>
-        <div className="flex max-h-72 flex-col overflow-y-auto">
-          {children.length ? (
-            children.map((path) => (
-              <button
-                className="flex h-12 shrink-0 cursor-pointer items-center gap-3 rounded-md px-2 text-left hover:bg-muted data-drop-over:bg-primary/20 data-drop-over:ring-1 data-drop-over:ring-primary"
-                data-drop-folder={path}
-                data-drop-over={dropTarget === path || undefined}
-                key={path}
-                onClick={() => setBrowsing(path)}
-                type="button"
-              >
-                <Folder className="size-4 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">
-                  {folderName(path)}
-                </span>
-                <span className="text-muted-foreground tabular-nums">
-                  {counts.get(path) ?? 0}
-                </span>
-                <ChevronRight className="size-4 text-muted-foreground" />
-              </button>
-            ))
-          ) : (
-            <p className="text-muted-foreground">No folders here</p>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {withAncestors(browsing).map((path) => (
-              <Fragment key={path}>
-                {path ? (
-                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                ) : null}
-                <Button
-                  className="shrink-0 cursor-pointer"
-                  data-drop-folder={path}
-                  onClick={() => setBrowsing(path)}
-                  size="sm"
-                  variant={
-                    dropTarget === path
-                      ? "default"
-                      : path === browsing
-                        ? "secondary"
-                        : "outline"
-                  }
-                >
-                  {path ? folderName(path) : "All"}
-                </Button>
-              </Fragment>
-            ))}
-          </div>
-          {dragging ? null : (
-            <Button
-              className="cursor-pointer"
-              onClick={() => onOpen(browsing)}
-              size="sm"
-            >
-              Open
-            </Button>
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
+        </SheetHeader>
+      </SheetContent>
+    </Sheet>
   );
 }
 
-/** The folder tree beside the table on wide screens: All documents, then every folder with its
- * document count. Clicking opens a folder; dragging moves it; rows and folders drop onto it. */
+/** The VS Code style tree of folders and loaded files, with keys and, with menu, right-click on
+ * the focused row. With pick, it lists folders under a top-level row to choose a Move target. */
 export function FolderTree({
+  actions,
   counts,
   dropTarget,
   expanded,
+  files,
   folders,
+  hint,
   landed,
-  onAction,
-  onExpand,
-  onOpen,
-  onStartDrag,
+  loading,
+  menu,
+  more,
+  naming,
   open,
+  pick,
 }: {
+  actions: TreeActions;
   counts: Map<string, number>;
   dropTarget: string | null;
   expanded: string[];
+  // Loaded documents not being deleted, by the folder they sit in, in name order.
+  files: Map<string, TreeFile[]>;
   folders: string[];
+  hint: string;
   landed: string | null;
-  onAction: (action: FolderAction) => void;
-  onExpand: (path: string, expand: boolean) => void;
-  onOpen: (path: string) => void;
-  onStartDrag: (event: React.PointerEvent, path: string) => void;
+  loading: boolean;
+  menu: boolean;
+  // How many documents directly in a folder have yet to load.
+  more: Map<string, number>;
+  naming: Naming | null;
   open: string;
+  pick: boolean;
 }): React.JSX.Element {
-  const parents = new Set(folders.map(parentOf));
-  const shown = folders.filter((path) =>
-    withAncestors(parentOf(path)).every(
-      (ancestor) => !ancestor || expanded.includes(ancestor),
-    ),
-  );
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const [menuTarget, setMenuTarget] = useState<TreeTarget | null>(null);
+  // How many files each folder shows, past the first FILES_SHOWN.
+  const [shown, setShown] = useState<Record<string, number>>({});
+  const rows = treeRows(folders, files, more, shown, expanded, naming, pick);
+  const tabKey = rows.some((row) => row.key === focusKey)
+    ? focusKey
+    : rows[0]?.key;
 
   // Holding a drag on a closed folder opens it, so a drop can reach its subfolders.
   useEffect(() => {
     if (!dropTarget || expanded.includes(dropTarget)) return;
-    if (!folders.some((path) => parentOf(path) === dropTarget)) return;
     const timer = window.setTimeout(
-      () => onExpand(dropTarget, true),
+      () => actions.expand(dropTarget, true),
       HOVER_OPEN_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [dropTarget, expanded, folders, onExpand]);
+  }, [actions, dropTarget, expanded]);
 
-  return (
-    <nav
+  /** Shows a folder's next files, loading them first when too few are loaded. */
+  function showMore(path: string): void {
+    const next = (shown[path] ?? FILES_SHOWN) + FILES_SHOWN;
+    setShown({ ...shown, [path]: next });
+    if ((files.get(path)?.length ?? 0) < next) actions.loadMore(path);
+  }
+
+  /** Moves focus between rows and runs the row shortcuts. */
+  function keyDown(event: React.KeyboardEvent): void {
+    if ((event.target as Element).closest("input")) return;
+    const index = rows.findIndex(
+      (row) => row.key === (event.target as HTMLElement).dataset.key,
+    );
+    const row = rows[index];
+    if (!row) return;
+    const target = rowTarget(row);
+    const focus = (key: string | undefined): void => {
+      if (!key) return;
+      event.currentTarget
+        .closest("[role=tree]")
+        ?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+        ?.focus();
+    };
+    const isExpanded = row.kind === "folder" && expanded.includes(row.path);
+    const parent =
+      row.kind === "folder"
+        ? parentOf(row.path)
+        : row.kind === "file"
+          ? (row.document.folder ?? "")
+          : "";
+    const parentKey = rows.find(
+      (candidate) => candidate.kind === "folder" && candidate.path === parent,
+    )?.key;
+    const run: Record<string, () => void> = {
+      ArrowDown: () => focus(rows[index + 1]?.key),
+      ArrowLeft: () =>
+        isExpanded && row.kind === "folder"
+          ? actions.expand(row.path, false)
+          : focus(parentKey),
+      ArrowRight: () =>
+        row.kind === "folder" && !isExpanded
+          ? actions.expand(row.path, true)
+          : focus(isExpanded ? rows[index + 1]?.key : undefined),
+      ArrowUp: () => focus(rows[index - 1]?.key),
+      Enter: () =>
+        row.kind === "more"
+          ? showMore(row.path)
+          : target && actions.open(target),
+      F2: () => target && !pick && actions.name(namingFor(target)),
+      n: () =>
+        !pick &&
+        actions.name({
+          kind: "new",
+          parent: row.kind === "folder" ? row.path : parent,
+        }),
+    };
+    const key =
+      event.key === "Delete" || (event.metaKey && event.key === "Backspace")
+        ? "Delete"
+        : event.key === "N"
+          ? "n"
+          : event.key;
+    if (key === "Delete" && target && !pick) {
+      event.preventDefault();
+      actions.delete(target);
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!run[key]) return;
+    event.preventDefault();
+    run[key]();
+  }
+
+  const tree = (
+    <div
       aria-label="Folders"
-      className="flex w-56 shrink-0 flex-col overflow-y-auto border-r pr-2 max-lg:hidden"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      role="tree"
     >
-      {["", ...shown].map((path) => {
-        const isOpen = path === open;
-        const isExpanded = expanded.includes(path);
-        const depth = path.split("/").length - 2;
-        const name = path ? folderName(path) : "All documents";
-        return (
-          <div
-            className="group/folder flex h-8 shrink-0 items-center gap-1 rounded-md data-drop-over:bg-primary/20 data-drop-over:ring-1 data-drop-over:ring-primary data-landed:animate-land data-open:bg-muted pl-(--indent) motion-reduce:data-landed:animate-none"
-            data-drop-folder={path}
-            data-drop-over={dropTarget === path || undefined}
-            data-landed={landed === path || undefined}
-            data-open={isOpen || undefined}
-            key={path}
-            style={
-              {
-                "--indent": `${Math.max(depth, 0) * 0.75}rem`,
-              } as React.CSSProperties
-            }
-          >
-            {path && parents.has(path) ? (
-              <Button
-                aria-expanded={isExpanded}
-                aria-label={`${isExpanded ? "Collapse" : "Expand"} ${name}`}
-                className="cursor-pointer"
-                onClick={() => onExpand(path, !isExpanded)}
-                size="icon-xs"
-                variant="ghost"
-              >
-                {isExpanded ? <ChevronDown /> : <ChevronRight />}
-              </Button>
-            ) : (
-              <span className="size-6 shrink-0" />
-            )}
-            <button
-              aria-current={isOpen || undefined}
-              className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-              onClick={() => onOpen(path)}
-              onPointerDown={
-                path ? (event) => onStartDrag(event, path) : undefined
+      {rows.map((row) => {
+        const focusable = row.key === tabKey;
+        if (row.kind === "new") {
+          return (
+            <NameRow
+              depth={row.depth}
+              initial=""
+              key={row.key}
+              naming={{ kind: "new", parent: row.parent }}
+              onCancel={() => actions.name(null)}
+              onSubmit={actions.submitName}
+            />
+          );
+        }
+        if (row.kind === "more") {
+          return (
+            <div
+              className="flex h-7 shrink-0 cursor-pointer items-center rounded-md text-muted-foreground hover:bg-muted focus-visible:bg-muted focus-visible:outline-none pl-(--indent) [@media(hover:none)]:h-10"
+              data-key={row.key}
+              key={row.key}
+              onClick={() => showMore(row.path)}
+              onFocus={() => setFocusKey(row.key)}
+              onKeyDown={keyDown}
+              role="treeitem"
+              style={
+                { "--indent": indent(row.depth, 1) } as React.CSSProperties
               }
-              type="button"
+              tabIndex={focusable ? 0 : -1}
             >
-              {path ? (
-                isOpen ? (
-                  <FolderOpen className="size-4 shrink-0" />
-                ) : (
-                  <Folder className="size-4 shrink-0 text-muted-foreground" />
-                )
-              ) : (
-                <Files className="size-4 shrink-0 text-muted-foreground" />
-              )}
-              <span className="truncate">{name}</span>
-            </button>
-            <span className="text-muted-foreground tabular-nums">
-              {counts.get(path) ?? 0}
-            </span>
-            {path ? (
-              // Shown on hover, focus or while open; always on touch, which has no hover.
-              <span className="flex opacity-0 group-hover/folder:opacity-100 focus-within:opacity-100 has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
-                <FolderMenu name={name} onAction={onAction} path={path} />
-              </span>
-            ) : (
-              <span className="size-6 shrink-0" />
-            )}
-          </div>
+              {row.count} more
+            </div>
+          );
+        }
+        if (row.kind === "file") {
+          const renaming =
+            naming?.kind === "file" &&
+            naming.document.documentId === row.document.documentId;
+          return renaming ? (
+            <NameRow
+              depth={row.depth}
+              initial={row.document.title || row.document.documentId}
+              key={row.key}
+              naming={naming}
+              onCancel={() => actions.name(null)}
+              onSubmit={actions.submitName}
+            />
+          ) : (
+            <TreeItem
+              actions={actions}
+              depth={row.depth}
+              dropOver={false}
+              focusable={focusable}
+              icon={<File />}
+              key={row.key}
+              label={row.document.title || row.document.documentId}
+              landed={false}
+              menu={menu}
+              onFocus={setFocusKey}
+              onKeyDown={keyDown}
+              open={false}
+              pick={pick}
+              rowKey={row.key}
+              target={{ document: row.document }}
+            />
+          );
+        }
+        const isExpanded = expanded.includes(row.path);
+        const isOpen = row.path === open;
+        if (naming?.kind === "rename" && naming.path === row.path) {
+          return (
+            <NameRow
+              depth={row.depth}
+              initial={folderName(row.path)}
+              key={row.key}
+              naming={naming}
+              onCancel={() => actions.name(null)}
+              onSubmit={actions.submitName}
+            />
+          );
+        }
+        return (
+          <TreeItem
+            actions={actions}
+            count={counts.get(row.path)}
+            depth={row.depth}
+            dropOver={dropTarget === row.path}
+            expanded={isExpanded}
+            focusable={focusable}
+            icon={isOpen ? <FolderOpen /> : <Folder />}
+            key={row.key}
+            label={row.path ? folderName(row.path) : "Top level"}
+            landed={landed === row.path}
+            menu={menu}
+            onFocus={setFocusKey}
+            onKeyDown={keyDown}
+            open={isOpen}
+            pick={pick}
+            rowKey={row.key}
+            target={{ path: row.path }}
+          />
         );
       })}
-      <Button
-        className="cursor-pointer justify-start"
-        onClick={() => onAction({ kind: "new", parent: open })}
-        size="sm"
-        variant="ghost"
+      {rows.length === 0 && !pick ? (
+        <p className="px-2 text-muted-foreground">
+          {loading ? "Loading folders" : hint}
+        </p>
+      ) : null}
+    </div>
+  );
+  if (!menu) return tree;
+
+  return (
+    <ContextMenu>
+      {/* Right-click on a row works on it; anywhere else in the tree, on the top level. */}
+      <ContextMenuTrigger
+        className="flex min-h-0 flex-1 flex-col"
+        onContextMenu={(event) => {
+          const key = (event.target as Element).closest<HTMLElement>(
+            "[data-key]",
+          )?.dataset.key;
+          const row = rows.find((candidate) => candidate.key === key);
+          setMenuTarget((row && rowTarget(row)) ?? { path: "" });
+          if (key) setFocusKey(key);
+        }}
       >
-        <FolderPlus data-icon="inline-start" />
-        New folder
-      </Button>
-    </nav>
+        {tree}
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        {menuTarget && "document" in menuTarget ? (
+          <ContextMenuItem
+            className="cursor-pointer"
+            onClick={() => actions.open(menuTarget)}
+          >
+            <Eye />
+            Open
+            <ContextMenuShortcut>Enter</ContextMenuShortcut>
+          </ContextMenuItem>
+        ) : (
+          <ContextMenuItem
+            className="cursor-pointer"
+            onClick={() =>
+              actions.name({
+                kind: "new",
+                parent:
+                  menuTarget && "path" in menuTarget ? menuTarget.path : "",
+              })
+            }
+          >
+            <FolderPlus />
+            New folder
+            <ContextMenuShortcut>N</ContextMenuShortcut>
+          </ContextMenuItem>
+        )}
+        {menuTarget && !("path" in menuTarget && !menuTarget.path) ? (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => actions.name(namingFor(menuTarget))}
+            >
+              <Pencil />
+              Rename
+              <ContextMenuShortcut>F2</ContextMenuShortcut>
+            </ContextMenuItem>
+            <ContextMenuItem
+              className="cursor-pointer"
+              onClick={() => actions.delete(menuTarget)}
+              variant="destructive"
+            >
+              <Trash2 />
+              Delete
+              <ContextMenuShortcut>Del</ContextMenuShortcut>
+            </ContextMenuItem>
+          </>
+        ) : null}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
-/** The ⋯ menu that renames or deletes a folder, in the tree and the panel. */
-function FolderMenu({
-  name,
-  onAction,
-  path,
+/** The name a target shows: a folder's last name or a document's title. */
+export function targetName(target: TreeTarget): string {
+  return "path" in target
+    ? folderName(target.path)
+    : target.document.title || target.document.documentId;
+}
+
+/** The text box a name is typed in, in place of a tree row. Enter or leaving it saves, Escape
+ * cancels; a refused name says why and keeps the box open. */
+function NameRow({
+  depth,
+  initial,
+  naming,
+  onCancel,
+  onSubmit,
 }: {
-  name: string;
-  onAction: (action: FolderAction) => void;
-  path: string;
+  depth: number;
+  initial: string;
+  naming: Naming;
+  onCancel: () => void;
+  onSubmit: (naming: Naming, name: string) => string;
 }): React.JSX.Element {
+  const [value, setValue] = useState(initial);
+  const [error, setError] = useState("");
+
+  /** Saves unless the name is unchanged; returns whether the box can close. */
+  function save(): boolean {
+    if (value.trim() === initial.trim()) {
+      onCancel();
+      return true;
+    }
+    const refused = onSubmit(naming, value);
+    setError(refused);
+
+    return !refused;
+  }
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            aria-label={`Actions for ${name}`}
-            className="cursor-pointer"
-            size="icon-xs"
-            variant="ghost"
-          />
-        }
-      >
-        <Ellipsis />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem
-          onClick={() => onAction({ kind: "rename", path: path })}
-        >
-          <Pencil />
-          Rename
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onClick={() => onAction({ kind: "delete", path: path })}
-          variant="destructive"
-        >
-          <Trash2 />
-          Delete
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div
+      className="flex shrink-0 flex-col pl-(--indent)"
+      style={{ "--indent": indent(depth, 1) } as React.CSSProperties}
+    >
+      <div className="flex h-7 items-center gap-1.5 [@media(hover:none)]:h-10">
+        {naming.kind === "file" ? (
+          <File className="size-4 shrink-0 text-muted-foreground" />
+        ) : (
+          <Folder className="size-4 shrink-0 text-muted-foreground" />
+        )}
+        <input
+          aria-invalid={Boolean(error) || undefined}
+          aria-label={naming.kind === "new" ? "New folder name" : "New name"}
+          autoFocus
+          className="h-6 min-w-0 flex-1 rounded-sm border border-ring bg-background px-1 outline-none aria-invalid:border-destructive"
+          onBlur={() => {
+            if (!save()) onCancel();
+          }}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setError("");
+          }}
+          onFocus={(event) => event.currentTarget.select()}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onCancel();
+            }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              save();
+            }
+          }}
+          value={value}
+        />
+      </div>
+      {error ? <FieldError>{error}</FieldError> : null}
+    </div>
   );
+}
+
+/** One folder or file row. Mice drag it, a held finger opens its actions, and a folder takes
+ * drops. Not memoized: the tree renders only when its own props change. */
+function TreeItem({
+  actions,
+  count,
+  depth,
+  dropOver,
+  expanded,
+  focusable,
+  icon,
+  label,
+  landed,
+  menu = false,
+  onFocus,
+  onKeyDown,
+  open,
+  pick,
+  rowKey,
+  target,
+}: {
+  actions: TreeActions;
+  count?: number;
+  depth: number;
+  dropOver: boolean;
+  expanded?: boolean;
+  focusable: boolean;
+  icon: React.ReactNode;
+  label: string;
+  landed: boolean;
+  menu?: boolean;
+  onFocus: (key: string) => void;
+  onKeyDown: (event: React.KeyboardEvent) => void;
+  open: boolean;
+  pick: boolean;
+  rowKey: string;
+  target: TreeTarget;
+}): React.JSX.Element {
+  const folder = "path" in target ? target.path : null;
+
+  return (
+    <div
+      aria-current={open || undefined}
+      aria-expanded={folder ? expanded : undefined}
+      aria-level={depth + 1}
+      className="group/row relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md pr-2 hover:bg-muted focus-visible:bg-muted focus-visible:outline-none data-drop-over:bg-primary/20 data-drop-over:ring-1 data-drop-over:ring-primary data-landed:animate-land data-open:bg-muted pl-(--indent) motion-reduce:data-landed:animate-none [@media(hover:none)]:h-10 [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0"
+      data-drop-folder={folder ?? undefined}
+      data-drop-over={dropOver || undefined}
+      data-key={rowKey}
+      data-landed={landed || undefined}
+      data-open={open || undefined}
+      onClick={() => actions.open(target)}
+      onFocus={() => onFocus(rowKey)}
+      onPointerDown={(event) => {
+        if (pick || (folder !== null && !folder)) return;
+        // Touch opens the row's actions; with the right-click menu, Base UI's long press does.
+        if (event.pointerType === "touch") {
+          if (!menu) startHold(event, () => actions.hold(target));
+          return;
+        }
+        actions.drag(event, target);
+      }}
+      role="treeitem"
+      onKeyDown={onKeyDown}
+      style={{ "--indent": indent(depth, 0) } as React.CSSProperties}
+      tabIndex={focusable ? 0 : -1}
+    >
+      {Array.from({ length: depth }, (_, level) => (
+        <span
+          className="absolute inset-y-0 left-(--guide) w-px bg-border"
+          key={level}
+          style={
+            {
+              "--guide": `${level * INDENT_PX + INDENT_PX}px`,
+            } as React.CSSProperties
+          }
+        />
+      ))}
+      {folder ? (
+        <span
+          aria-hidden
+          className="grid size-4 place-items-center text-muted-foreground"
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.expand(folder, !expanded);
+          }}
+        >
+          {expanded ? <ChevronDown /> : <ChevronRight />}
+        </span>
+      ) : (
+        <span className="size-4" />
+      )}
+      <span className={folder === null ? "text-muted-foreground" : undefined}>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {count !== undefined ? (
+        <span className="text-muted-foreground tabular-nums">{count}</span>
+      ) : null}
+    </div>
+  );
+}
+
+/** Left padding for a row at a depth, past its guides; extra pads rows without an arrow. */
+function indent(depth: number, extra: number): string {
+  return `${(depth + extra) * INDENT_PX + 4}px`;
+}
+
+/** The name box F2 or Rename opens for a target. */
+function namingFor(target: TreeTarget): Naming {
+  return "path" in target
+    ? { kind: "rename", path: target.path }
+    : { document: target.document, kind: "file" };
+}
+
+/** What a row stands for, or null for a "more" or new folder row. */
+function rowTarget(row: TreeRow): TreeTarget | null {
+  if (row.kind === "folder") return { path: row.path };
+  if (row.kind === "file") return { document: row.document };
+
+  return null;
+}
+
+/** The visible rows in order: each folder's new folder box, subfolders (and what is under the
+ * expanded ones), then its first files and how many more there are. The top level is always open. */
+function treeRows(
+  folders: string[],
+  files: Map<string, TreeFile[]>,
+  more: Map<string, number>,
+  shown: Record<string, number>,
+  expanded: string[],
+  naming: Naming | null,
+  pick: boolean,
+): TreeRow[] {
+  const children = new Map<string, string[]>();
+  for (const path of folders) {
+    const parent = parentOf(path);
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(path);
+    else children.set(parent, [path]);
+  }
+  // Picking a move target starts with the top level, as a row of its own.
+  const rows: TreeRow[] = pick
+    ? [{ depth: 0, key: "f:", kind: "folder", path: "" }]
+    : [];
+  const base = pick ? 1 : 0;
+  const walk = (parent: string, depth: number): void => {
+    if (naming?.kind === "new" && naming.parent === parent) {
+      rows.push({
+        depth: depth,
+        key: `n:${parent}`,
+        kind: "new",
+        parent: parent,
+      });
+    }
+    for (const path of children.get(parent) ?? []) {
+      rows.push({ depth: depth, key: `f:${path}`, kind: "folder", path: path });
+      if (expanded.includes(path)) walk(path, depth + 1);
+    }
+    if (pick) return;
+    const list = files.get(parent) ?? [];
+    const limit = shown[parent] ?? FILES_SHOWN;
+    // A file being renamed always shows, so its name box has a row.
+    const renaming = list.find(
+      (document, index) =>
+        index >= limit &&
+        naming?.kind === "file" &&
+        naming.document.documentId === document.documentId,
+    );
+    for (const document of [
+      ...list.slice(0, limit),
+      ...(renaming ? [renaming] : []),
+    ]) {
+      rows.push({
+        depth: depth,
+        document: document,
+        key: `d:${document.documentId}`,
+        kind: "file",
+      });
+    }
+    const count = Math.max(list.length - limit, 0) + (more.get(parent) ?? 0);
+    if (count > 0) {
+      rows.push({
+        count: count,
+        depth: depth,
+        key: `m:${parent}`,
+        kind: "more",
+        path: parent,
+      });
+    }
+  };
+  walk("", base);
+
+  return rows;
 }

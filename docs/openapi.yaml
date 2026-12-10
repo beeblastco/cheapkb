@@ -126,7 +126,8 @@ paths:
   /documents:
     get:
       operationId: listDocuments
-      summary: List all documents for the authenticated user, with their empty folders
+      summary: List all documents for the authenticated user, newest first, with their empty folders
+      description: With limit, returns one page and a cursor for the next, and no folders. Without it, returns every document.
       tags: [documents]
       parameters:
         - name: folder
@@ -134,12 +135,29 @@ paths:
           required: false
           description: Only documents and empty folders in this folder or under it
           schema: { $ref: "#/components/schemas/FolderPath" }
+        - name: limit
+          in: query
+          required: false
+          description: Return at most this many documents and a cursor to the next page
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+        - name: cursor
+          in: query
+          required: false
+          description: The cursor a previous page returned
+          schema: { type: string }
+        - name: since
+          in: query
+          required: false
+          description: Only documents created at or after this ISO time; the response adds every folder's counts
+          schema: { type: string, format: date-time }
       responses:
         "200":
           description: Document list
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DocumentListResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -409,6 +427,29 @@ paths:
           $ref: "#/components/responses/InternalServerError"
 
   /folders:
+    get:
+      operationId: listFolders
+      summary: List every folder with how many documents sit in it and under it
+      description: Counts leave out documents being deleted and count a running move at its target. The top level is the entry with path "", or the folder parameter's path when given.
+      tags: [documents]
+      parameters:
+        - name: folder
+          in: query
+          required: false
+          description: Only this folder and the folders under it
+          schema: { $ref: "#/components/schemas/FolderPath" }
+      responses:
+        "200":
+          description: Folder list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FolderListResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       operationId: createFolder
       summary: Create an empty folder
@@ -941,17 +982,45 @@ components:
 
     DocumentListResponse:
       type: object
-      required: [count, documents, folders]
+      required: [count, documents]
       properties:
         count:
           type: integer
+        cursor:
+          type: string
+          nullable: true
+          description: Only with limit. Pass it as cursor for the next page; null on the last page.
         documents:
           type: array
           items: { $ref: "#/components/schemas/DocumentSummary" }
         folders:
           type: array
           items: { type: string }
-          description: Folders made with POST /folders or by a rename, such as "Projects/acme/". A folder can also hold documents.
+          description: Without limit only. Folders made with POST /folders or by a rename, such as "Projects/acme/". A folder can also hold documents.
+        summaries:
+          type: array
+          items: { $ref: "#/components/schemas/FolderSummary" }
+          description: With since only. Every folder's counts, as GET /folders gives them, from the same read.
+
+    FolderListResponse:
+      type: object
+      required: [folders]
+      properties:
+        folders:
+          type: array
+          items: { $ref: "#/components/schemas/FolderSummary" }
+
+    FolderSummary:
+      type: object
+      required: [path, count, files, indexed, failed]
+      properties:
+        path: { type: string, example: Projects/acme/ }
+        count:
+          { type: integer, description: Documents in the folder and under it }
+        files: { type: integer, description: Documents directly in the folder }
+        indexed:
+          { type: integer, description: Of count, documents ready to search }
+        failed: { type: integer, description: Of count, documents that failed }
 
     FolderPath:
       type: string
