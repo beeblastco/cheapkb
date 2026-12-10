@@ -25,7 +25,7 @@ const PENDING_DOCUMENTS_KEY = "cheapkb_pending_documents";
 const PENDING_DOCUMENT_MAX_AGE_MS = 30 * 60 * 1000;
 const FAILED_DOCUMENT_MAX_AGE_MS = 5 * 60 * 1000;
 const API_TIMEOUT_MS = 20000;
-// Waits before each retry of a read whose connection dropped.
+// Chromium cancels requests when the device's network changes, so a read waits and retries.
 const READ_RETRY_DELAYS_MS = [500, 1500];
 const UPLOAD_TIMEOUT_MS = 120000;
 const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -93,11 +93,11 @@ export async function apiCall(
   };
   if (body) options.body = JSON.stringify(body);
 
-  let response: Response | undefined;
-  // A read retries a dropped connection, as Chromium cancels requests when the network changes.
-  for (let attempt = 0; !response; attempt += 1) {
+  let response: Response;
+  for (let attempt = 0; ; attempt += 1) {
     try {
       response = await fetch(`${apiUrl()}${path}`, options);
+      break;
     } catch (error) {
       if (error instanceof DOMException && error.name === "TimeoutError") {
         throw new Error("The server took too long to respond. Please retry.");
@@ -105,9 +105,7 @@ export async function apiCall(
       if (method !== "GET" || attempt >= READ_RETRY_DELAYS_MS.length) {
         throw new Error("Network error. Please check your connection.");
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, READ_RETRY_DELAYS_MS[attempt]);
-      });
+      await delay(READ_RETRY_DELAYS_MS[attempt]);
     }
   }
 
@@ -411,6 +409,13 @@ export function apiUrl(): string {
  * room under the upload cap instead of hitting its 429. */
 export function countProcessingDocuments(documents: Document[]): number {
   return documents.filter((document) => document.inFlight).length;
+}
+
+/** Resolves after ms milliseconds, for polls and retries that wait. */
+export function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** Settings shows the date only; the document details add the time. */

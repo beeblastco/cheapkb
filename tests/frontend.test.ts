@@ -101,6 +101,7 @@ describe("frontend", () => {
     globalThis.sessionStorage = originalSessionStorage;
     globalThis.FormData = originalFormData;
     globalThis.fetch = originalFetch;
+    vi.useRealTimers();
     if (originalViteApiUrl === undefined) {
       delete process.env.VITE_API_URL;
     } else {
@@ -216,7 +217,6 @@ describe("frontend", () => {
 
     it("retries a read once the network settles, but never a write", async () => {
       vi.useFakeTimers();
-      // Chromium cancels requests in flight when the device's network changes.
       const fetchMock = vi
         .fn()
         .mockRejectedValueOnce(new TypeError("Failed to fetch"))
@@ -236,7 +236,6 @@ describe("frontend", () => {
         "Network error. Please check your connection.",
       );
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      vi.useRealTimers();
     });
 
     it("rejects requests without an identity token", async () => {
