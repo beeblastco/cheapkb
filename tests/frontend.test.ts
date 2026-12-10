@@ -214,6 +214,31 @@ describe("frontend", () => {
       });
     });
 
+    it("retries a read once the network settles, but never a write", async () => {
+      vi.useFakeTimers();
+      // Chromium cancels requests in flight when the device's network changes.
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValue(
+          new Response(JSON.stringify({ documents: [] }), { status: 200 }),
+        );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const read = apiCall("token", "GET", "/documents");
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(read).resolves.toEqual({ documents: [] });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      fetchMock.mockReset();
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      await expect(apiCall("token", "POST", "/folders")).rejects.toThrow(
+        "Network error. Please check your connection.",
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      vi.useRealTimers();
+    });
+
     it("rejects requests without an identity token", async () => {
       await expect(apiCall("", "GET", "/documents")).rejects.toThrow(
         "Not signed in",
