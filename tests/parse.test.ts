@@ -37,6 +37,8 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Example</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free \\| easy</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Any class</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:trPr><w:del w:id="8" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr><w:tc><w:p><w:r><w:t>Deleted row</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>Kept</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:cellDel w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:tcPr><w:p><w:r><w:t>Deleted cell</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
@@ -98,7 +100,7 @@ describe("parse stage for Word files", () => {
       "  - Nested point",
       "- Broken level",
       "Chosen",
-      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |\n| Odd span |",
+      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |\n| Kept |\n| Odd span |",
     ].join("\n\n");
     const puts = s3Mock
       .commandCalls(PutObjectCommand)

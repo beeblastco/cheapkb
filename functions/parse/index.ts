@@ -38,7 +38,7 @@ const IMAGE_MIME_TYPES = new Set([
 ]);
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-// Dense parsed XML takes up to 35 times its size in memory, so 10 MB fits the 1 GB pipeline function.
+// Dense parsed XML takes up to about 50 times its size in memory, so 10 MB fits the 1 GB pipeline function.
 const MAX_DOCX_XML_BYTES = 10 * 1024 * 1024;
 // The zip is read in 64 KB pieces, so a part that inflates past the cap is stopped early.
 const DOCX_CHUNK_BYTES = 64 * 1024;
@@ -521,29 +521,36 @@ function parseXml(xml: string | undefined): XmlNode[] {
 
 /** One Word table as a Markdown table whose first row is the header. */
 function tableMarkdown(table: XmlNode, context: DocxContext): string {
-  const rows = findAll(children(table), "w:tr").map((row) =>
-    findAll(children(row), "w:tc").flatMap((cell) => {
-      const text = inlineText(children(cell), context)
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/[\\|]/g, "\\$&");
-      // A merged cell keeps its columns, so later cells stay under their headers.
-      // Word tables have at most 63 columns, so wider spans and tables are cut there.
-      const span =
-        Math.trunc(
-          Number(
-            attribute(
-              childElement(childElement(cell, "w:tcPr"), "w:gridSpan"),
-              "w:val",
-            ),
-          ),
-        ) || 1;
-      return [
-        text,
-        ...Array<string>(Math.min(Math.max(span - 1, 0), 62)).fill(""),
-      ];
-    }),
-  );
+  // Rows and cells deleted as tracked changes are left out, as with deleted text.
+  const rows = findAll(children(table), "w:tr")
+    .filter((row) => !childElement(childElement(row, "w:trPr"), "w:del"))
+    .map((row) =>
+      findAll(children(row), "w:tc")
+        .filter(
+          (cell) => !childElement(childElement(cell, "w:tcPr"), "w:cellDel"),
+        )
+        .flatMap((cell) => {
+          const text = inlineText(children(cell), context)
+            .replace(/\s+/g, " ")
+            .trim()
+            .replace(/[\\|]/g, "\\$&");
+          // A merged cell keeps its columns, so later cells stay under their headers.
+          // Word tables have at most 63 columns, so wider spans and tables are cut there.
+          const span =
+            Math.trunc(
+              Number(
+                attribute(
+                  childElement(childElement(cell, "w:tcPr"), "w:gridSpan"),
+                  "w:val",
+                ),
+              ),
+            ) || 1;
+          return [
+            text,
+            ...Array<string>(Math.min(Math.max(span - 1, 0), 62)).fill(""),
+          ];
+        }),
+    );
   const width = Math.min(
     rows.reduce((widest, row) => Math.max(widest, row.length), 0),
     63,
