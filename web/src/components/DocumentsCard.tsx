@@ -2049,7 +2049,7 @@ export function DocumentsCard({
                           />
                         );
                       })
-                    ) : (
+                    ) : openComplete ? (
                       <TableRow>
                         <TableCell colSpan={10}>
                           {/* Centered in the visible width, not across every scrolled column. */}
@@ -2075,7 +2075,7 @@ export function DocumentsCard({
                           </div>
                         </TableCell>
                       </TableRow>
-                    )}
+                    ) : null}
                     {hasMore ? (
                       // Keyed by the row and document counts, so each mount or load re-arms the observer.
                       <TableRow
@@ -2084,7 +2084,9 @@ export function DocumentsCard({
                       >
                         <TableCell colSpan={10}>
                           <div className="sticky left-2 w-fit text-muted-foreground">
-                            Loading more
+                            {visible.length
+                              ? "Loading more"
+                              : "Loading documents"}
                           </div>
                         </TableCell>
                       </TableRow>
