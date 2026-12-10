@@ -1069,7 +1069,7 @@ components:
         textUrl:
           type: string
           nullable: true
-          description: For a Word file, a link to the Markdown it was indexed as, served as plain text, under the same conditions as fileUrl. It answers 404 until parsing finishes. Null for every other type.
+          description: For a Word file, a link to the Markdown it was indexed as, served as plain text, under the same conditions as fileUrl. It fails (S3 answers 403) until parsing finishes. Null for every other type.
 
     ChunkSummary:
       type: object

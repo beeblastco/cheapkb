@@ -56,6 +56,8 @@ const DOCX_SKIPPED_TAGS = new Set([
   "w:rPr",
 ]);
 const xmlParser = new XMLParser({
+  // The only switch that decodes numeric references such as &#8217; in this version.
+  htmlEntities: true,
   ignoreAttributes: false,
   parseAttributeValue: false,
   parseTagValue: false,
@@ -283,15 +285,24 @@ async function parseDocument(
   );
 }
 
-/** Reads one attribute of a parsed XML element, or "" when it is missing. */
-function attribute(node: XmlNode, name: string): string {
-  const attributes = node[":@"] as Record<string, string> | undefined;
+/** Reads one attribute of a parsed XML element, or "" when it or the element is missing. */
+function attribute(node: XmlNode | undefined, name: string): string {
+  const attributes = node?.[":@"] as Record<string, string> | undefined;
 
   return attributes?.[`@_${name}`] ?? "";
 }
 
+/** Returns the first direct child element with the tag. */
+function childElement(
+  node: XmlNode | undefined,
+  tag: string,
+): XmlNode | undefined {
+  return children(node).find((child) => tagName(child) === tag);
+}
+
 /** Returns the child elements of a parsed XML element; text nodes have none. */
-function children(node: XmlNode): XmlNode[] {
+function children(node: XmlNode | undefined): XmlNode[] {
+  if (!node) return [];
   const value = node[tagName(node)];
 
   return Array.isArray(value) ? (value as XmlNode[]) : [];
@@ -310,7 +321,9 @@ function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
       if (table) blocks.push(table);
     } else {
       // Content controls and custom XML wrap ordinary paragraphs and tables.
-      blocks.push(...docxBlocks(children(node), context));
+      for (const block of docxBlocks(children(node), context)) {
+        blocks.push(block);
+      }
     }
   }
 
@@ -358,9 +371,8 @@ function docxToMarkdown(bytes: Uint8Array): string {
   }
   // Style ids are localized, but built-in style names stay English.
   for (const style of findAll(parseXml(files["word/styles.xml"]), "w:style")) {
-    const name = firstAttribute(
-      children(style),
-      "w:name",
+    const name = attribute(
+      childElement(style, "w:name"),
       "w:val",
     ).toLowerCase();
     const level =
@@ -380,18 +392,14 @@ function docxToMarkdown(bytes: Uint8Array): string {
 function findAll(nodes: XmlNode[], tag: string): XmlNode[] {
   const found: XmlNode[] = [];
   for (const node of nodes) {
-    if (tagName(node) === tag) found.push(node);
-    else found.push(...findAll(children(node), tag));
+    if (tagName(node) === tag) {
+      found.push(node);
+      continue;
+    }
+    for (const match of findAll(children(node), tag)) found.push(match);
   }
 
   return found;
-}
-
-/** Reads an attribute of the first element with the tag, or "" when there is none. */
-function firstAttribute(nodes: XmlNode[], tag: string, name: string): string {
-  const [node] = findAll(nodes, tag);
-
-  return node ? attribute(node, name) : "";
 }
 
 /** Joins the text of Word runs, with tabs, line breaks and comments in place. */
@@ -406,14 +414,16 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
         .join("");
     } else if (tag === "w:tab") {
       text += "\t";
+    } else if (tag === "w:noBreakHyphen") {
+      text += "-";
     } else if (tag === "w:br" || tag === "w:cr") {
       text += "\n";
     } else if (tag === "w:commentReference") {
       const comment = context.comments.get(attribute(node, "w:id"));
       if (comment) text += ` [Comment: ${comment}]`;
     } else if (tag === "w:p") {
-      // Paragraphs inside text boxes and table cells end with a line break.
-      text += `${inlineText(children(node), context)}\n`;
+      // Paragraphs inside text boxes and table cells sit on their own lines.
+      text += `\n${inlineText(children(node), context)}\n`;
     } else {
       text += inlineText(children(node), context);
     }
@@ -422,19 +432,24 @@ function inlineText(nodes: XmlNode[], context: DocxContext): string {
   return text;
 }
 
-/** One Word paragraph as Markdown: a heading by its style, a list item when numbered, else text. */
+/** One Word paragraph as Markdown: a heading by its style, a list item when numbered, else text.
+ * Only the current properties count, not the old copy Word keeps for a tracked change. */
 function paragraphMarkdown(paragraph: XmlNode, context: DocxContext): string {
   const text = inlineText(children(paragraph), context).trim();
   if (!text) return "";
-  const properties = children(paragraph).filter(
-    (node) => tagName(node) === "w:pPr",
-  );
+  const properties = childElement(paragraph, "w:pPr");
   const level = context.headingLevels.get(
-    firstAttribute(properties, "w:pStyle", "w:val"),
+    attribute(childElement(properties, "w:pStyle"), "w:val"),
   );
   if (level) return `${"#".repeat(level)} ${text.replace(/\s+/g, " ")}`;
-  if (findAll(properties, "w:numPr").length > 0) {
-    const depth = Number(firstAttribute(properties, "w:ilvl", "w:val")) || 0;
+  const numbering = childElement(properties, "w:numPr");
+  // Numbering id 0 turns off a list inherited from the style.
+  if (
+    numbering &&
+    attribute(childElement(numbering, "w:numId"), "w:val") !== "0"
+  ) {
+    const depth =
+      Number(attribute(childElement(numbering, "w:ilvl"), "w:val")) || 0;
     return `${"  ".repeat(depth)}- ${text}`;
   }
 
@@ -456,12 +471,25 @@ function parseXml(bytes: Uint8Array | undefined): XmlNode[] {
 /** One Word table as a Markdown table whose first row is the header. */
 function tableMarkdown(table: XmlNode, context: DocxContext): string {
   const rows = findAll(children(table), "w:tr").map((row) =>
-    findAll(children(row), "w:tc").map((cell) =>
-      inlineText(children(cell), context)
+    findAll(children(row), "w:tc").flatMap((cell) => {
+      const text = inlineText(children(cell), context)
         .replace(/\s+/g, " ")
         .trim()
-        .replace(/\|/g, "\\|"),
-    ),
+        .replace(/\|/g, "\\|");
+      // A merged cell keeps its columns, so later cells stay under their headers.
+      // Word tables have at most 63 columns, so a larger span is not trusted.
+      const span =
+        Number(
+          attribute(
+            childElement(childElement(cell, "w:tcPr"), "w:gridSpan"),
+            "w:val",
+          ),
+        ) || 1;
+      return [
+        text,
+        ...Array<string>(Math.min(Math.max(span - 1, 0), 62)).fill(""),
+      ];
+    }),
   );
   const width = rows.reduce((widest, row) => Math.max(widest, row.length), 0);
   if (width === 0) return "";

@@ -2542,6 +2542,7 @@ function formatKind(mimeType: string | null | undefined): string {
   if (subtype === "markdown") return "MD";
   if (subtype === "plain") return "TXT";
   if (subtype === "jpeg") return "JPG";
+  if (subtype.endsWith("wordprocessingml.document")) return "DOCX";
 
   return subtype.toUpperCase();
 }

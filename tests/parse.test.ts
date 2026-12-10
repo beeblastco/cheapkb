@@ -25,11 +25,14 @@ const COMMENTS = `<w:comments ${W}><w:comment w:id="7"><w:p><w:r><w:annotationRe
 const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:document ${W}><w:body>
 <w:p><w:pPr><w:pStyle w:val="Kop1"/><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Interview 1</w:t></w:r></w:p>
-<w:p><w:r><w:t xml:space="preserve">I felt </w:t></w:r><w:del><w:r><w:delText>very </w:delText></w:r></w:del><w:r><w:t>sluggish &amp; guilty.</w:t></w:r><w:r><w:commentReference w:id="7"/></w:r><w:r><w:t xml:space="preserve"> Then 007 rides.</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">I felt </w:t></w:r><w:del><w:r><w:delText>very </w:delText></w:r></w:del><w:r><w:t>sluggish &amp; guilty.</w:t></w:r><w:r><w:commentReference w:id="7"/></w:r><w:r><w:t xml:space="preserve"> Then 007 rides, it&#8217;s COVID</w:t><w:noBreakHyphen/><w:t>19.</w:t></w:r></w:p>
 <w:p/>
+<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:pPrChange><w:pPr><w:pStyle w:val="Kop1"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>No longer a list or heading</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
-<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Example</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Any class</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
 function parseRecord(): ReturnType<typeof sqsEvent> {
@@ -74,9 +77,11 @@ describe("parse stage for Word files", () => {
     expect(result.batchItemFailures).toEqual([]);
     const markdown = [
       "# Interview 1",
-      "I felt sluggish & guilty. [Comment: Codes: MOT Memo: trigger] Then 007 rides.",
+      "I felt sluggish & guilty. [Comment: Codes: MOT Memo: trigger] Then 007 rides, it’s COVID-19.",
+      "Before\nboxed",
+      "No longer a list or heading",
       "  - Nested point",
-      "| Code | Definition |\n| --- | --- |\n| AUT | In control \\| free of pace |",
+      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free of pace | Any class |\n| Merged |  | Last |",
     ].join("\n\n");
     const puts = s3Mock
       .commandCalls(PutObjectCommand)

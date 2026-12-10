@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiCall,
   countProcessingDocuments,
+  extractMetadata,
   formatRelativeDate,
   getIdentity,
   getFileMimeType,
@@ -835,6 +836,19 @@ describe("frontend", () => {
       expect(getFileMimeType({ name: "diagram.webp", type: "" } as File)).toBe(
         "image/webp",
       );
+    });
+
+    it("titles a Word file by its name, never by its zipped bytes", async () => {
+      const file = new File(
+        ["PK\u0003\u0004\n# Junk heading 2019\n"],
+        "Codebook v2.docx",
+      );
+
+      expect(await extractMetadata(file)).toEqual({
+        title: "Codebook v2",
+        year: null,
+        authors: [],
+      });
     });
   });
 

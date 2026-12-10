@@ -169,7 +169,8 @@ export async function extractMetadata(
     if (mimeType === "application/pdf") {
       return await extractPdfMetadata(file, fallback);
     }
-    if (mimeType.startsWith("image/")) return fallback;
+    // Images and Word files are binary, so only text is read for a title.
+    if (!mimeType.startsWith("text/")) return fallback;
     return parseMetadata(await file.text(), fallback);
   } catch {
     return fallback;
