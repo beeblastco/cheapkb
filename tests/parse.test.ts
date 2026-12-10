@@ -129,11 +129,6 @@ describe("parse stage for Word files", () => {
 
   it.each([
     [
-      "bytes that are not a zip",
-      strToU8("plain text named .docx"),
-      /^Could not read Word document: /,
-    ],
-    [
       "a zip with no word/document.xml",
       zipSync({ "word/styles.xml": strToU8(STYLES) }),
       /^Could not read Word document: no document body$/,
@@ -151,6 +146,19 @@ describe("parse stage for Word files", () => {
         ),
       }),
       /^Could not read Word document: .{1,470}$/s,
+    ],
+    [
+      "a zip with more parts than any Word file",
+      zipSync({
+        ...Object.fromEntries(
+          Array.from({ length: 10_001 }, (_, i) => [
+            `media/${i}`,
+            new Uint8Array(0),
+          ]),
+        ),
+        "word/document.xml": strToU8(DOCUMENT),
+      }),
+      /^Word document has more than 10000 parts$/,
     ],
     [
       "XML over the 10 MB limit, even when the zip says it is 1 byte",

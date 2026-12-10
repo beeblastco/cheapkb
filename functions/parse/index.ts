@@ -42,6 +42,8 @@ const DOCX_MIME_TYPE =
 const MAX_DOCX_XML_BYTES = 10 * 1024 * 1024;
 // The zip is read in 64 KB pieces, so a part that inflates past the cap is stopped early.
 const DOCX_CHUNK_BYTES = 64 * 1024;
+// Word files hold a few dozen parts, and listing many more slows unzipping more than linearly.
+const MAX_DOCX_ENTRIES = 10_000;
 const DOCX_PARTS = new Set([
   "word/comments.xml",
   "word/document.xml",
@@ -341,7 +343,14 @@ function docxBlocks(nodes: XmlNode[], context: DocxContext): string[] {
 function docxToMarkdown(bytes: Uint8Array): string {
   const files: Record<string, string> = {};
   let totalBytes = 0;
+  let entries = 0;
   const unzip = new Unzip((file) => {
+    entries += 1;
+    if (entries > MAX_DOCX_ENTRIES) {
+      throw new ContentError(
+        `Word document has more than ${MAX_DOCX_ENTRIES} parts`,
+      );
+    }
     if (!DOCX_PARTS.has(file.name)) return;
     const decoder = new TextDecoder();
     files[file.name] = "";
