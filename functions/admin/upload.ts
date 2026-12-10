@@ -53,6 +53,7 @@ const RECENT_UPLOAD_WINDOW_MS = 30_000;
 const COMMIT_RETRY_BACKOFF_MS = 50;
 const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "image/gif",
   "image/jpeg",
   "image/png",

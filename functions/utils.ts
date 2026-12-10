@@ -721,7 +721,8 @@ export async function recordStageError(
   let lastError = "Processing failed. Reindex to try again.";
   if (step === "EMBEDDING")
     lastError = "Embedding failed. Reindex to try again.";
-  else if (err instanceof ContentError) lastError = err.message;
+  // Parser messages can repeat the file, so a long one would not fit the item.
+  else if (err instanceof ContentError) lastError = err.message.slice(0, 500);
 
   try {
     const { Attributes } = await dynamo.send(
@@ -1248,6 +1249,23 @@ export function fitFilterableMetadata<T extends Record<string, unknown>>(
 /** SHA-256 of an MCP API key; the key route stores it and the MCP route compares it. */
 export function hashMcpKey(apiKey: string): string {
   return createHash("sha256").update(apiKey).digest("hex");
+}
+
+/** True once the parse stage has written a document's text, so reindex can re-chunk it
+ * and the preview can link its Markdown. */
+export function hasParsedText(
+  status: string,
+  failedStep: string | null | undefined,
+): boolean {
+  return (
+    status === "PARSED" ||
+    status === "CHUNKING" ||
+    status === "CHUNKED" ||
+    status === "EMBEDDING" ||
+    status === "EMBEDDED" ||
+    (status === "FAILED" &&
+      (failedStep === "CHUNKING" || failedStep === "EMBEDDING"))
+  );
 }
 
 /** Whether a document counts against the in-flight limit: a pending replacement until it can

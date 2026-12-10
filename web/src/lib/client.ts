@@ -177,7 +177,8 @@ export async function extractMetadata(
     if (mimeType === "application/pdf") {
       return await extractPdfMetadata(file, fallback);
     }
-    if (mimeType.startsWith("image/")) return fallback;
+    // Images and Word files are binary, so only text is read for a title.
+    if (!mimeType.startsWith("text/")) return fallback;
     return parseMetadata(await file.text(), fallback);
   } catch {
     return fallback;
@@ -458,6 +459,7 @@ export function getFileMimeType(file: File): string {
   if (
     [
       "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "image/gif",
       "image/jpeg",
       "image/png",
@@ -474,6 +476,8 @@ export function getFileMimeType(file: File): string {
   if (name.endsWith(".png")) return "image/png";
   if (name.endsWith(".webp")) return "image/webp";
   if (name.endsWith(".pdf")) return "application/pdf";
+  if (name.endsWith(".docx"))
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   if (name.endsWith(".txt")) return "text/plain";
   if (name.endsWith(".md")) return "text/markdown";
 

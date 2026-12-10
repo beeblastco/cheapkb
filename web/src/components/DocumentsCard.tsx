@@ -186,6 +186,7 @@ const STALLED_AFTER_MS = 5 * 60 * 1000;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const UPLOAD_CONCURRENCY = 3;
 const SUPPORTED_EXTENSIONS = [
+  ".docx",
   ".gif",
   ".jpeg",
   ".jpg",
@@ -477,7 +478,7 @@ export function DocumentsCard({
       if (supportedFiles.length !== files.length) {
         notify(
           "Some files were not added",
-          "Only PDF, Markdown, text, JPEG, PNG, WebP, and GIF files are supported.",
+          "Only PDF, Word, Markdown, text, JPEG, PNG, WebP, and GIF files are supported.",
         );
       }
       const placeable = supportedFiles.filter(({ folder }) =>
@@ -1869,7 +1870,7 @@ export function DocumentsCard({
           </div>
           <input
             ref={fileInput}
-            accept=".pdf,.txt,.md,.gif,.jpeg,.jpg,.png,.webp"
+            accept=".pdf,.docx,.txt,.md,.gif,.jpeg,.jpg,.png,.webp"
             className="hidden"
             multiple
             onChange={(event) => {
@@ -2908,6 +2909,7 @@ function formatKind(mimeType: string | null | undefined): string {
   if (subtype === "markdown") return "MD";
   if (subtype === "plain") return "TXT";
   if (subtype === "jpeg") return "JPG";
+  if (subtype.endsWith("wordprocessingml.document")) return "DOCX";
 
   return subtype.toUpperCase();
 }

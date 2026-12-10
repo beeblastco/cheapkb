@@ -144,6 +144,7 @@ function DocumentDetails({
     ...pending,
   };
   const fileUrl = typeof data?.fileUrl === "string" ? data.fileUrl : null;
+  const textUrl = typeof data?.textUrl === "string" ? data.textUrl : null;
   const title = shown.title || documentId;
   const shownTags = shown.tags ?? [];
   const editable =
@@ -233,7 +234,9 @@ function DocumentDetails({
         // blur pass through to the backdrop, which closes the sheet as before.
         <div className="pointer-events-none flex min-h-0 justify-center p-6 max-sm:max-h-[45%] max-sm:shrink-0 sm:absolute sm:inset-y-0 sm:right-full sm:w-[calc(100vw-100%)]">
           <FilePreview
+            failed={shown.status === "FAILED"}
             mimeType={shown.mimeType ?? ""}
+            textUrl={textUrl}
             title={title}
             url={fileUrl}
           />

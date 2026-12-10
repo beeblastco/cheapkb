@@ -41,6 +41,7 @@ const DISPATCH_LEASE_MS = 60 * 1000;
 const INVOCATION_MS = 60 * 1000;
 const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "image/gif",
   "image/jpeg",
   "image/png",

@@ -1,0 +1,195 @@
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { mockClient } from "aws-sdk-client-mock";
+import { strToU8, zipSync } from "fflate";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { handler as parse } from "../functions/parse/index";
+import { sqsEvent } from "./helpers/events";
+
+const dynamoMock = mockClient(DynamoDBDocumentClient);
+const s3Mock = mockClient(S3Client);
+const sqsMock = mockClient(SQSClient);
+
+const DOCX =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const W =
+  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+// A Dutch Word file: the heading style id is localized, its name is not.
+const STYLES = `<w:styles ${W}><w:style w:type="paragraph" w:styleId="Kop1"><w:name w:val="heading 1"/></w:style></w:styles>`;
+const COMMENTS = `<w:comments ${W}><w:comment w:id="7"><w:p><w:r><w:annotationRef/></w:r><w:r><w:t>Codes: MOT</w:t></w:r></w:p><w:p><w:r><w:t>Memo: trigger</w:t></w:r></w:p></w:comment></w:comments>`;
+const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document ${W}><w:body>
+<w:p><w:pPr><w:pStyle w:val="Kop1"/><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Interview 1</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">I felt </w:t></w:r><w:del><w:r><w:delText>very </w:delText></w:r></w:del><w:r><w:t>sluggish &amp; guilty.</w:t></w:r><w:r><w:commentReference w:id="7"/></w:r><w:r><w:commentReference w:id="7"/></w:r><w:r><w:t xml:space="preserve"> Then 007 rides, it&#8217;s COVID</w:t><w:noBreakHyphen/><w:t>19.</w:t></w:r></w:p>
+<w:p/>
+<w:p><w:r><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">Motivated </w:t></w:r><w:r><w:rPr/><w:lastRenderedPageBreak/></w:r><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">by guilt </w:t></w:r><w:r><w:t xml:space="preserve">then </w:t></w:r><w:r><w:rPr><w:highlight w:val="darkYellow"/></w:rPr><w:t>habit</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="c5e0b3"/></w:rPr><w:t xml:space="preserve">Coded </w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t>passage</w:t></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:r><w:rPr><w:highlight w:val="cyan"/><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t>both</w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:rPr><w:t xml:space="preserve"> plain</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:pPr><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t xml:space="preserve">Whole </w:t></w:r><w:r><w:t xml:space="preserve">mixed </w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t xml:space="preserve">paragraph</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:pPr><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t xml:space="preserve">Ends </w:t></w:r><w:r><w:t xml:space="preserve">plain</w:t></w:r></w:p>
+<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:pPrChange><w:pPr><w:pStyle w:val="Kop1"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>No longer a list or heading</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="-1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Broken level</w:t></w:r></w:p>
+<mc:AlternateContent><mc:Choice Requires="wps"><w:p><w:r><w:t>Chosen</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>Fallback copy</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>
+<w:del><w:p><w:r><w:t>Deleted paragraph</w:t></w:r></w:p></w:del>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Example</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free \\| easy</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Any class</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:trPr><w:del w:id="8" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr><w:tc><w:p><w:r><w:t>Deleted row</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:tcPr><w:p><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="C5E0B3"/></w:rPr><w:t>Kept</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:cellDel w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:tcPr><w:p><w:r><w:t>Deleted cell</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/></w:pPr><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:sectPr/></w:body></w:document>`;
+
+function parseRecord(): ReturnType<typeof sqsEvent> {
+  return sqsEvent(
+    "parse-docx",
+    JSON.stringify({
+      documentId: "doc-1",
+      sourceKey: "raw/doc-1/transcript.docx",
+      mimeType: DOCX,
+    }),
+  );
+}
+
+function storeSource(bytes: Uint8Array): void {
+  s3Mock.on(GetObjectCommand).resolves({
+    Body: { transformToByteArray: async () => bytes } as any,
+  });
+}
+
+/** Rewrites a one-file zip so its local and central headers both say the file unzips to 1 byte. */
+function zipClaimingOneByte(zip: Uint8Array): Uint8Array {
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  view.setUint32(22, 1, true);
+  view.setUint32(view.getUint32(zip.length - 6, true) + 24, 1, true);
+
+  return zip;
+}
+
+describe("parse stage for Word files", () => {
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    dynamoMock.on(UpdateCommand).resolves({});
+    s3Mock.on(PutObjectCommand).resolves({});
+    sqsMock.on(SendMessageCommand).resolves({});
+  });
+
+  it("indexes a Word file as Markdown with its comments inline", async () => {
+    storeSource(
+      zipSync({
+        "[Content_Types].xml": strToU8("<Types/>"),
+        "word/comments.xml": strToU8(COMMENTS),
+        "word/document.xml": strToU8(DOCUMENT),
+        "word/styles.xml": strToU8(STYLES),
+      }),
+    );
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    const markdown = [
+      "# Interview 1",
+      "I felt sluggish & guilty. [Comment: Codes: MOT Memo: trigger] Then 007 rides, it’s COVID-19.",
+      "Plain [Highlight yellow: Motivated by guilt] then [Highlight dark yellow: habit]",
+      "[Shading #C5E0B3: Coded passage] and [Highlight cyan: both] plain",
+      "[Shading #C5E0B3: Whole mixed paragraph]",
+      "[Shading #C5E0B3: Ends plain]",
+      "Before\nboxed",
+      "No longer a list or heading",
+      "  - Nested point",
+      "- Broken level",
+      "Chosen",
+      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |\n| [Shading #C5E0B3: Kept] |\n| [Shading #FFE599: Odd span] |",
+    ].join("\n\n");
+    const puts = s3Mock
+      .commandCalls(PutObjectCommand)
+      .map((call) => call.args[0].input);
+    expect(puts[0]).toMatchObject({
+      Key: "parsed/doc-1/v1/document.md",
+      Body: markdown,
+      ContentType: "text/markdown; charset=utf-8",
+    });
+    expect(puts[1].Key).toBe("parsed/doc-1/v1/pages.json");
+    expect(JSON.parse(String(puts[1].Body))).toMatchObject({
+      parserVersion: "docx-v1",
+      pageCount: 1,
+      pages: [{ pageNumber: 1, text: markdown }],
+    });
+    expect(
+      JSON.parse(
+        String(
+          sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody,
+        ),
+      ),
+    ).toEqual({
+      stage: "chunk",
+      documentId: "doc-1",
+      parsedKey: "parsed/doc-1/v1/pages.json",
+    });
+  });
+
+  it.each([
+    [
+      "a zip with no word/document.xml",
+      zipSync({ "word/styles.xml": strToU8(STYLES) }),
+      /^Could not read Word document: no document body$/,
+    ],
+    [
+      "XML nested deeper than the parser allows",
+      zipSync({ "word/document.xml": strToU8("<w:sdt>".repeat(200)) }),
+      /^Could not read Word document: Maximum nested tags exceeded$/,
+    ],
+    [
+      "an XML error that repeats the file, stored short",
+      zipSync({
+        "word/document.xml": strToU8(
+          `<!DOCTYPE d [<!NOTATION ${"x".repeat(500_000)}>]>`,
+        ),
+      }),
+      /^Could not read Word document: .{1,470}$/s,
+    ],
+    [
+      "a zip with more parts than any Word file",
+      zipSync({
+        ...Object.fromEntries(
+          Array.from({ length: 10_001 }, (_, i) => [
+            `media/${i}`,
+            new Uint8Array(0),
+          ]),
+        ),
+        "word/document.xml": strToU8(DOCUMENT),
+      }),
+      /^Word document has more than 10000 parts$/,
+    ],
+    [
+      "XML over the 10 MB limit, even when the zip says it is 1 byte",
+      zipClaimingOneByte(
+        zipSync(
+          { "word/document.xml": new Uint8Array(10 * 1024 * 1024 + 1) },
+          { level: 1 },
+        ),
+      ),
+      /^Word document exceeds the 10 MB text limit$/,
+    ],
+  ])("fails %s without a retry", async (_, bytes, message) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    storeSource(bytes);
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
+    const failure = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
+      .find((values) => values[":s"] === "FAILED");
+    expect(failure?.[":e"]).toMatch(message);
+  });
+});

@@ -11,6 +11,7 @@ import {
   extractUserId,
   isOwnedInScope,
   getDocument,
+  hasParsedText,
   listDocumentChunkItems,
 } from "../utils";
 
@@ -22,6 +23,8 @@ const StorageBucketName = process.env.STORAGE_BUCKET_NAME!;
 const FILE_URL_WINDOW_SECONDS = 300;
 // An UPLOADED document's file has not landed yet, and a deleting one's is going.
 const NO_FILE_STATUSES = new Set(["DELETING", "UPLOADED"]);
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 // The upload's allowed types, which the browser renders as themselves. Files stored before
 // that list, HTML included, read as plain text.
 const INLINE_MIME_TYPES = new Set([
@@ -35,7 +38,7 @@ const INLINE_MIME_TYPES = new Set([
 ]);
 
 /** GET /documents/{id}: returns one owned document and its chunk statuses; with ?file=1,
- * also a short-lived link to its stored file that the web app previews. */
+ * also a short-lived link to its stored file, and for a Word file to its Markdown, for the web preview. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
     userId: string;
@@ -65,29 +68,23 @@ export async function handler(
   }
 
   const mimeType = doc.mimeType ?? "";
-  const windowMs = FILE_URL_WINDOW_SECONDS * 1000;
-  // A large document's chunk rows span several 1 MB query pages; signing does not wait on them.
-  const [chunkItems, fileUrl] = await Promise.all([
-    listDocumentChunkItems(documentId, dynamo, TableName),
-    // Only the web preview asks, so agents polling get_document never carry a file link.
+  // Only the web preview asks, so agents polling get_document never carry a file link.
+  const fileKey =
     event.queryStringParameters?.file === "1" &&
-    doc.sourceKey &&
     !NO_FILE_STATUSES.has(doc.status)
-      ? getSignedUrl(
-          s3,
-          new GetObjectCommand({
-            Bucket: StorageBucketName,
-            Key: doc.sourceKey,
-            ResponseCacheControl: `private, max-age=${FILE_URL_WINDOW_SECONDS}`,
-            ResponseContentDisposition: "inline",
-            ResponseContentType: INLINE_MIME_TYPES.has(mimeType)
-              ? mimeType
-              : "text/plain; charset=utf-8",
-          }),
-          {
-            expiresIn: 2 * FILE_URL_WINDOW_SECONDS,
-            signingDate: new Date(Math.floor(Date.now() / windowMs) * windowMs),
-          },
+      ? doc.sourceKey
+      : undefined;
+  // A large document's chunk rows span several 1 MB query pages; signing does not wait on them.
+  const [chunkItems, fileUrl, textUrl] = await Promise.all([
+    listDocumentChunkItems(documentId, dynamo, TableName),
+    fileKey ? signFileLink(fileKey, mimeType) : null,
+    // The preview shows a Word file as the Markdown the parse stage indexed, once it exists.
+    fileKey &&
+    mimeType === DOCX_MIME_TYPE &&
+    hasParsedText(doc.status, doc.failedStep)
+      ? signFileLink(
+          `parsed/${documentId}/v1/document.md`,
+          "text/plain; charset=utf-8",
         )
       : null,
   ]);
@@ -120,6 +117,33 @@ export async function handler(
       })),
       chunkCount: chunkItems.length,
       fileUrl: fileUrl,
+      textUrl: textUrl,
     }),
   };
+}
+
+/** Signs a short-lived link to a stored object. A Word file downloads, the inline types keep
+ * their type, and anything else reads as plain text, so a stored HTML file never runs. */
+async function signFileLink(key: string, mimeType: string): Promise<string> {
+  const windowMs = FILE_URL_WINDOW_SECONDS * 1000;
+  const isDocx = mimeType === DOCX_MIME_TYPE;
+
+  return getSignedUrl(
+    s3,
+    new GetObjectCommand({
+      Bucket: StorageBucketName,
+      Key: key,
+      ResponseCacheControl: `private, max-age=${FILE_URL_WINDOW_SECONDS}`,
+      ResponseContentDisposition: isDocx ? "attachment" : "inline",
+      ResponseContentType:
+        INLINE_MIME_TYPES.has(mimeType) || isDocx
+          ? mimeType
+          : "text/plain; charset=utf-8",
+    }),
+    {
+      expiresIn: 2 * FILE_URL_WINDOW_SECONDS,
+      // Signed at the window's start, so a reopen within it gets the same URL and cached file.
+      signingDate: new Date(Math.floor(Date.now() / windowMs) * windowMs),
+    },
+  );
 }

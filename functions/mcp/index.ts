@@ -46,6 +46,7 @@ const AccountsTableName = process.env.ACCOUNTS_TABLE_NAME!;
 const BASE64 = /^[A-Za-z0-9+/\s]+={0,2}\s*$/;
 const MIME_TYPES = [
   "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "image/gif",
   "image/jpeg",
   "image/png",
@@ -683,12 +684,12 @@ function registerWriteTools(
     {
       title: "Add document",
       description:
-        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF and images as base64. Up to about 4 MB per file; use create_upload for larger files. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
+        "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF, Word (.docx) and images as base64. Up to about 4 MB per file; use create_upload for larger files. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
       inputSchema: z.object({
         ...DOCUMENT_FIELDS,
         content: z
           .string()
-          .describe("UTF-8 text for text/*, base64 for PDF and images"),
+          .describe("UTF-8 text for text/*, base64 for PDF, Word and images"),
       }),
       // A file with the same name and type in the same folder replaces the old one.
       annotations: DESTRUCTIVE,

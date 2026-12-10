@@ -22,6 +22,8 @@ import type { Document } from "../functions/types";
 import { apiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const DOCX =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 describe("document read APIs", () => {
   beforeEach(() => {
@@ -411,7 +413,75 @@ describe("document read APIs", () => {
       expect(fileUrl.searchParams.get("response-content-type")).toBe(
         "text/plain; charset=utf-8",
       );
+      expect(body.textUrl).toBeNull();
     });
+
+    it("downloads a Word file and previews the Markdown it was indexed as", async () => {
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          status: "EMBEDDED",
+          sourceKey: "raw/doc-1/codebook.docx",
+          mimeType: DOCX,
+        },
+      });
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+      const response = await getDocument(
+        apiEvent({
+          pathParameters: { id: "doc-1" },
+          queryStringParameters: { file: "1" },
+        }),
+      );
+      const body = JSON.parse(response.body!);
+
+      const fileUrl = new URL(body.fileUrl);
+      expect(fileUrl.pathname).toBe("/raw/doc-1/codebook.docx");
+      expect(fileUrl.searchParams.get("response-content-disposition")).toBe(
+        "attachment",
+      );
+      expect(fileUrl.searchParams.get("response-content-type")).toBe(DOCX);
+      const textUrl = new URL(body.textUrl);
+      expect(textUrl.pathname).toBe("/parsed/doc-1/v1/document.md");
+      expect(textUrl.searchParams.get("response-content-type")).toBe(
+        "text/plain; charset=utf-8",
+      );
+    });
+
+    it.each([
+      ["while it is parsing", "PARSING", undefined, false],
+      ["when parsing failed", "FAILED", "PARSING", false],
+      ["when only embedding failed", "FAILED", "EMBEDDING", true],
+    ])(
+      "links a Word file's Markdown only once it is parsed: %s",
+      async (_, status, failedStep, linked) => {
+        dynamoMock.on(GetCommand).resolves({
+          Item: {
+            pk: "DOC#doc-1",
+            sk: "META",
+            userId: "owner",
+            status: status,
+            failedStep: failedStep,
+            sourceKey: "raw/doc-1/codebook.docx",
+            mimeType: DOCX,
+          },
+        });
+        dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+        const response = await getDocument(
+          apiEvent({
+            pathParameters: { id: "doc-1" },
+            queryStringParameters: { file: "1" },
+          }),
+        );
+        const body = JSON.parse(response.body!);
+
+        expect(body.fileUrl).toEqual(expect.any(String));
+        expect(body.textUrl).toEqual(linked ? expect.any(String) : null);
+      },
+    );
 
     it.each([
       ["a request that did not ask for it", "EMBEDDED", undefined],
