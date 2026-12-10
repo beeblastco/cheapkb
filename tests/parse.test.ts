@@ -1,0 +1,141 @@
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { mockClient } from "aws-sdk-client-mock";
+import { strToU8, zipSync } from "fflate";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { handler as parse } from "../functions/parse/index";
+import { sqsEvent } from "./helpers/events";
+
+const dynamoMock = mockClient(DynamoDBDocumentClient);
+const s3Mock = mockClient(S3Client);
+const sqsMock = mockClient(SQSClient);
+
+const DOCX =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const W =
+  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+// A Dutch Word file: the heading style id is localized, its name is not.
+const STYLES = `<w:styles ${W}><w:style w:type="paragraph" w:styleId="Kop1"><w:name w:val="heading 1"/></w:style></w:styles>`;
+const COMMENTS = `<w:comments ${W}><w:comment w:id="7"><w:p><w:r><w:annotationRef/></w:r><w:r><w:t>Codes: MOT</w:t></w:r></w:p><w:p><w:r><w:t>Memo: trigger</w:t></w:r></w:p></w:comment></w:comments>`;
+const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document ${W}><w:body>
+<w:p><w:pPr><w:pStyle w:val="Kop1"/><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Interview 1</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">I felt </w:t></w:r><w:del><w:r><w:delText>very </w:delText></w:r></w:del><w:r><w:t>sluggish &amp; guilty.</w:t></w:r><w:r><w:commentReference w:id="7"/></w:r><w:r><w:t xml:space="preserve"> Then 007 rides.</w:t></w:r></w:p>
+<w:p/>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:sectPr/></w:body></w:document>`;
+
+function parseRecord(): ReturnType<typeof sqsEvent> {
+  return sqsEvent(
+    "parse-docx",
+    JSON.stringify({
+      documentId: "doc-1",
+      sourceKey: "raw/doc-1/transcript.docx",
+      mimeType: DOCX,
+    }),
+  );
+}
+
+function storeSource(bytes: Uint8Array): void {
+  s3Mock.on(GetObjectCommand).resolves({
+    Body: { transformToByteArray: async () => bytes } as any,
+  });
+}
+
+describe("parse stage for Word files", () => {
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    dynamoMock.on(UpdateCommand).resolves({});
+    s3Mock.on(PutObjectCommand).resolves({});
+    sqsMock.on(SendMessageCommand).resolves({});
+  });
+
+  it("indexes a Word file as Markdown with its comments inline", async () => {
+    storeSource(
+      zipSync({
+        "[Content_Types].xml": strToU8("<Types/>"),
+        "word/comments.xml": strToU8(COMMENTS),
+        "word/document.xml": strToU8(DOCUMENT),
+        "word/styles.xml": strToU8(STYLES),
+      }),
+    );
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    const markdown = [
+      "# Interview 1",
+      "I felt sluggish & guilty. [Comment: Codes: MOT Memo: trigger] Then 007 rides.",
+      "  - Nested point",
+      "| Code | Definition |\n| --- | --- |\n| AUT | In control \\| free of pace |",
+    ].join("\n\n");
+    const puts = s3Mock
+      .commandCalls(PutObjectCommand)
+      .map((call) => call.args[0].input);
+    expect(puts[0]).toMatchObject({
+      Key: "parsed/doc-1/v1/document.md",
+      Body: markdown,
+      ContentType: "text/markdown; charset=utf-8",
+    });
+    expect(puts[1].Key).toBe("parsed/doc-1/v1/pages.json");
+    expect(JSON.parse(String(puts[1].Body))).toMatchObject({
+      parserVersion: "docx-v1",
+      pageCount: 1,
+      pages: [{ pageNumber: 1, text: markdown }],
+    });
+    expect(
+      JSON.parse(
+        String(
+          sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody,
+        ),
+      ),
+    ).toEqual({
+      stage: "chunk",
+      documentId: "doc-1",
+      parsedKey: "parsed/doc-1/v1/pages.json",
+    });
+  });
+
+  it.each([
+    [
+      "bytes that are not a zip",
+      strToU8("plain text named .docx"),
+      /^Could not read Word document: /,
+    ],
+    [
+      "a zip with no document body",
+      zipSync({ "word/styles.xml": strToU8(STYLES) }),
+      /^Could not read Word document: no document body$/,
+    ],
+    [
+      "XML over the 25 MB limit, refused before it is unzipped",
+      zipSync(
+        { "word/document.xml": new Uint8Array(25 * 1024 * 1024 + 1) },
+        { level: 1 },
+      ),
+      /^Word document exceeds the 25 MB text limit$/,
+    ],
+  ])("fails %s without a retry", async (_, bytes, message) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    storeSource(bytes);
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
+    const failure = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
+      .find((values) => values[":s"] === "FAILED");
+    expect(failure?.[":e"]).toMatch(message);
+  });
+});

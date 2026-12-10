@@ -8,14 +8,16 @@ const TEXT_PREVIEW_BYTES = 1024 * 1024;
 // Pages start drawing this far before they scroll into view.
 const PAGE_MARGIN = "1200px 0px";
 
-/** Shows a stored file from its signed link: every PDF page, an image, Markdown or text.
- * DocumentDialog places it beside the details sheet. */
+/** Shows a stored file from its signed link: every PDF page, an image, Markdown or text, or a
+ * Word file as its indexed Markdown from textUrl. DocumentDialog places it beside the details sheet. */
 export function FilePreview({
   mimeType,
+  textUrl,
   title,
   url,
 }: {
   mimeType: string;
+  textUrl: string | null;
   title: string;
   url: string;
 }): React.JSX.Element {
@@ -45,6 +47,8 @@ export function FilePreview({
             referrerPolicy="no-referrer"
             src={url}
           />
+        ) : textUrl ? (
+          <TextFile markdown={false} url={textUrl} />
         ) : (
           <TextFile markdown={mimeType === "text/markdown"} url={url} />
         )}

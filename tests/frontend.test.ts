@@ -826,6 +826,9 @@ describe("frontend", () => {
       expect(getFileMimeType({ name: "report.pdf", type: "" } as File)).toBe(
         "application/pdf",
       );
+      expect(getFileMimeType({ name: "Codebook.DOCX", type: "" } as File)).toBe(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      );
       expect(getFileMimeType({ name: "photo.JPG", type: "" } as File)).toBe(
         "image/jpeg",
       );

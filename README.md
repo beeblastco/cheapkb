@@ -10,7 +10,7 @@ API: https://api.cheapkb.beeblast.co/v1
 
 ## Features
 
-- Upload PDF, Markdown, text, JPEG, PNG, WebP, and GIF files
+- Upload PDF, Word (.docx), Markdown, text, JPEG, PNG, WebP, and GIF files
 - Search with natural language, an image, or combined text and image
 - Filter results by document metadata
 - Track processing status, usage, and plan allowance

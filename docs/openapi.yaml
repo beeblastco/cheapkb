@@ -155,7 +155,7 @@ paths:
         - name: file
           in: query
           required: false
-          description: Pass 1 to include fileUrl
+          description: Pass 1 to include fileUrl, and textUrl for a Word file
           schema: { type: string, enum: ["1"] }
       responses:
         "200":
@@ -759,6 +759,7 @@ components:
           enum:
             [
               application/pdf,
+              application/vnd.openxmlformats-officedocument.wordprocessingml.document,
               image/gif,
               image/jpeg,
               image/png,
@@ -1064,7 +1065,11 @@ components:
         fileUrl:
           type: string
           nullable: true
-          description: Link to the stored file, valid 5 to 10 minutes, only when the request passes file=1. PDF, images, plain text and Markdown keep their type; anything else is served as plain text. Null otherwise, before the file lands, while the document is being deleted, or with no stored file.
+          description: Link to the stored file, valid 5 to 10 minutes, only when the request passes file=1. PDF, images, plain text and Markdown keep their type; a Word file downloads; anything else is served as plain text. Null otherwise, before the file lands, while the document is being deleted, or with no stored file.
+        textUrl:
+          type: string
+          nullable: true
+          description: For a Word file, a link to the Markdown it was indexed as, served as plain text, under the same conditions as fileUrl. It answers 404 until parsing finishes. Null for every other type.
 
     ChunkSummary:
       type: object

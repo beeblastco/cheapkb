@@ -148,6 +148,43 @@ describe("document read APIs", () => {
       expect(fileUrl.searchParams.get("response-content-type")).toBe(
         "text/plain; charset=utf-8",
       );
+      expect(body.textUrl).toBeNull();
+    });
+
+    it("downloads a Word file and previews the Markdown it was indexed as", async () => {
+      const docx =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          status: "EMBEDDED",
+          sourceKey: "raw/doc-1/codebook.docx",
+          mimeType: docx,
+        },
+      });
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+      const response = await getDocument(
+        apiEvent({
+          pathParameters: { id: "doc-1" },
+          queryStringParameters: { file: "1" },
+        }),
+      );
+      const body = JSON.parse(response.body!);
+
+      const fileUrl = new URL(body.fileUrl);
+      expect(fileUrl.pathname).toBe("/raw/doc-1/codebook.docx");
+      expect(fileUrl.searchParams.get("response-content-disposition")).toBe(
+        "attachment",
+      );
+      expect(fileUrl.searchParams.get("response-content-type")).toBe(docx);
+      const textUrl = new URL(body.textUrl);
+      expect(textUrl.pathname).toBe("/parsed/doc-1/v1/document.md");
+      expect(textUrl.searchParams.get("response-content-type")).toBe(
+        "text/plain; charset=utf-8",
+      );
     });
 
     it.each([
