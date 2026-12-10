@@ -1,9 +1,13 @@
 import {
+  ActionSheet,
   DeleteFolderDialog,
-  type FolderAction,
-  FolderNameDialog,
-  FolderPanel,
+  FolderSheet,
   FolderTree,
+  type Naming,
+  targetName,
+  type TreeActions,
+  type TreeFile,
+  type TreeTarget,
 } from "@/components/Folders";
 import { TagBadge } from "@/components/TagBadge";
 import { TagPicker } from "@/components/TagPicker";
@@ -22,6 +26,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyDescription,
@@ -63,7 +73,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useMoveDrag } from "@/hooks/use-move-drag";
+import { startHold, useMoveDrag } from "@/hooks/use-move-drag";
 import { useNowMinute } from "@/hooks/use-now-minute";
 import type { TagVocabulary } from "@/hooks/use-tags";
 import {
@@ -78,6 +88,7 @@ import {
   isActiveStatus,
   MAX_PROCESSING_DOCUMENTS,
   moveToFolder,
+  renameDocument,
   uploadDocument,
   validateUploadFile,
   writePendingDocuments,
@@ -86,13 +97,21 @@ import {
   folderCounts,
   folderName,
   folderPaths,
+  isListed,
   isValidFolderPath,
   parentOf,
   placedIn,
+  validateFolderName,
   withAncestors,
 } from "@/lib/folders";
 import { posthog } from "@/lib/posthog";
-import type { Document, Tag, TagColor, UploadQueueItem } from "@/lib/types";
+import type {
+  Document,
+  FolderSummary,
+  Tag,
+  TagColor,
+  UploadQueueItem,
+} from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
@@ -121,14 +140,17 @@ import {
   ArrowUp,
   Ellipsis,
   FilePlus2,
+  FolderPlus,
   FolderUp,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
   Trash2,
   X,
 } from "lucide-react";
 import {
+  Fragment,
   memo,
   startTransition,
   useCallback,
@@ -142,6 +164,8 @@ import { flushSync } from "react-dom";
 
 // Rows mount 50 at a time; scrolling near the end mounts the next 50.
 const PAGE_SIZE = 50;
+// The API's cap on a document title, as the details sheet keeps it.
+const MAX_TITLE_LENGTH = 200;
 // More tags than this collapse into a "+N" badge that lists the rest on hover.
 const VISIBLE_TAGS = 3;
 // One tooltip and one delete dialog serve every row through detached triggers,
@@ -238,8 +262,6 @@ const MemoDocumentRow = memo(DocumentRow);
 const MemoUploadRow = memo(UploadRow);
 // The folder views skip a render when only the search, selection or rows changed.
 const MemoDeleteFolderDialog = memo(DeleteFolderDialog);
-const MemoFolderNameDialog = memo(FolderNameDialog);
-const MemoFolderPanel = memo(FolderPanel);
 const MemoFolderTree = memo(FolderTree);
 
 type DocumentTableRow =
@@ -258,8 +280,13 @@ export function DocumentsCard({
   accountMenu,
   documents,
   folders,
+  loadAll,
   loading,
+  loadMore,
+  pages,
+  summaries,
   token,
+  unlist,
   setDocuments,
   setFolders,
   loadDocuments,
@@ -273,10 +300,18 @@ export function DocumentsCard({
 }: {
   accountMenu: React.ReactNode;
   documents: Document[];
-  // The empty folders the API lists; folders with documents come from the documents.
+  // Every folder the API lists; loaded documents add theirs.
   folders: string[];
+  loadAll: (folder: string) => Promise<void>;
   loading: boolean;
+  loadMore: (folder: string) => Promise<boolean>;
+  // Each listed folder's next page cursor, or null once it has every document.
+  pages: Record<string, string | null>;
+  // Every folder's counts from the API, which knows documents not loaded yet.
+  summaries: FolderSummary[];
   token: string;
+  // Called as a folder moves in under a path, which may then be missing documents.
+  unlist: (path: string) => void;
   setDocuments: React.Dispatch<React.SetStateAction<Document[]>>;
   setFolders: React.Dispatch<React.SetStateAction<string[]>>;
   loadDocuments: (showLoading?: boolean) => Promise<void>;
@@ -322,12 +357,18 @@ export function DocumentsCard({
   // The folder the table lists, with everything under it; "" is every document.
   const [openFolder, setOpenFolder] = useState("");
   const [expanded, setExpanded] = useState<string[]>([]);
-  const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [naming, setNaming] = useState<Naming | null>(null);
+  // The folder whose delete confirm is open.
+  const [deleting, setDeleting] = useState<string | null>(null);
+  // Below lg the tree sits in a sheet; picking is what a Move from it will move.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [picking, setPicking] = useState<TreeTarget | null>(null);
+  // The row a touch hold opened the actions sheet for.
+  const [held, setHeld] = useState<TreeTarget | null>(null);
   // The folder that just took a move, which glows once.
   const [landedFolder, setLandedFolder] = useState<string | null>(null);
-  // Documents cut with ⌘X, waiting for ⌘V in another folder.
-  const [cut, setCut] = useState<string[]>([]);
+  // Documents or a folder cut with ⌘X, waiting for ⌘V in another folder.
+  const [cut, setCut] = useState<MovePayload | null>(null);
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
@@ -344,6 +385,8 @@ export function DocumentsCard({
     new Map<Promise<void>, { from: string; to: string }>(),
   );
   const syncingRef = useRef(false);
+  // What the load-more row does when it comes into view; set by the latest render.
+  const showMore = useRef((): void => {});
 
   useEffect(() => {
     documentsRef.current = documents;
@@ -375,20 +418,14 @@ export function DocumentsCard({
     [notify],
   );
 
-  // Mounts the next 50 rows when the "Loading more" row nears the bottom of the table's
-  // scroll area, or of the page when the table is short enough not to scroll itself.
+  // Mounts the next 50 rows, or loads the next page once all are mounted, when the "Loading
+  // more" row nears the bottom of the table's scroll area, or of the page when it does not scroll.
   const observeLoadMore = useCallback(
     (row: HTMLTableRowElement): (() => void) => {
       const container = row.closest("[data-slot=table-container]");
       const observer = new IntersectionObserver(
         ([entry]) => {
-          if (!entry.isIntersecting) return;
-          startTransition(() =>
-            setPagination((current) => ({
-              ...current,
-              pageSize: current.pageSize + PAGE_SIZE,
-            })),
-          );
+          if (entry.isIntersecting) showMore.current();
         },
         {
           root:
@@ -574,14 +611,77 @@ export function DocumentsCard({
     () => (folderKey ? folderKey.split("\n") : []),
     [folderKey],
   );
-  const countsKey = useMemo(
-    () => JSON.stringify([...folderCounts(documents, stagedFolders)]),
-    [documents, stagedFolders],
+  const summaryByPath = useMemo(
+    () => new Map(summaries.map((summary) => [summary.path, summary])),
+    [summaries],
   );
+  const localCounts = useMemo(() => folderCounts(documents, []), [documents]);
+  // Until a folder is loaded, the API's count stands in for what has yet to load.
+  const countsKey = useMemo(() => {
+    const staged = folderCounts([], stagedFolders);
+    const paths = new Set([
+      ...localCounts.keys(),
+      ...summaryByPath.keys(),
+      ...staged.keys(),
+    ]);
+    return JSON.stringify(
+      [...paths].map((path) => {
+        const local = localCounts.get(path) ?? 0;
+        const listed = isListed(pages, path)
+          ? local
+          : Math.max(local, summaryByPath.get(path)?.count ?? 0);
+        return [path, listed + (staged.get(path) ?? 0)];
+      }),
+    );
+  }, [localCounts, pages, stagedFolders, summaryByPath]);
   const counts = useMemo(
     () => new Map<string, number>(JSON.parse(countsKey)),
     [countsKey],
   );
+  // The tree's files: loaded documents not being deleted, by folder, in name order. Keyed by
+  // what the tree shows, so a poll that only changes a status renders no tree.
+  const filesKey = useMemo(
+    () =>
+      JSON.stringify(
+        documents
+          .filter((document) => document.status !== "DELETING")
+          .map((document) => [
+            placedIn(document),
+            document.documentId,
+            document.title || document.documentId,
+          ]),
+      ),
+    [documents],
+  );
+  const files = useMemo(() => {
+    const byFolder = new Map<string, TreeFile[]>();
+    const listed: [string, string, string][] = JSON.parse(filesKey);
+    for (const [folder, documentId, title] of listed) {
+      const file = { documentId: documentId, folder: folder, title: title };
+      const list = byFolder.get(folder);
+      if (list) list.push(file);
+      else byFolder.set(folder, [file]);
+    }
+    for (const list of byFolder.values()) {
+      list.sort((a, b) => (a.title ?? "").localeCompare(b.title ?? ""));
+    }
+    return byFolder;
+  }, [filesKey]);
+  // How many documents directly in each folder have yet to load.
+  const more = useMemo(() => {
+    const left = new Map<string, number>();
+    for (const summary of summaries) {
+      if (isListed(pages, summary.path)) continue;
+      const count = summary.files - (files.get(summary.path)?.length ?? 0);
+      if (count > 0) left.set(summary.path, count);
+    }
+    return left;
+  }, [files, pages, summaries]);
+  // The open folder has every document once its listing ends or all the API counts are here.
+  const openSummary = summaryByPath.get(openFolder);
+  const openComplete =
+    isListed(pages, openFolder) ||
+    (localCounts.get(openFolder) ?? 0) >= (openSummary?.count ?? 0);
   // The open folder lists everything under it, as search and agent keys do.
   const allRows = useMemo<DocumentTableRow[]>(
     () => [
@@ -607,15 +707,24 @@ export function DocumentsCard({
       processing: 0,
       ready: 0,
     };
+    // A folder still loading counts its documents from the API; a search loads them all first.
+    const fromApi = !search && !openComplete ? openSummary : undefined;
     for (const row of allRows) {
+      if (fromApi && row.kind === "document") continue;
       if (getSearchValue(row).includes(search)) {
         counts.all += 1;
         counts[statusBucket(row)] += 1;
       }
     }
+    if (fromApi) {
+      counts.all += fromApi.count;
+      counts.indexed += fromApi.indexed;
+      counts.failed += fromApi.failed;
+      counts.processing += fromApi.count - fromApi.indexed - fromApi.failed;
+    }
 
     return counts;
-  }, [allRows, deferredQuery]);
+  }, [allRows, deferredQuery, openComplete, openSummary]);
   const tableData = useMemo(
     () =>
       statusFilter === "all"
@@ -647,9 +756,11 @@ export function DocumentsCard({
     },
     onRowSelectionChange: setRowSelection,
     // Polling alone keeps the loaded rows and the scroll position.
+    // A sort loads the rest of the folder, so its first rows are the true first.
     onSortingChange: (updater): void => {
       setSorting(updater);
       startOver();
+      void loadAll(openFolderRef.current);
     },
     state: {
       globalFilter: deferredQuery,
@@ -660,7 +771,6 @@ export function DocumentsCard({
   });
   const totalCount = table.getFilteredRowModel().rows.length;
   const visible = table.getRowModel().rows;
-  const hasMore = visible.length < totalCount;
   // Only loaded rows that can still be selected count, so a row a poll moves out of view, or
   // a file mid-upload, is never deleted.
   const selectedRows = visible.filter(
@@ -687,6 +797,8 @@ export function DocumentsCard({
   ).length;
   // The first fetch says so instead of showing "0 documents" before it lands.
   const firstLoad = loading && !documents.length && !items.length;
+  // More rows wait to mount, or more documents wait to load once the first page is in.
+  const hasMore = !firstLoad && (visible.length < totalCount || !openComplete);
   const {
     drag,
     startDrag,
@@ -694,7 +806,7 @@ export function DocumentsCard({
   } = useMoveDrag<MovePayload>(endMove, liftMove);
   // Rows being dragged or cut dim until they land or the move is dropped.
   const dimmed = new Set([
-    ...cut,
+    ...(cut && "documentIds" in cut ? cut.documentIds : []),
     ...(drag && "documentIds" in drag.payload ? drag.payload.documentIds : []),
   ]);
 
@@ -702,7 +814,23 @@ export function DocumentsCard({
     selectedIdsRef.current = selectedDocumentIds;
   });
 
+  useEffect(() => {
+    showMore.current = () => {
+      if (visible.length >= totalCount) {
+        void loadMore(openFolder);
+        return;
+      }
+      startTransition(() =>
+        setPagination((current) => ({
+          ...current,
+          pageSize: current.pageSize + PAGE_SIZE,
+        })),
+      );
+    };
+  });
+
   // ⌘X cuts the selected documents and ⌘V moves them into the open folder; Escape drops the cut.
+  // In the tree, ⌘X and ⌘V work on the focused row instead.
   useEffect(() => {
     function key(event: KeyboardEvent): void {
       const target = event.target as Element | null;
@@ -714,17 +842,18 @@ export function DocumentsCard({
       ) {
         return;
       }
-      if (event.key === "Escape" && cut.length) return setCut([]);
+      if (event.key === "Escape" && cut) return setCut(null);
+      if (target?.closest("[role=tree]")) return;
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
       if (key === "x" && selectedIdsRef.current.length) {
         event.preventDefault();
-        setCut(selectedIdsRef.current);
+        setCut({ documentIds: selectedIdsRef.current });
       }
-      if (key === "v" && cut.length) {
+      if (key === "v" && cut) {
         event.preventDefault();
-        setCut([]);
-        void moveDocuments(cut, openFolderRef.current);
+        setCut(null);
+        endMove(cut, openFolderRef.current);
       }
     }
     // Captured, since a row's checkbox stops its keys from bubbling to the row.
@@ -732,9 +861,22 @@ export function DocumentsCard({
     return () => window.removeEventListener("keydown", key, { capture: true });
   });
 
-  // Drags the selection when the row is in it, or else just that row.
+  // Drags the selection when the row is in it, or else just that row; a held finger opens the
+  // row's actions instead.
   const beginRowDrag = useCallback(
-    (event: React.PointerEvent, held: Document): void => {
+    (
+      event: React.PointerEvent,
+      held: TreeFile & { movingTo?: string | null },
+    ): void => {
+      if (event.pointerType === "touch") {
+        const shown = {
+          documentId: held.documentId,
+          folder: held.movingTo ?? held.folder ?? "",
+          title: held.title,
+        };
+        startHold(event, () => setHeld({ document: shown }));
+        return;
+      }
       const selected = selectedIdsRef.current;
       const documentIds = selected.includes(held.documentId)
         ? selected
@@ -760,7 +902,7 @@ export function DocumentsCard({
   const expandFolder = useCallback((path: string, expand: boolean): void => {
     setExpanded((current) =>
       expand
-        ? [...current, path]
+        ? withExpanded(current, [path])
         : current.filter((open) => !open.startsWith(path)),
     );
   }, []);
@@ -774,21 +916,31 @@ export function DocumentsCard({
 
   // The folder views get stable callbacks that run the latest render's handlers.
   const folderHandlers = useRef({
-    addFolder: addFolder,
-    moveFolder: moveFolder,
+    deleteTarget: deleteTarget,
+    dragTarget: dragTarget,
+    nameTarget: nameTarget,
     openFolderAt: openFolderAt,
+    openTarget: openTarget,
+    paste: paste,
     removeFolder: removeFolder,
+    startListing: startListing,
+    submitName: submitName,
   });
   useEffect(() => {
     folderHandlers.current = {
-      addFolder: addFolder,
-      moveFolder: moveFolder,
+      deleteTarget: deleteTarget,
+      dragTarget: dragTarget,
+      nameTarget: nameTarget,
       openFolderAt: openFolderAt,
+      openTarget: openTarget,
+      paste: paste,
       removeFolder: removeFolder,
+      startListing: startListing,
+      submitName: submitName,
     };
   });
 
-  const closeFolderAction = useCallback((): void => setFolderAction(null), []);
+  const closeDelete = useCallback((): void => setDeleting(null), []);
 
   const confirmDeleteFolder = useCallback(
     (path: string): void => {
@@ -797,34 +949,46 @@ export function DocumentsCard({
     [folderHandlers],
   );
 
-  // The panel closes for the dialog it opens.
-  const panelAction = useCallback((action: FolderAction): void => {
-    setPanelOpen(false);
-    setFolderAction(action);
-  }, []);
-
   const openAt = useCallback(
     (path: string): void => folderHandlers.current.openFolderAt(path),
     [folderHandlers],
   );
 
-  // A drag keeps the panel up until it drops.
-  const changePanelOpen = useCallback(
+  // A drag keeps the sheet up until it drops; closing it ends a Move's pick.
+  const changeSheetOpen = useCallback(
     (next: boolean): void => {
-      if (!drag) setPanelOpen(next);
+      if (drag) return;
+      setSheetOpen(next);
+      if (!next) setPicking(null);
     },
     [drag],
   );
 
-  const submitFolderName = useCallback(
-    (path: string): void => {
-      if (folderAction?.kind === "rename") {
-        void folderHandlers.current.moveFolder(folderAction.path, path);
-      } else {
-        folderHandlers.current.addFolder(path);
-      }
-    },
-    [folderAction, folderHandlers],
+  const treeActions = useMemo<TreeActions>(
+    () => ({
+      delete: (target) => folderHandlers.current.deleteTarget(target),
+      cut: (target) =>
+        setCut(
+          "path" in target
+            ? { from: target.path }
+            : { documentIds: [target.document.documentId] },
+        ),
+      drag: (event, target) => folderHandlers.current.dragTarget(event, target),
+      // Opening a folder by its arrow starts its listing, so its files load.
+      expand: (path, expand) => {
+        expandFolder(path, expand);
+        if (expand) folderHandlers.current.startListing(path);
+      },
+      hold: setHeld,
+      loadMore: (path) => {
+        void loadMore(path);
+      },
+      name: (next) => folderHandlers.current.nameTarget(next),
+      open: (target) => folderHandlers.current.openTarget(target),
+      paste: (path) => folderHandlers.current.paste(path),
+      submitName: (next, name) => folderHandlers.current.submitName(next, name),
+    }),
+    [expandFolder, folderHandlers, loadMore],
   );
 
   // A tap outside the open row actions closes them, unless it lands in a popup layer
@@ -848,7 +1012,9 @@ export function DocumentsCard({
    * away with a notice when the API refuses it. */
   function addFolder(path: string): void {
     setFolders((current) => [...current, path]);
-    setExpanded((current) => [...current, ...withAncestors(parentOf(path))]);
+    setExpanded((current) =>
+      withExpanded(current, withAncestors(parentOf(path))),
+    );
     setLandedFolder(path);
     // The reload replaces a poll that left before the folder existed and would hide it.
     createFolder(token, path)
@@ -859,10 +1025,39 @@ export function DocumentsCard({
       });
   }
 
+  /** Asks before deleting from the tree: a folder through its confirm, a document through the
+   * row's. */
+  function deleteTarget(target: TreeTarget): void {
+    if ("path" in target) setDeleting(target.path);
+    else DELETE_DIALOG.openWithPayload(target.document.documentId);
+  }
+
+  /** Starts a mouse drag of a tree row: a folder with everything in it, or one document. */
+  function dragTarget(event: React.PointerEvent, target: TreeTarget): void {
+    if ("path" in target) beginFolderDrag(event, target.path);
+    else beginRowDrag(event, target.document);
+  }
+
+  /** Opens or closes the tree's name box, opening the folders above it so it shows, and the
+   * sheet below lg, where the tree lives. */
+  function nameTarget(next: Naming | null): void {
+    setNaming(next);
+    if (!next) return;
+    const folder =
+      next.kind === "new"
+        ? next.parent
+        : next.kind === "rename"
+          ? parentOf(next.path)
+          : (next.document.folder ?? "");
+    setExpanded((current) => withExpanded(current, withAncestors(folder)));
+    if (window.matchMedia("(width < 64rem)").matches) setSheetOpen(true);
+  }
+
   /** Deletes a folder with everything in it, from its delete confirm. It leaves the tree at
    * once and its documents show Deleting until the next poll drops them. */
   async function removeFolder(path: string): Promise<void> {
-    setFolderAction(null);
+    setDeleting(null);
+    setNaming(null);
     if (openFolder.startsWith(path)) setOpenFolder(parentOf(path));
     const foldersBefore = folders;
     setFolders((current) =>
@@ -1181,7 +1376,7 @@ export function DocumentsCard({
 
   /** Moves a drop onto a folder: documents into it, or a dragged folder under it. */
   function endMove(payload: MovePayload, folder: string | null): void {
-    setPanelOpen(false);
+    setSheetOpen(false);
     if (folder === null) return;
     if ("documentIds" in payload) {
       void moveDocuments(payload.documentIds, folder);
@@ -1193,10 +1388,9 @@ export function DocumentsCard({
     void moveFolder(payload.from, to);
   }
 
-  /** Below lg there is no tree, so lifting a row raises the folder panel as drop targets: under
-   * the thumb on touch, below the folder button with a mouse. */
+  /** Below lg the tree sits in a sheet, so lifting a row raises it as drop targets. */
   function liftMove(): void {
-    if (window.matchMedia("(width < 64rem)").matches) setPanelOpen(true);
+    if (window.matchMedia("(width < 64rem)").matches) setSheetOpen(true);
   }
 
   /** Moves documents into a folder. They show Moving and the folder glows at once; the rows
@@ -1275,11 +1469,11 @@ export function DocumentsCard({
     );
     setFolders((current) => current.map(rebase));
     setOpenFolder(rebase);
-    setExpanded((current) => [
-      ...current.map(rebase),
-      ...withAncestors(parentOf(to)),
-    ]);
+    setExpanded((current) =>
+      withExpanded(current.map(rebase), withAncestors(parentOf(to))),
+    );
     setLandedFolder(to);
+    unlist(to);
     const move = moveToFolder(token, { from: from }, to);
     movingFoldersRef.current.set(move, { from: from, to: to });
     try {
@@ -1308,25 +1502,123 @@ export function DocumentsCard({
     }
   }
 
-  /** Opens a folder in the table and shows it in the tree; a new folder starts from the top. */
+  /** Opens a folder in the table and shows it in the tree; a new folder starts from the top.
+   * A folder never listed and not all loaded starts its own listing, newest first. */
   function openFolderAt(path: string): void {
     setOpenFolder(path);
-    setExpanded((current) => [...current, ...withAncestors(parentOf(path))]);
-    setPanelOpen(false);
+    setExpanded((current) =>
+      withExpanded(current, withAncestors(parentOf(path))),
+    );
+    setSheetOpen(false);
     startOver();
+    startListing(path);
   }
 
-  /** Search input handler. */
+  /** Moves what ⌘X cut into a folder. */
+  function paste(path: string): void {
+    if (!cut) return;
+    setCut(null);
+    endMove(cut, path);
+  }
+
+  /** Starts a folder's own listing, newest first, when it was never listed and not all loaded. */
+  function startListing(path: string): void {
+    const loaded = localCounts.get(path) ?? 0;
+    if (!(path in pages) && loaded < (summaryByPath.get(path)?.count ?? 0)) {
+      void loadMore(path);
+    }
+  }
+
+  /** Opens a tree row: a folder in the table, expanded, or a document's details. While a Move
+   * picks its folder, a folder takes the move instead. */
+  function openTarget(target: TreeTarget): void {
+    if (picking) {
+      if (!("path" in target)) return;
+      endMove(
+        "document" in picking
+          ? { documentIds: [picking.document.documentId] }
+          : { from: picking.path },
+        target.path,
+      );
+      setPicking(null);
+      return;
+    }
+    if ("document" in target) {
+      setSheetOpen(false);
+      onView(target.document.documentId);
+      return;
+    }
+    openFolderAt(target.path);
+    setExpanded((current) => withExpanded(current, [target.path]));
+  }
+
+  /** Renames a document from the tree. The new title shows at once and goes back when the API
+   * refuses it. */
+  async function renameFile(document: TreeFile, title: string): Promise<void> {
+    const rename = (to: string | null | undefined, updatedAt?: string): void =>
+      setDocuments((current) =>
+        current.map((candidate) =>
+          candidate.documentId === document.documentId
+            ? {
+                ...candidate,
+                title: to,
+                updatedAt: updatedAt ?? candidate.updatedAt,
+              }
+            : candidate,
+        ),
+      );
+    rename(title);
+    try {
+      const saved = await renameDocument(token, document.documentId, title);
+      rename(saved.title, saved.updatedAt);
+    } catch (error) {
+      rename(document.title);
+      notify("Couldn't rename", (error as Error).message);
+    }
+  }
+
+  /** Saves a name typed in the tree and returns why it is refused, or "" once taken. */
+  function submitName(next: Naming, name: string): string {
+    const trimmed = name.trim();
+    if (next.kind === "file") {
+      if (!trimmed) return "Enter a name.";
+      if (trimmed.length > MAX_TITLE_LENGTH) {
+        return `Up to ${MAX_TITLE_LENGTH} characters.`;
+      }
+      setNaming(null);
+      void renameFile(next.document, trimmed);
+      return "";
+    }
+    const invalid = validateFolderName(name);
+    if (invalid) return invalid;
+    const parent = next.kind === "new" ? next.parent : parentOf(next.path);
+    const path = `${parent}${trimmed}/`;
+    if (next.kind === "rename" && path === next.path) {
+      setNaming(null);
+      return "";
+    }
+    if (folderList.includes(path)) return `${trimmed} is already here.`;
+    if (!isValidFolderPath(path)) return "The whole path is too long.";
+    setNaming(null);
+    if (next.kind === "new") addFolder(path);
+    else void moveFolder(next.path, path);
+
+    return "";
+  }
+
+  /** Search input handler. A search loads the rest of the folder, so it misses nothing. */
   function changeQuery(next: string): void {
     setQuery(next);
     setSearchOpen(true);
     startOver();
+    if (next.trim()) void loadAll(openFolderRef.current);
   }
 
-  /** Status tab handler. */
+  /** Status tab handler. A filter loads the rest of the folder, so it misses nothing. */
   function changeStatusFilter(next: StatusFilter): void {
     setStatusFilter(next);
     startOver();
+    if (next !== "all") void loadAll(openFolderRef.current);
   }
 
   /** Closes the empty phone search and hands keyboard focus back to its icon. */
@@ -1408,18 +1700,6 @@ export function DocumentsCard({
             {/* Search and actions share a line; on phones search is an icon until tapped. On touch
                 phones and tablets the line is a bar at the bottom, under the thumbs. */}
             <div className="flex grow flex-wrap items-center gap-2 max-xl:order-2 max-xl:basis-full thumb:fixed thumb:inset-x-0 thumb:bottom-0 thumb:z-20 thumb:flex-nowrap thumb:border-t thumb:bg-card thumb:px-3 thumb:pt-2 thumb:pb-safe">
-              {/* Below lg the tree is a button whose panel opens above it. */}
-              <MemoFolderPanel
-                counts={counts}
-                current={openFolder}
-                dragging={Boolean(drag)}
-                dropTarget={dropTarget}
-                folders={folderList}
-                onAction={panelAction}
-                onOpen={openAt}
-                onOpenChange={changePanelOpen}
-                open={panelOpen}
-              />
               {searchOpen ? null : (
                 <Button
                   ref={searchButton}
@@ -1432,6 +1712,30 @@ export function DocumentsCard({
                   <Search />
                 </Button>
               )}
+              {/* Below lg the tree is a button whose sheet rises from the bottom. */}
+              <FolderSheet
+                current={openFolder}
+                onOpenChange={changeSheetOpen}
+                open={sheetOpen}
+                title={picking ? `Move ${targetName(picking)} to` : "Folders"}
+              >
+                <MemoFolderTree
+                  actions={treeActions}
+                  counts={counts}
+                  dropTarget={dropTarget}
+                  expanded={expanded}
+                  files={files}
+                  folders={folderList}
+                  hint="No folders yet"
+                  landed={landedFolder}
+                  loading={!summaries.length}
+                  menu={false}
+                  more={more}
+                  naming={naming}
+                  open={openFolder}
+                  pick={picking !== null}
+                />
+              </FolderSheet>
               <InputGroup
                 className={
                   searchOpen
@@ -1496,32 +1800,6 @@ export function DocumentsCard({
                     {selectedCount}
                   </AlertDialogTrigger>
                 ) : null}
-                <Button
-                  disabled={syncing || deletingSelected}
-                  onClick={() => fileInput.current?.click()}
-                  variant="outline"
-                >
-                  <FilePlus2 data-icon="inline-start" />
-                  {/* A selection, an open search or Sync on a phone takes the label's room. */}
-                  <span
-                    className={
-                      searchOpen || selectedCount || readyCount || syncing
-                        ? "max-sm:sr-only"
-                        : undefined
-                    }
-                  >
-                    Add files
-                  </span>
-                </Button>
-                <Button
-                  disabled={syncing || deletingSelected}
-                  onClick={() => folderInput.current?.click()}
-                  variant="outline"
-                >
-                  <FolderUp data-icon="inline-start" />
-                  {/* On a phone it shows the icon only, so the buttons keep one line. */}
-                  <span className="max-sm:sr-only">Add folder</span>
-                </Button>
                 {readyCount || syncing ? (
                   <Button
                     disabled={syncing || deletingSelected}
@@ -1534,6 +1812,54 @@ export function DocumentsCard({
                     {syncing ? syncLeft : readyCount}
                   </Button>
                 ) : null}
+                {/* Last on the line, so on touch it sits under the right thumb. */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        className="cursor-pointer"
+                        disabled={syncing || deletingSelected}
+                        variant={readyCount || syncing ? "outline" : "default"}
+                      />
+                    }
+                  >
+                    <Plus data-icon="inline-start" />
+                    <span
+                      className={
+                        searchOpen || selectedCount
+                          ? "max-sm:sr-only"
+                          : undefined
+                      }
+                    >
+                      Add
+                    </span>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      className="cursor-pointer"
+                      onClick={() => fileInput.current?.click()}
+                    >
+                      <FilePlus2 />
+                      Add files
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="cursor-pointer"
+                      onClick={() => folderInput.current?.click()}
+                    >
+                      <FolderUp />
+                      Add folder
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="cursor-pointer"
+                      onClick={() =>
+                        nameTarget({ kind: "new", parent: openFolder })
+                      }
+                    >
+                      <FolderPlus />
+                      New folder
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </div>
             {/* Last in the toolbar, so tab order ends on it; until it all fits one line (xl), flex
@@ -1573,160 +1899,199 @@ export function DocumentsCard({
         {/* Keeps the last rows clear of the bottom bar on touch phones and tablets. */}
         <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col thumb:mb-bar">
           <div className="flex min-h-0 min-w-0 flex-1 gap-2">
-            <MemoFolderTree
-              counts={counts}
-              dropTarget={dropTarget}
-              expanded={expanded}
-              folders={folderList}
-              landed={landedFolder}
-              onAction={setFolderAction}
-              onExpand={expandFolder}
-              onOpen={openAt}
-              onStartDrag={beginFolderDrag}
-              open={openFolder}
-            />
-            <div
-              ref={tableArea}
-              className="min-h-0 min-w-0 flex-1 overflow-hidden *:data-[slot=table-container]:h-full"
-            >
-              {/* Document stays pinned left while the other columns scroll, taking the width left:
-                128px at 320px, 152px on touch phones, 248px on touch tablets, 288px with a mouse. */}
-              <Table className="max-[22.5rem]:min-w-286 min-w-292 table-fixed sm:min-w-316">
-                <TableHeader className="sticky top-0 z-10">
-                  <TableRow>
-                    <SortableHead
-                      column={table.getColumn("title")!}
-                      label="Document"
-                      pinned
+            <nav className="flex w-60 shrink-0 flex-col border-r pr-2 max-lg:hidden">
+              <MemoFolderTree
+                actions={treeActions}
+                counts={counts}
+                dropTarget={dropTarget}
+                expanded={expanded}
+                files={files}
+                folders={folderList}
+                hint="Right-click to add a folder"
+                landed={landedFolder}
+                loading={!summaries.length}
+                menu
+                more={more}
+                naming={naming}
+                open={openFolder}
+                pick={false}
+              />
+            </nav>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {/* Where the table is; each step opens that folder and takes drops. */}
+              <div className="flex min-w-0 items-center overflow-x-auto text-muted-foreground">
+                {withAncestors(openFolder).map((path) => (
+                  <Fragment key={path}>
+                    {parentOf(path) ? <span>/</span> : null}
+                    <Button
+                      aria-current={path === openFolder || undefined}
+                      className="shrink-0 cursor-pointer"
+                      data-drop-folder={path}
+                      onClick={() => openAt(path)}
+                      size="xs"
+                      variant={
+                        dropTarget === path
+                          ? "default"
+                          : path === openFolder
+                            ? "secondary"
+                            : "ghost"
+                      }
                     >
-                      <Checkbox
-                        aria-label="Select loaded documents"
-                        checked={table.getIsAllPageRowsSelected()}
-                        disabled={!hasSelectablePageRows}
-                        indeterminate={
-                          table.getIsSomePageRowsSelected() &&
-                          !table.getIsAllPageRowsSelected()
-                        }
-                        // Unchecking clears every selection, including rows that turned unselectable.
-                        onCheckedChange={(checked) =>
-                          checked
-                            ? table.toggleAllPageRowsSelected(true)
-                            : setRowSelection({})
-                        }
+                      {path ? folderName(path) : "/"}
+                    </Button>
+                  </Fragment>
+                ))}
+                <span className="ml-auto shrink-0 tabular-nums">
+                  {counts.get(openFolder) ?? 0}{" "}
+                  {counts.get(openFolder) === 1 ? "document" : "documents"}
+                </span>
+              </div>
+              <div
+                ref={tableArea}
+                className="min-h-0 min-w-0 flex-1 overflow-hidden *:data-[slot=table-container]:h-full"
+              >
+                {/* Document stays pinned left while the other columns scroll, taking the width left:
+                128px at 320px, 152px on touch phones, 248px on touch tablets, 288px with a mouse. */}
+                <Table className="max-[22.5rem]:min-w-286 min-w-292 table-fixed sm:min-w-316">
+                  <TableHeader className="sticky top-0 z-10">
+                    <TableRow>
+                      <SortableHead
+                        column={table.getColumn("title")!}
+                        label="Document"
+                        pinned
+                      >
+                        <Checkbox
+                          aria-label="Select loaded documents"
+                          checked={table.getIsAllPageRowsSelected()}
+                          disabled={!hasSelectablePageRows}
+                          indeterminate={
+                            table.getIsSomePageRowsSelected() &&
+                            !table.getIsAllPageRowsSelected()
+                          }
+                          // Unchecking clears every selection, including rows that turned unselectable.
+                          onCheckedChange={(checked) =>
+                            checked
+                              ? table.toggleAllPageRowsSelected(true)
+                              : setRowSelection({})
+                          }
+                        />
+                      </SortableHead>
+                      <SortableHead
+                        className="w-24"
+                        column={table.getColumn("status")!}
+                        label="Status"
                       />
-                    </SortableHead>
-                    <SortableHead
-                      className="w-24"
-                      column={table.getColumn("status")!}
-                      label="Status"
-                    />
-                    <TableHead className="w-16">Type</TableHead>
-                    <TableHead className="w-24">Size</TableHead>
-                    <TableHead className="w-20">Chunks</TableHead>
-                    <TableHead className="w-64">Tags</TableHead>
-                    <TableHead className="w-40">Authors</TableHead>
-                    <SortableHead
-                      className="w-28"
-                      column={table.getColumn("createdAt")!}
-                      label="Uploaded"
-                    />
-                    <SortableHead
-                      className="w-28"
-                      column={table.getColumn("updatedAt")!}
-                      label="Modified"
-                    />
-                    <TableHead data-pin="end">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {firstLoad ? (
-                    <TableRow>
-                      <TableCell colSpan={10}>
-                        <div className="sticky left-2 w-fit text-muted-foreground">
-                          Loading documents
-                        </div>
-                      </TableCell>
+                      <TableHead className="w-16">Type</TableHead>
+                      <TableHead className="w-24">Size</TableHead>
+                      <TableHead className="w-20">Chunks</TableHead>
+                      <TableHead className="w-64">Tags</TableHead>
+                      <TableHead className="w-40">Authors</TableHead>
+                      <SortableHead
+                        className="w-28"
+                        column={table.getColumn("createdAt")!}
+                        label="Uploaded"
+                      />
+                      <SortableHead
+                        className="w-28"
+                        column={table.getColumn("updatedAt")!}
+                        label="Modified"
+                      />
+                      <TableHead data-pin="end">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
                     </TableRow>
-                  ) : visible.length ? (
-                    visible.map((row) => {
-                      const { original } = row;
-                      return original.kind === "upload" ? (
-                        <MemoUploadRow
-                          actionsOpen={actionsRowId === row.id}
-                          colorOf={colorOf}
-                          item={original.item}
-                          key={row.id}
-                          path={original.item.folder.slice(openFolder.length)}
-                          onEdit={setSelectedItemId}
-                          onRemove={removeItem}
-                          onCloseActions={closeActions}
-                          onSelectedChange={selectRow}
-                          onToggleActions={toggleActions}
-                          rowId={row.id}
-                          selected={row.getIsSelected() && row.getCanSelect()}
-                        />
-                      ) : (
-                        <MemoDocumentRow
-                          actionsOpen={actionsRowId === row.id}
-                          colorOf={colorOf}
-                          dimmed={dimmed.has(original.document.documentId)}
-                          document={original.document}
-                          key={row.id}
-                          onDragStart={beginRowDrag}
-                          path={placedIn(original.document).slice(
-                            openFolder.length,
-                          )}
-                          onReindex={onReindex}
-                          onCloseActions={closeActions}
-                          onSelectedChange={selectRow}
-                          onToggleActions={toggleActions}
-                          onView={onView}
-                          rowId={row.id}
-                          selected={row.getIsSelected() && row.getCanSelect()}
-                        />
-                      );
-                    })
-                  ) : (
-                    <TableRow>
-                      <TableCell colSpan={10}>
-                        {/* Centered in the visible width, not across every scrolled column. */}
-                        <div className="sticky left-2 w-[calc(100cqw-1rem)]">
-                          <Empty>
-                            <EmptyHeader>
-                              <EmptyTitle>
-                                {filtering
-                                  ? "No matching documents"
-                                  : openFolder
-                                    ? `No documents in ${folderName(openFolder)}`
-                                    : "No documents"}
-                              </EmptyTitle>
-                              <EmptyDescription>
-                                {filtering
-                                  ? "Try a different search or filter."
-                                  : openFolder
-                                    ? "Drop documents, images or folders here to add them to this folder."
-                                    : "Drop documents, images or folders anywhere on this page."}
-                              </EmptyDescription>
-                            </EmptyHeader>
-                          </Empty>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {hasMore ? (
-                    // Keyed by the row count, so each load re-arms the observer.
-                    <TableRow key={pagination.pageSize} ref={observeLoadMore}>
-                      <TableCell colSpan={10}>
-                        <div className="sticky left-2 w-fit text-muted-foreground">
-                          Loading more
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {firstLoad ? (
+                      <TableRow>
+                        <TableCell colSpan={10}>
+                          <div className="sticky left-2 w-fit text-muted-foreground">
+                            Loading documents
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ) : visible.length ? (
+                      visible.map((row) => {
+                        const { original } = row;
+                        return original.kind === "upload" ? (
+                          <MemoUploadRow
+                            actionsOpen={actionsRowId === row.id}
+                            colorOf={colorOf}
+                            item={original.item}
+                            key={row.id}
+                            path={original.item.folder.slice(openFolder.length)}
+                            onEdit={setSelectedItemId}
+                            onRemove={removeItem}
+                            onCloseActions={closeActions}
+                            onSelectedChange={selectRow}
+                            onToggleActions={toggleActions}
+                            rowId={row.id}
+                            selected={row.getIsSelected() && row.getCanSelect()}
+                          />
+                        ) : (
+                          <MemoDocumentRow
+                            actionsOpen={actionsRowId === row.id}
+                            colorOf={colorOf}
+                            dimmed={dimmed.has(original.document.documentId)}
+                            document={original.document}
+                            key={row.id}
+                            onDragStart={beginRowDrag}
+                            path={placedIn(original.document).slice(
+                              openFolder.length,
+                            )}
+                            onReindex={onReindex}
+                            onCloseActions={closeActions}
+                            onSelectedChange={selectRow}
+                            onToggleActions={toggleActions}
+                            onView={onView}
+                            rowId={row.id}
+                            selected={row.getIsSelected() && row.getCanSelect()}
+                          />
+                        );
+                      })
+                    ) : (
+                      <TableRow>
+                        <TableCell colSpan={10}>
+                          {/* Centered in the visible width, not across every scrolled column. */}
+                          <div className="sticky left-2 w-[calc(100cqw-1rem)]">
+                            <Empty>
+                              <EmptyHeader>
+                                <EmptyTitle>
+                                  {filtering
+                                    ? "No matching documents"
+                                    : openFolder
+                                      ? `No documents in ${folderName(openFolder)}`
+                                      : "No documents"}
+                                </EmptyTitle>
+                                <EmptyDescription>
+                                  {filtering
+                                    ? "Try a different search or filter."
+                                    : openFolder
+                                      ? "Drop documents, images or folders here to add them to this folder."
+                                      : "Drop documents, images or folders anywhere on this page."}
+                                </EmptyDescription>
+                              </EmptyHeader>
+                            </Empty>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {hasMore ? (
+                      // Keyed by the row and document counts, so each mount or load re-arms the observer.
+                      <TableRow
+                        key={`${pagination.pageSize}-${totalCount}-${pages[openFolder]}`}
+                        ref={observeLoadMore}
+                      >
+                        <TableCell colSpan={10}>
+                          <div className="sticky left-2 w-fit text-muted-foreground">
+                            Loading more
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
+                  </TableBody>
+                </Table>
+              </div>
             </div>
           </div>
         </CardContent>
@@ -1740,18 +2105,23 @@ export function DocumentsCard({
         </div>
       ) : null}
 
-      <MemoFolderNameDialog
-        action={folderAction}
-        folders={folderList}
-        onClose={closeFolderAction}
-        onSubmit={submitFolderName}
+      <MemoDeleteFolderDialog
+        counts={counts}
+        onClose={closeDelete}
+        onConfirm={confirmDeleteFolder}
+        path={deleting}
       />
 
-      <MemoDeleteFolderDialog
-        action={folderAction}
-        counts={counts}
-        onClose={closeFolderAction}
-        onConfirm={confirmDeleteFolder}
+      <ActionSheet
+        onClose={() => setHeld(null)}
+        onDelete={deleteTarget}
+        onMove={(target) => {
+          setPicking(target);
+          setSheetOpen(true);
+        }}
+        onName={nameTarget}
+        onOpen={openTarget}
+        target={held}
       />
 
       <Tooltip handle={ROW_TOOLTIP}>
@@ -2570,6 +2940,15 @@ function getSearchValue(row: DocumentTableRow): string {
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
+}
+
+/** Adds paths to the expanded folders, keeping the same array when all are there already. */
+function withExpanded(current: string[], paths: string[]): string[] {
+  const added = paths.filter(
+    (path, index) => !current.includes(path) && paths.indexOf(path) === index,
+  );
+
+  return added.length ? [...current, ...added] : current;
 }
 
 /** Reads a picked folder into files with the folders they sat in, from each file's path under

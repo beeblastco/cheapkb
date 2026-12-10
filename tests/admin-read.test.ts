@@ -1,4 +1,5 @@
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
@@ -9,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // Real signing needs a bucket, a region and any credentials; nothing is sent.
 vi.hoisted(() => {
   process.env.STORAGE_BUCKET_NAME = "storage-bucket";
+  process.env.TABLE_NAME = "meta";
   process.env.AWS_REGION = "us-east-1";
   process.env.AWS_ACCESS_KEY_ID = "test-key";
   process.env.AWS_SECRET_ACCESS_KEY = "test-secret";
@@ -16,6 +18,7 @@ vi.hoisted(() => {
 
 import { handler as getDocument } from "../functions/admin/get";
 import { handler as listDocuments } from "../functions/admin/list";
+import type { Document } from "../functions/types";
 import { apiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -73,6 +76,266 @@ describe("document read APIs", () => {
           },
         ],
       });
+    });
+  });
+
+  describe("GET /documents pages", () => {
+    it("returns a cursor from the last document and resumes on the owner's partition", async () => {
+      dynamoMock.on(QueryCommand).resolves({
+        Items: [
+          row("doc-1", "", "2026-03-02T00:00:00.000Z"),
+          row("doc-2", "", "2026-03-01T00:00:00.000Z"),
+        ],
+        LastEvaluatedKey: { pk: "DOC#doc-2" },
+      });
+
+      const first = await listDocuments(
+        apiEvent({ queryStringParameters: { limit: "2" } }),
+      );
+      const { cursor, documents } = JSON.parse(first.body!);
+      await listDocuments(
+        apiEvent({ queryStringParameters: { limit: "2", cursor: cursor } }),
+      );
+
+      expect(documents.map((doc: Document) => doc.documentId)).toEqual([
+        "doc-1",
+        "doc-2",
+      ]);
+      const [, resumed] = dynamoMock.commandCalls(QueryCommand);
+      expect(resumed.args[0].input).toMatchObject({
+        Limit: 2,
+        ExclusiveStartKey: {
+          gsi2pk: "USER#owner",
+          gsi2sk: "2026-03-01T00:00:00.000Z",
+          pk: "DOC#doc-2",
+          sk: "META",
+        },
+      });
+    });
+
+    it("reads on through index pages until a folder's page is full", async () => {
+      dynamoMock
+        .on(QueryCommand)
+        .resolvesOnce({
+          Items: [
+            row("doc-1", "a/", "2026-03-04T00:00:00.000Z"),
+            row("doc-2", "b/", "2026-03-03T00:00:00.000Z"),
+          ],
+          LastEvaluatedKey: { pk: "DOC#doc-2" },
+        })
+        .resolvesOnce({
+          Items: [
+            row("doc-3", "a/x/", "2026-03-02T00:00:00.000Z"),
+            row("doc-4", "a/", "2026-03-01T00:00:00.000Z"),
+          ],
+        });
+
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: { folder: "a/", limit: "2" } }),
+      );
+      const body = JSON.parse(response.body!);
+
+      expect(body.documents.map((doc: Document) => doc.documentId)).toEqual([
+        "doc-1",
+        "doc-3",
+      ]);
+      expect(
+        JSON.parse(Buffer.from(body.cursor, "base64url").toString()),
+      ).toEqual({ at: "2026-03-02T00:00:00.000Z", id: "doc-3" });
+      expect(dynamoMock.commandCalls(QueryCommand)[0].args[0].input.Limit).toBe(
+        undefined,
+      );
+    });
+
+    it("ends with no cursor on a short page", async () => {
+      dynamoMock.on(QueryCommand).resolves({
+        Items: [row("doc-1", "", "2026-03-01T00:00:00.000Z")],
+      });
+
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: { limit: "100" } }),
+      );
+
+      expect(JSON.parse(response.body!).cursor).toBe(null);
+    });
+
+    it.each([
+      [{ limit: "0" }],
+      [{ limit: "1001" }],
+      [{ limit: "2.5" }],
+      [{ limit: "10", cursor: "not-a-cursor" }],
+      [
+        {
+          limit: "10",
+          cursor: Buffer.from(
+            JSON.stringify({ at: "2026", id: "../x" }),
+          ).toString("base64url"),
+        },
+      ],
+      [{ since: "yesterday" }],
+    ])("refuses %o", async (query) => {
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: query }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(0);
+    });
+
+    it("keeps documents created at or after since and adds the folder counts from the same read", async () => {
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          row("doc-1", "a/", "2026-03-02T00:00:00.000Z"),
+          row("doc-2", "", "2026-02-01T00:00:00.000Z"),
+        ],
+      });
+      dynamoMock
+        .on(QueryCommand, {
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        })
+        .resolves({ Items: [] });
+
+      const response = await listDocuments(
+        apiEvent({
+          queryStringParameters: { since: "2026-03-01T00:00:00.000Z" },
+        }),
+      );
+      const body = JSON.parse(response.body!);
+
+      expect(body.documents.map((doc: Document) => doc.documentId)).toEqual([
+        "doc-1",
+      ]);
+      expect(body.summaries).toEqual([
+        { path: "", count: 2, failed: 0, files: 1, indexed: 2 },
+        { path: "a/", count: 1, failed: 0, files: 1, indexed: 1 },
+      ]);
+      expect(
+        dynamoMock.commandCalls(QueryCommand, { IndexName: "GSI2" }),
+      ).toHaveLength(1);
+    });
+
+    it("drops a page's documents a folder key's table rows place outside its folder", async () => {
+      dynamoMock.on(QueryCommand).resolves({
+        Items: [
+          row("doc-1", "team/", "2026-03-02T00:00:00.000Z"),
+          row("doc-2", "team/", "2026-03-01T00:00:00.000Z"),
+        ],
+      });
+      dynamoMock.on(BatchGetCommand).resolves({
+        Responses: {
+          meta: [
+            { ...row("doc-1", "team/", "2026-03-02T00:00:00.000Z") },
+            { ...row("doc-2", "private/", "2026-03-01T00:00:00.000Z") },
+          ],
+        },
+      });
+
+      const response = await listDocuments(
+        folderKeyEvent("team/", { folder: "team/", limit: "2" }),
+      );
+
+      expect(
+        JSON.parse(response.body!).documents.map(
+          (doc: Document) => doc.documentId,
+        ),
+      ).toEqual(["doc-1"]);
+    });
+  });
+
+  describe("GET /folders", () => {
+    it("counts each folder's documents, files and statuses, with empty folders", async () => {
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          { ...row("doc-1", "a/b/", "2026-03-04T00:00:00.000Z") },
+          {
+            ...row("doc-2", "a/", "2026-03-03T00:00:00.000Z"),
+            status: "FAILED",
+          },
+          {
+            ...row("doc-3", "a/", "2026-03-02T00:00:00.000Z"),
+            movingTo: "c/",
+          },
+          {
+            ...row("doc-4", "a/", "2026-03-01T00:00:00.000Z"),
+            status: "DELETING",
+          },
+          row("doc-5", "", "2026-02-01T00:00:00.000Z"),
+        ],
+      });
+      dynamoMock
+        .on(QueryCommand, {
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        })
+        .resolves({ Items: [{ sk: "FOLDER#empty/inner/" }] });
+
+      const response = await listDocuments(
+        apiEvent({ routeKey: "GET /folders" }),
+      );
+
+      expect(JSON.parse(response.body!).folders).toEqual([
+        { path: "", count: 4, failed: 1, files: 1, indexed: 3 },
+        { path: "a/", count: 2, failed: 1, files: 1, indexed: 1 },
+        { path: "a/b/", count: 1, failed: 0, files: 1, indexed: 1 },
+        { path: "c/", count: 1, failed: 0, files: 1, indexed: 1 },
+        { path: "empty/", count: 0, failed: 0, files: 0, indexed: 0 },
+        { path: "empty/inner/", count: 0, failed: 0, files: 0, indexed: 0 },
+      ]);
+    });
+
+    it("leaves a document moving out of the asked folder out of its counts", async () => {
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          row("doc-1", "a/", "2026-03-02T00:00:00.000Z"),
+          { ...row("doc-2", "a/", "2026-03-01T00:00:00.000Z"), movingTo: "b/" },
+        ],
+      });
+      dynamoMock
+        .on(QueryCommand, {
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        })
+        .resolves({ Items: [] });
+
+      const response = await listDocuments(
+        apiEvent({
+          routeKey: "GET /folders",
+          queryStringParameters: { folder: "a/" },
+        }),
+      );
+
+      expect(JSON.parse(response.body!).folders).toEqual([
+        { path: "a/", count: 1, failed: 0, files: 1, indexed: 1 },
+      ]);
+    });
+
+    it("summarizes only inside a folder key's folder", async () => {
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          row("doc-1", "team/", "2026-03-02T00:00:00.000Z"),
+          row("doc-2", "private/", "2026-03-01T00:00:00.000Z"),
+        ],
+      });
+      dynamoMock
+        .on(QueryCommand, {
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        })
+        .resolves({ Items: [] });
+      dynamoMock.on(BatchGetCommand).resolves({
+        Responses: {
+          meta: [row("doc-1", "team/", "2026-03-02T00:00:00.000Z")],
+        },
+      });
+
+      const inside = await listDocuments(
+        folderKeyEvent("team/", { folder: "team/" }, "GET /folders"),
+      );
+      const outside = await listDocuments(
+        folderKeyEvent("team/", {}, "GET /folders"),
+      );
+
+      expect(JSON.parse(inside.body!).folders).toEqual([
+        { path: "team/", count: 1, failed: 0, files: 1, indexed: 1 },
+      ]);
+      expect(outside.statusCode).toBe(403);
     });
   });
 
@@ -205,3 +468,33 @@ describe("document read APIs", () => {
     });
   });
 });
+
+/** An index row for the owner's embedded document in a folder, uploaded at a time. */
+function row(id: string, folder: string, at: string): Record<string, unknown> {
+  return {
+    pk: `DOC#${id}`,
+    sk: "META",
+    userId: "owner",
+    folder: folder,
+    status: "EMBEDDED",
+    createdAt: at,
+    gsi2sk: at,
+  };
+}
+
+/** A request made with an agent key limited to a folder. */
+function folderKeyEvent(
+  scope: string,
+  query: Record<string, string>,
+  routeKey = "GET /documents",
+): ReturnType<typeof apiEvent> {
+  const event = apiEvent({ queryStringParameters: query, routeKey: routeKey });
+
+  return {
+    ...event,
+    requestContext: {
+      ...event.requestContext,
+      authorizer: { lambda: { userId: "owner", folder: scope } },
+    },
+  };
+}

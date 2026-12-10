@@ -364,6 +364,34 @@ export async function uploadDocument(
   return metadata.documentId;
 }
 
+/** Adds a page of server documents to the loaded ones, newest first. Nothing else leaves, and a
+ * row marked deleting or updated more recently than the page keeps what it has. */
+export function addDocuments(
+  currentDocuments: Document[],
+  page: Document[],
+): Document[] {
+  const byId = new Map(
+    currentDocuments.map((document) => [document.documentId, document]),
+  );
+  let changed = false;
+  for (const document of page) {
+    const current = byId.get(document.documentId);
+    if (current?.status === "DELETING") continue;
+    // A page that left before a newer refresh landed must not put older data back.
+    if ((current?.updatedAt ?? "") > (document.updatedAt ?? "")) continue;
+    if (current && JSON.stringify(current) === JSON.stringify(document)) {
+      continue;
+    }
+    byId.set(document.documentId, document);
+    changed = true;
+  }
+  if (!changed) return currentDocuments;
+
+  return [...byId.values()].sort((a, b) =>
+    (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+  );
+}
+
 /** The configured API base URL without a trailing slash, read at call time. */
 export function apiUrl(): string {
   return (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
@@ -531,6 +559,8 @@ export function isActiveStatus(status: string): boolean {
 export function mergeDocuments(
   currentDocuments: Document[],
   serverDocuments: Document[],
+  // Whether the server list covers a document; one it does not cover stays as it is.
+  covers: (document: Document) => boolean = () => true,
 ): Document[] {
   const merged: Document[] = [];
   const currentById = new Map<string, Document>();
@@ -566,15 +596,7 @@ export function mergeDocuments(
       );
       continue;
     }
-    const maxAge =
-      document.status === "FAILED"
-        ? FAILED_DOCUMENT_MAX_AGE_MS
-        : PENDING_DOCUMENT_MAX_AGE_MS;
-    const isRecent = Date.now() - localUpdatedAt < maxAge;
-    if (
-      isRecent &&
-      (document.status === "FAILED" || isActiveStatus(document.status))
-    ) {
+    if (keepsLocal(document, covers(document), localUpdatedAt)) {
       merged.push(document);
     }
   }
@@ -739,6 +761,25 @@ async function sha256Hex(file: File): Promise<string> {
 
 function cleanTitle(title: string | undefined): string {
   return title?.trim().replace(/\s+/g, " ").slice(0, 200) ?? "";
+}
+
+/** Whether a local document the server did not list stays: one outside what the list covers,
+ * or a recent upload or failure the list has yet to show. */
+function keepsLocal(
+  document: Document,
+  covered: boolean,
+  updatedAt: number,
+): boolean {
+  if (!covered) return true;
+  const maxAge =
+    document.status === "FAILED"
+      ? FAILED_DOCUMENT_MAX_AGE_MS
+      : PENDING_DOCUMENT_MAX_AGE_MS;
+
+  return (
+    Date.now() - updatedAt < maxAge &&
+    (document.status === "FAILED" || isActiveStatus(document.status))
+  );
 }
 
 /** Trims upload metadata to the upload handler's limits, so long PDF metadata

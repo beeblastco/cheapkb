@@ -9,6 +9,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import {
+  addDocuments,
   apiCall,
   getIdentity,
   getUsageSummary,
@@ -24,12 +25,21 @@ import {
   writePendingDocuments,
 } from "@/lib/client";
 import { loadPostHog, posthog } from "@/lib/posthog";
-import type { Document, ShooIdentity, UsageSummary } from "@/lib/types";
+import { isListed } from "@/lib/folders";
+import type {
+  Document,
+  FolderSummary,
+  ShooIdentity,
+  UsageSummary,
+} from "@/lib/types";
 import { LogIn } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 const NOTICE_MS = 6000;
+// Documents per page as the table and tree load more; an account holds at most MAX_DOCUMENTS.
+const PAGE_SIZE = 100;
+const MAX_DOCUMENTS = 1000;
 const POLL_MS = 3000;
 
 /** Root component: signed-out screen, or the documents workspace with its settings. */
@@ -41,6 +51,9 @@ export default function App(): React.JSX.Element {
   const [documents, setDocuments] = useState<Document[]>([]);
   // Folders made on purpose or by a rename; folders holding documents come from their paths.
   const [folders, setFolders] = useState<string[]>([]);
+  const [summaries, setSummaries] = useState<FolderSummary[]>([]);
+  // Each listed folder's next page cursor, or null once it has every document.
+  const [pages, setPages] = useState<Record<string, string | null>>({});
   const [loadingDocuments, setLoadingDocuments] = useState(false);
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(
     null,
@@ -60,6 +73,9 @@ export default function App(): React.JSX.Element {
   const noticesRef = useRef(notices);
   const documentRequest = useRef(0);
   const documentsRequest = useRef(0);
+  const foldersRequest = useRef(0);
+  const pageRequests = useRef(new Map<string, Promise<boolean>>());
+  const pagesRef = useRef(pages);
   const usageRequest = useRef(0);
   const hadInflight = useRef(false);
   const hasInflight = documents.some(
@@ -133,26 +149,71 @@ export default function App(): React.JSX.Element {
     [identity?.token, notify],
   );
 
-  // Polls and reloads can overlap; only the newest response is applied.
-  const loadDocuments = useCallback(
+  // A quiet poll keeps the same arrays, so nothing that reads them renders again.
+  const applySummaries = useCallback((next: FolderSummary[]): void => {
+    const paths = next.map((summary) => summary.path).filter(Boolean);
+    setSummaries((current) =>
+      JSON.stringify(current) === JSON.stringify(next) ? current : next,
+    );
+    setFolders((current) =>
+      current.join("\n") === paths.join("\n") ? current : paths,
+    );
+  }, []);
+
+  // The folder tree and its counts; polls and reloads overlap, so only the newest applies.
+  const loadFolders = useCallback(
+    async function load(): Promise<void> {
+      if (!identity?.token) return;
+      const requestId = foldersRequest.current + 1;
+      foldersRequest.current = requestId;
+      try {
+        const data = await request("GET", "/folders");
+        if (requestId !== foldersRequest.current) return;
+        if (Array.isArray(data.folders)) {
+          applySummaries(data.folders as FolderSummary[]);
+        }
+      } catch (error) {
+        if (requestId !== foldersRequest.current) return;
+        notify("Couldn't load folders", (error as Error).message, () => load());
+      }
+    },
+    [applySummaries, identity?.token, notify, request],
+  );
+
+  // Refreshes every loaded document: all created since the oldest one, or the first page when
+  // none are loaded yet. Polls and reloads can overlap; only the newest response is applied.
+  const loadList = useCallback(
     async function load(showLoading = false): Promise<void> {
       if (!identity?.token) return;
       const requestId = documentsRequest.current + 1;
       documentsRequest.current = requestId;
       if (showLoading) setLoadingDocuments(true);
+      const since = oldestLoaded(documentsRef.current, pagesRef.current);
       try {
-        const data = await request("GET", "/documents");
+        const data = await request(
+          "GET",
+          since
+            ? `/documents?since=${encodeURIComponent(since)}`
+            : `/documents?limit=${PAGE_SIZE}`,
+        );
         if (requestId !== documentsRequest.current) return;
+        const listed = (data.documents as Document[]) || [];
+        const cursor = typeof data.cursor === "string" ? data.cursor : null;
+        // A first page covers what is newer than its last document, or everything when it ends.
+        const from =
+          since ?? (cursor ? listed[listed.length - 1]?.createdAt : undefined);
         setDocuments((current) =>
-          mergeDocuments(current, (data.documents as Document[]) || []),
+          mergeDocuments(current, listed, (document) =>
+            from ? (document.createdAt ?? "") >= from : true,
+          ),
         );
-        const nextFolders = Array.isArray(data.folders)
-          ? (data.folders as string[])
-          : [];
-        // A quiet poll keeps the same array, so nothing that reads it renders again.
-        setFolders((current) =>
-          current.join("\n") === nextFolders.join("\n") ? current : nextFolders,
-        );
+        if (Array.isArray(data.summaries)) {
+          applySummaries(data.summaries as FolderSummary[]);
+        }
+        if (!since) {
+          pagesRef.current = { "": cursor };
+          setPages(pagesRef.current);
+        }
       } catch (error) {
         if (requestId !== documentsRequest.current) return;
         notify("Couldn't load documents", (error as Error).message, () =>
@@ -162,7 +223,78 @@ export default function App(): React.JSX.Element {
         if (requestId === documentsRequest.current) setLoadingDocuments(false);
       }
     },
-    [identity?.token, notify, request],
+    [applySummaries, identity?.token, notify, request],
+  );
+
+  // A refresh gets the folder counts with its documents. The first load asks for the tree and
+  // the first page side by side, so each shows as soon as it lands.
+  const loadDocuments = useCallback(
+    async (showLoading = false): Promise<void> => {
+      if (oldestLoaded(documentsRef.current, pagesRef.current)) {
+        await loadList(showLoading);
+        return;
+      }
+      await Promise.all([loadFolders(), loadList(showLoading)]);
+    },
+    [loadFolders, loadList],
+  );
+
+  /** Loads a folder's next page, once at a time per folder, and says whether it worked. Used
+   * as the table nears its last row, by the tree's "more" row, and for the rest of a folder. */
+  const loadMore = useCallback(
+    function more(folder: string, limit = PAGE_SIZE): Promise<boolean> {
+      const running = pageRequests.current.get(folder);
+      if (running) return running;
+      if (isListed(pagesRef.current, folder)) return Promise.resolve(true);
+      const cursor = pagesRef.current[folder];
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (folder) query.set("folder", folder);
+      if (cursor) query.set("cursor", cursor);
+      const run = request("GET", `/documents?${query}`)
+        .then((data) => {
+          const page = (data.documents as Document[]) || [];
+          setDocuments((current) => addDocuments(current, page));
+          pagesRef.current = {
+            ...pagesRef.current,
+            [folder]: typeof data.cursor === "string" ? data.cursor : null,
+          };
+          setPages(pagesRef.current);
+          return true;
+        })
+        .catch((error: Error) => {
+          notify("Couldn't load more documents", error.message, () => {
+            void more(folder, limit);
+          });
+          return false;
+        })
+        .finally(() => pageRequests.current.delete(folder));
+      pageRequests.current.set(folder, run);
+
+      return run;
+    },
+    [notify, request],
+  );
+
+  /** Forgets that the folders above a path have every document, once a folder that may not
+   * moves in under them. */
+  const unlist = useCallback((path: string): void => {
+    const kept = Object.entries(pagesRef.current).filter(
+      ([folder, cursor]) =>
+        !(folder && cursor === null && path.startsWith(folder)),
+    );
+    if (kept.length === Object.keys(pagesRef.current).length) return;
+    pagesRef.current = Object.fromEntries(kept);
+    setPages(pagesRef.current);
+  }, []);
+
+  /** Loads the rest of a folder in one request, so search, sort and filters see all of it. */
+  const loadAll = useCallback(
+    async (folder: string): Promise<void> => {
+      while (!isListed(pagesRef.current, folder)) {
+        if (!(await loadMore(folder, MAX_DOCUMENTS))) return;
+      }
+    },
+    [loadMore],
   );
 
   useEffect(() => {
@@ -210,7 +342,6 @@ export default function App(): React.JSX.Element {
   }, [identity?.token, notify]);
 
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- loads documents from the API when the session changes
     if (identity?.token) loadDocuments(true);
   }, [identity?.token, loadDocuments]);
 
@@ -443,11 +574,14 @@ export default function App(): React.JSX.Element {
       documents={documents}
       folders={folders}
       identity={identity}
+      loadAll={loadAll}
       loadDocuments={loadDocuments}
+      loadMore={loadMore}
       loadingDocument={loadingDocument}
       loadingDocuments={loadingDocuments}
       notices={notices}
       notify={notify}
+      pages={pages}
       refreshUsage={refreshUsage}
       reindexDocument={reindexDocument}
       selectedDocument={selectedDocument}
@@ -455,9 +589,26 @@ export default function App(): React.JSX.Element {
       setDocuments={setDocuments}
       setFolders={setFolders}
       showDocument={showDocument}
+      summaries={summaries}
+      unlist={unlist}
       usage={usage}
     />
   );
+}
+
+/** The oldest loaded document's upload time, which a refresh covers from, or undefined before
+ * the first list lands or when nothing is loaded. */
+function oldestLoaded(
+  documents: Document[],
+  pages: Record<string, string | null>,
+): string | undefined {
+  if (!("" in pages)) return undefined;
+  let oldest: string | undefined;
+  for (const { createdAt } of documents) {
+    if (createdAt && (!oldest || createdAt < oldest)) oldest = createdAt;
+  }
+
+  return oldest;
 }
 
 /** Signed-out screen with the Google sign-in button, shown until a token exists.

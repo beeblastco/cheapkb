@@ -44,6 +44,15 @@ export function folderPaths(
   return [...paths].sort(comparePaths);
 }
 
+/** Whether a folder has every document loaded: its own listing or one above it has ended.
+ * pages holds each listed folder's next page cursor, or null once it has every document. */
+export function isListed(
+  pages: Record<string, string | null>,
+  folder: string,
+): boolean {
+  return withAncestors(folder).some((path) => pages[path] === null);
+}
+
 /** Whether the API takes a picked or dropped path such as "a/b/" ("" for the top level).
  * Mirrors the API's rule, which counts names composed, as macOS names arrive decomposed. */
 export function isValidFolderPath(path: string): boolean {
