@@ -32,7 +32,7 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:pPrChange><w:pPr><w:pStyle w:val="Kop1"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>No longer a list or heading</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Nested point</w:t></w:r></w:p>
 <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Code</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Definition</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Example</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Any class</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>AUT</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>In control | free \\| easy</w:t></w:r></w:p><w:p><w:r><w:t>of pace</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Any class</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
@@ -83,7 +83,7 @@ describe("parse stage for Word files", () => {
       "Before\nboxed",
       "No longer a list or heading",
       "  - Nested point",
-      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free of pace | Any class |\n| Merged |  | Last |",
+      "| Code | Definition | Example |\n| --- | --- | --- |\n| AUT | In control \\| free \\\\\\| easy of pace | Any class |\n| Merged |  | Last |",
     ].join("\n\n");
     const puts = s3Mock
       .commandCalls(PutObjectCommand)

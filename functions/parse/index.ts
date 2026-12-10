@@ -514,7 +514,7 @@ function tableMarkdown(table: XmlNode, context: DocxContext): string {
       const text = inlineText(children(cell), context)
         .replace(/\s+/g, " ")
         .trim()
-        .replace(/\|/g, "\\|");
+        .replace(/[\\|]/g, "\\$&");
       // A merged cell keeps its columns, so later cells stay under their headers.
       // Word tables have at most 63 columns, so a larger span is not trusted.
       const span =
