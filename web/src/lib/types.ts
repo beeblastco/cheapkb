@@ -13,9 +13,11 @@ export type {
   UsageSummary,
 } from "../../../functions/types";
 
-export interface ShooIdentity {
+export interface Identity {
+  expiresAt: number;
   token: string;
-  userId?: string;
+  userId: string;
+  profile: UserProfile;
 }
 
 export interface UserProfile {

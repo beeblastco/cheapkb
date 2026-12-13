@@ -515,29 +515,20 @@ function buildDocuments(): Document[] {
   });
 }
 
-// A JWT-shaped Shoo identity the client accepts without a signature check, valid until 2100.
+// A stored cheapkb session the client accepts as is, valid until 2100.
 function fakeIdentity(): { key: string; value: string } {
-  const encode = (value: object): string =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-  const claims = {
-    aud: `origin:${APP_ORIGIN}`,
-    email: "perf@example.com",
-    exp: 4102444800,
-    iat: 1790000000,
-    iss: "https://shoo.dev",
-    name: "Perf User",
-    picture: "",
-    sub: "user_perf",
-  };
-  const token = `${encode({ alg: "ES256", typ: "JWT" })}.${encode(claims)}.c2lnbmF0dXJl`;
-
   return {
-    key: "shoo_identity",
+    key: "cheapkb_session",
     value: JSON.stringify({
-      expiresIn: 3600,
-      receivedAt: FIXTURE_NOW,
-      token: token,
+      token: "cks_perf.fake",
       userId: "user_perf",
+      expiresAt: 4102444800000,
+      profile: {
+        email: "perf@example.com",
+        initials: "PU",
+        name: "Perf User",
+        picture: "",
+      },
     }),
   };
 }

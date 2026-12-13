@@ -17,8 +17,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getUserProfile } from "@/lib/client";
-import type { ShooIdentity, UsageSummary } from "@/lib/types";
+import type { Identity, UsageSummary } from "@/lib/types";
 import { formatPercent } from "@/lib/utils";
 import {
   HelpCircle,
@@ -44,20 +43,22 @@ const POLICIES = {
 } as const;
 
 /** Avatar menu in the documents toolbar. Shows plan usage and opens Settings on a tab,
- * the policy dialogs, help, and sign-out. */
+ * the policy dialogs, help, and sign-out here or on every device. */
 export function AccountMenu({
   identity,
   onOpenSettings,
   onSignOut,
+  onSignOutEverywhere,
   usage,
 }: {
-  identity: ShooIdentity;
+  identity: Identity;
   onOpenSettings: (tab: SettingsTab) => void;
   onSignOut: () => void;
+  onSignOutEverywhere: () => void;
   usage: UsageSummary | null;
 }): React.JSX.Element {
   const [policy, setPolicy] = useState<keyof typeof POLICIES | null>(null);
-  const profile = getUserProfile(identity);
+  const { profile } = identity;
 
   return (
     <>
@@ -139,6 +140,12 @@ export function AccountMenu({
               variant="destructive"
             >
               <LogOut /> Log out
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={onSignOutEverywhere}
+              variant="destructive"
+            >
+              <LogOut /> Log out everywhere (MCP keys stay active)
             </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
