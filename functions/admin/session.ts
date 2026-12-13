@@ -126,6 +126,8 @@ async function deleteAllSessions(userId: string): Promise<void> {
         },
         ProjectionExpression: "pk, sk",
         ExclusiveStartKey: startKey,
+        // A session started a moment ago must not survive Log out everywhere.
+        ConsistentRead: true,
       }),
     );
     await Promise.all(

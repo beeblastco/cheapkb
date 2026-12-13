@@ -150,6 +150,7 @@ describe("Session route", () => {
     const queries = dynamoMock
       .commandCalls(QueryCommand)
       .map((call) => call.args[0].input);
+    expect(queries.every((input) => input.ConsistentRead)).toBe(true);
     expect(queries.map((input) => input.ExpressionAttributeValues)).toEqual([
       { ":pk": "ACCOUNT#owner", ":prefix": "SESSION#" },
       { ":pk": "ACCOUNT#owner", ":prefix": "SESSION#" },
