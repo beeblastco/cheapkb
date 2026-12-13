@@ -43,9 +43,7 @@ describe("Session route", () => {
     vi.stubGlobal("fetch", fetchMock);
     const before = Date.now();
 
-    const result = await handler(
-      sessionEvent("POST", "/v1/session", SHOO_TOKEN),
-    );
+    const result = await handler(sessionEvent("POST", "/session", SHOO_TOKEN));
 
     expect(result.statusCode).toBe(201);
     const { token, expiresAt } = JSON.parse(String(result.body));
@@ -71,7 +69,7 @@ describe("Session route", () => {
     vi.stubGlobal("fetch", vi.fn());
 
     const result = await handler(
-      sessionEvent("POST", "/v1/session", `cks_${OWNER_ID}.fake`),
+      sessionEvent("POST", "/session", `cks_${OWNER_ID}.fake`),
     );
 
     expect(result.statusCode).toBe(403);
@@ -91,9 +89,7 @@ describe("Session route", () => {
         ),
     );
 
-    const result = await handler(
-      sessionEvent("POST", "/v1/session", SHOO_TOKEN),
-    );
+    const result = await handler(sessionEvent("POST", "/session", SHOO_TOKEN));
 
     expect(result.statusCode).toBe(401);
     expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
@@ -105,9 +101,7 @@ describe("Session route", () => {
       vi.fn().mockRejectedValue(new TypeError("fetch failed")),
     );
 
-    const result = await handler(
-      sessionEvent("POST", "/v1/session", SHOO_TOKEN),
-    );
+    const result = await handler(sessionEvent("POST", "/session", SHOO_TOKEN));
 
     expect(result.statusCode).toBe(503);
     expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
@@ -116,7 +110,7 @@ describe("Session route", () => {
   it("ends only the caller's own session on log out", async () => {
     const token = `cks_${OWNER_ID}.fake`;
 
-    const result = await handler(sessionEvent("DELETE", "/v1/session", token));
+    const result = await handler(sessionEvent("DELETE", "/session", token));
 
     expect(result.statusCode).toBe(204);
     expect(
@@ -141,7 +135,7 @@ describe("Session route", () => {
       .resolves({ Items: [{ pk: "ACCOUNT#owner", sk: "SESSION#b" }] });
 
     const result = await handler(
-      sessionEvent("DELETE", "/v1/sessions", `cks_${OWNER_ID}.fake`),
+      sessionEvent("DELETE", "/sessions", `cks_${OWNER_ID}.fake`),
     );
 
     expect(result.statusCode).toBe(204);
@@ -173,6 +167,7 @@ function sessionEvent(
 
   return {
     ...event,
+    routeKey: `${method} ${path}`,
     requestContext: {
       ...event.requestContext,
       authorizer: { lambda: { userId: "owner" } },

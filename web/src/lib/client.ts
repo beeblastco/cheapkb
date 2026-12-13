@@ -55,8 +55,6 @@ const ACTIVE_STATUSES = [
   "EMBEDDING",
 ] as const;
 
-type StoredSession = Identity & { expiresAt: number };
-
 interface PkceBackup {
   state: string;
   verifier: string;
@@ -815,7 +813,7 @@ async function startSession(shooToken: string, userId: string): Promise<void> {
   if (!response.ok || typeof data.token !== "string") {
     throw new Error(String(data.error || `HTTP ${response.status}`));
   }
-  const session: StoredSession = {
+  const session: Identity = {
     token: data.token,
     userId: userId,
     expiresAt: Number(data.expiresAt),
@@ -930,11 +928,11 @@ function parseMetadata(
   };
 }
 
-function readSession(): StoredSession | null {
+function readSession(): Identity | null {
   try {
     const session = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
     return session && typeof session.token === "string"
-      ? (session as StoredSession)
+      ? (session as Identity)
       : null;
   } catch {
     return null;

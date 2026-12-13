@@ -14,6 +14,7 @@ export type {
 } from "../../../functions/types";
 
 export interface Identity {
+  expiresAt: number;
   token: string;
   userId: string;
   profile: UserProfile;

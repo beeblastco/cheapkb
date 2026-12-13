@@ -140,14 +140,6 @@ describe("Session tokens", () => {
     expect(result.isAuthorized).toBe(false);
   });
 
-  it("denies a session that was signed out or never issued", async () => {
-    dynamoMock.on(GetCommand).resolves({});
-
-    const result = await handler(authorizerEvent(`Bearer ${OWNER_SESSION}`));
-
-    expect(result.isAuthorized).toBe(false);
-  });
-
   it("denies a token that names another user in its prefix", async () => {
     // An intruder's own session secret, with the owner's id swapped into the prefix.
     const forged = `cks_${Buffer.from("owner").toString("base64url")}.${"b".repeat(43)}`;

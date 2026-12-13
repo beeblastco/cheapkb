@@ -21,14 +21,13 @@ export async function handler(
   const { userId, response: authError } = extractUserId(event);
   if (authError) return authError;
   const token = readBearer(event.headers?.authorization);
-  const { method, path } = event.requestContext.http;
 
-  if (method === "DELETE" && path.endsWith("/sessions")) {
+  if (event.routeKey === "DELETE /sessions") {
     await deleteAllSessions(userId);
     return { statusCode: 204 };
   }
-  if (method === "DELETE") {
-    if (token.startsWith(SESSION_PREFIX)) await deleteSession(userId, token);
+  if (event.routeKey === "DELETE /session") {
+    await deleteSession(userId, token);
     return { statusCode: 204 };
   }
 
@@ -62,16 +61,10 @@ export async function handler(
 async function checkShooSession(
   token: string,
 ): Promise<"active" | "denied" | "unavailable"> {
-  let origin = "";
-  try {
-    const audience = decodeJwt(token).aud;
-    origin = String(Array.isArray(audience) ? audience[0] : audience).replace(
-      /^origin:/,
-      "",
-    );
-  } catch {
-    return "denied";
-  }
+  const audience = decodeJwt(token).aud;
+  const origin = String(
+    Array.isArray(audience) ? audience[0] : audience,
+  ).replace(/^origin:/, "");
   try {
     const response = await fetch(new URL("/session/check", SHOO_BASE_URL), {
       method: "POST",
@@ -100,7 +93,6 @@ async function createSession(
       Item: {
         pk: `ACCOUNT#${userId}`,
         sk: `SESSION#${hashToken(token)}`,
-        createdAt: new Date().toISOString(),
         expiresAt: expiresAt,
         ttl: Math.ceil(expiresAt / 1000),
       },
