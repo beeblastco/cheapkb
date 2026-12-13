@@ -548,7 +548,7 @@ function CodeLine({
   text: string;
 }): React.JSX.Element {
   return (
-    <div className="flex items-start gap-2 rounded-md bg-muted p-2">
+    <div className="flex items-start gap-2 rounded-xl bg-muted p-2">
       <div className="min-w-0 flex-1">
         {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
         <pre

@@ -13,6 +13,7 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -77,7 +78,7 @@ export function AccountMenu({
           <DropdownMenuGroup>
             <DropdownMenuLabel>
               <div className="flex flex-col gap-1">
-                <span className="truncate">{profile.name}</span>
+                <span className="truncate text-foreground">{profile.name}</span>
                 <span className="truncate font-normal text-muted-foreground">
                   {profile.email || "Google account"}
                 </span>
@@ -89,21 +90,36 @@ export function AccountMenu({
                 ) : null}
               </div>
             </DropdownMenuLabel>
-            <DropdownMenuItem onClick={() => onOpenSettings("usage")}>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="cursor-pointer"
+              onClick={() => onOpenSettings("usage")}
+            >
               <Settings /> Settings
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onOpenSettings("agent")}>
+            <DropdownMenuItem
+              className="cursor-pointer"
+              onClick={() => onOpenSettings("agent")}
+            >
               <Plug /> Connect agent
             </DropdownMenuItem>
           </DropdownMenuGroup>
+          <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => setPolicy("terms")}>
+            <DropdownMenuItem
+              className="cursor-pointer"
+              onClick={() => setPolicy("terms")}
+            >
               <Scale /> Terms and conditions
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setPolicy("privacy")}>
+            <DropdownMenuItem
+              className="cursor-pointer"
+              onClick={() => setPolicy("privacy")}
+            >
               <Shield /> Privacy policy
             </DropdownMenuItem>
             <DropdownMenuItem
+              className="cursor-pointer"
               render={
                 <a
                   href="https://github.com/beeblastco/cheapkb/issues"
@@ -115,8 +131,13 @@ export function AccountMenu({
               <HelpCircle /> Help
             </DropdownMenuItem>
           </DropdownMenuGroup>
+          <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem onClick={onSignOut} variant="destructive">
+            <DropdownMenuItem
+              className="cursor-pointer"
+              onClick={onSignOut}
+              variant="destructive"
+            >
               <LogOut /> Log out
             </DropdownMenuItem>
           </DropdownMenuGroup>

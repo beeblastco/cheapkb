@@ -432,6 +432,17 @@ export function formatDate(
   return withTime ? DATE_TIME_FORMAT.format(date) : DATE_FORMAT.format(date);
 }
 
+/** Short file kind for a MIME type, such as PDF or MD, shown in the Type column. */
+export function formatKind(mimeType: string | null | undefined): string {
+  const subtype = mimeType?.split("/").pop()?.split("+")[0] ?? "";
+  if (subtype === "markdown") return "MD";
+  if (subtype === "plain") return "TXT";
+  if (subtype === "jpeg") return "JPG";
+  if (subtype.endsWith("wordprocessingml.document")) return "DOCX";
+
+  return subtype.toUpperCase();
+}
+
 /** Table date: time since for the last week, then the date, with the year only when
  * it is not this year's, or "" when missing. `now` comes from useNowMinute. */
 export function formatRelativeDate(
