@@ -16,6 +16,7 @@ export type {
 export interface ShooIdentity {
   token: string;
   userId?: string;
+  profile?: UserProfile;
 }
 
 export interface UserProfile {

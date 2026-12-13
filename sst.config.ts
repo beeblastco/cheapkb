@@ -1035,6 +1035,39 @@ export default $config({
       },
     });
 
+    const sessionFn = new sst.aws.Function("Session", {
+      handler: "./functions/admin/session.handler",
+      runtime: "nodejs22.x",
+      timeout: "10 seconds",
+      memory: "128 MB",
+      description:
+        "Start a 30-day session from a Shoo sign-in, or end sessions",
+      environment: baseEnv,
+      permissions: [
+        {
+          actions: [
+            "dynamodb:DeleteItem",
+            "dynamodb:PutItem",
+            "dynamodb:Query",
+          ],
+          resources: [accountsTable.arn],
+        },
+        {
+          actions: [
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:UpdateItem",
+          ],
+          resources: [rateLimitsTable.arn],
+        },
+      ],
+      transform: {
+        function: (a) => {
+          a.name = name("session");
+        },
+      },
+    });
+
     // Runs the handler behind each MCP tool in process, so it needs their permissions.
     const mcpFn = new sst.aws.Function("Mcp", {
       handler: "./functions/mcp/index.handler",
@@ -1269,8 +1302,8 @@ export default $config({
       },
     });
 
-    // Verifies the Shoo token once per token per 5 minutes, so the route Lambdas
-    // and requests without a token skip verification entirely.
+    // Verifies the session or Shoo token once per token per 5 minutes, so the route
+    // Lambdas and requests without a token skip verification entirely.
     const authorizer = api.addAuthorizer({
       name: "shoo",
       lambda: {
@@ -1279,11 +1312,15 @@ export default $config({
           runtime: "nodejs22.x",
           timeout: "10 seconds",
           memory: "128 MB",
-          description: "Verify Shoo ID tokens for the API",
+          description: "Verify session tokens and Shoo ID tokens for the API",
           environment: {
+            ACCOUNTS_TABLE_NAME: accountsTable.name,
             APP_ORIGIN: baseEnv.APP_ORIGIN,
             DEPLOYMENT_STAGE: STAGE,
           },
+          permissions: [
+            { actions: ["dynamodb:GetItem"], resources: [accountsTable.arn] },
+          ],
           transform: {
             function: (a) => {
               a.name = name("authorizer");
@@ -1317,6 +1354,9 @@ export default $config({
     api.route("GET /account/mcp-keys", mcpKeyFn.arn, auth);
     api.route("POST /account/mcp-keys", mcpKeyFn.arn, auth);
     api.route("DELETE /account/mcp-keys/{id}", mcpKeyFn.arn, auth);
+    api.route("POST /session", sessionFn.arn, auth);
+    api.route("DELETE /session", sessionFn.arn, auth);
+    api.route("DELETE /sessions", sessionFn.arn, auth);
     // The MCP Lambda checks the long-lived key on every call, so a revoke applies at once
     // and the shared Shoo authorizer's per-token cache never sees the key.
     api.route("ANY /mcp", mcpFn.arn);

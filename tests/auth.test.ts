@@ -1,6 +1,9 @@
+import { DynamoDBDocumentClient, GetCommand } from "@aws-sdk/lib-dynamodb";
 import type { APIGatewayRequestAuthorizerEventV2 } from "aws-lambda";
+import { mockClient } from "aws-sdk-client-mock";
 import { errors, jwtVerify } from "jose";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("jose", async (importOriginal) => ({
   errors: (await importOriginal<typeof import("jose")>()).errors,
@@ -13,6 +16,13 @@ vi.mock("jose", async (importOriginal) => ({
 import { handler, verifyShooToken } from "../functions/authorizer/index";
 import { extractUserId } from "../functions/utils";
 import { apiEvent } from "./helpers/events";
+
+const dynamoMock = mockClient(DynamoDBDocumentClient);
+const OWNER_SESSION = `cks_${Buffer.from("owner").toString("base64url")}.secret`;
+const OWNER_SESSION_KEY = {
+  pk: "ACCOUNT#owner",
+  sk: `SESSION#${createHash("sha256").update(OWNER_SESSION).digest("hex")}`,
+};
 
 describe("Shoo token audience", () => {
   afterEach(() => {
@@ -48,7 +58,7 @@ describe("API authorizer", () => {
     expect(vi.mocked(jwtVerify).mock.lastCall?.[0]).toBe("token");
     expect(result).toEqual({
       isAuthorized: true,
-      context: { userId: "owner" },
+      context: { userId: "owner", kind: "shoo" },
     });
   });
 
@@ -84,6 +94,67 @@ describe("API authorizer", () => {
     const result = await handler(authorizerEvent("Bearer token"));
 
     expect(result.isAuthorized).toBe(false);
+  });
+});
+
+describe("Session tokens", () => {
+  beforeEach(() => {
+    dynamoMock.reset();
+  });
+
+  it("accepts a live session as its owner without asking Shoo", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: OWNER_SESSION_KEY })
+      .resolves({ Item: { expiresAt: Date.now() + 60_000 } });
+    vi.mocked(jwtVerify).mockClear();
+
+    const result = await handler(authorizerEvent(`Bearer ${OWNER_SESSION}`));
+
+    expect(result).toEqual({
+      isAuthorized: true,
+      context: { userId: "owner", kind: "session" },
+    });
+    expect(jwtVerify).not.toHaveBeenCalled();
+  });
+
+  it("denies an expired session whose row TTL has not removed yet", async () => {
+    dynamoMock
+      .on(GetCommand, { Key: OWNER_SESSION_KEY })
+      .resolves({ Item: { expiresAt: Date.now() - 1 } });
+
+    const result = await handler(authorizerEvent(`Bearer ${OWNER_SESSION}`));
+
+    expect(result.isAuthorized).toBe(false);
+  });
+
+  it("denies a session that was signed out or never issued", async () => {
+    dynamoMock.on(GetCommand).resolves({});
+
+    const result = await handler(authorizerEvent(`Bearer ${OWNER_SESSION}`));
+
+    expect(result.isAuthorized).toBe(false);
+  });
+
+  it("denies a token that names another user in its prefix", async () => {
+    // The intruder's own live session, with the owner's id swapped into the prefix.
+    const forged = `cks_${Buffer.from("owner").toString("base64url")}.intruder-secret`;
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock
+      .on(GetCommand, {
+        Key: {
+          pk: "ACCOUNT#intruder",
+          sk: `SESSION#${createHash("sha256").update("cks_aW50cnVkZXI.intruder-secret").digest("hex")}`,
+        },
+      })
+      .resolves({ Item: { expiresAt: Date.now() + 60_000 } });
+
+    const result = await handler(authorizerEvent(`Bearer ${forged}`));
+
+    expect(result.isAuthorized).toBe(false);
+    expect(dynamoMock.commandCalls(GetCommand)[0].args[0].input.Key).toEqual({
+      pk: "ACCOUNT#owner",
+      sk: `SESSION#${createHash("sha256").update(forged).digest("hex")}`,
+    });
   });
 });
 

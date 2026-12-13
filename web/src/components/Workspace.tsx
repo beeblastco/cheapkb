@@ -5,7 +5,7 @@ import { Notices, type Notice } from "@/components/Notices";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useTags } from "@/hooks/use-tags";
-import { signOut } from "@/lib/client";
+import { signOut, signOutEverywhere } from "@/lib/client";
 import { loadPostHog } from "@/lib/posthog";
 import type {
   Document,
@@ -102,6 +102,11 @@ function WorkspaceContent({
               identity={identity}
               onOpenSettings={setSettingsTab}
               onSignOut={signOut}
+              onSignOutEverywhere={() => {
+                signOutEverywhere(identity.token).catch((error: Error) =>
+                  notify("Couldn't log out everywhere", error.message),
+                );
+              }}
               usage={usage}
             />
           }

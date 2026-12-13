@@ -4,14 +4,15 @@ info:
   version: 1.0.0
   description: |
     Multimodal RAG document ingestion and text/image vector search API.
-    All requests and responses use JSON. Auth via a Shoo ID token as a Bearer
-    token, verified by a Lambda authorizer that caches its result for 5 minutes.
-    API Gateway itself returns the 401 (no token) and 403 (invalid or expired
-    token), so those bodies are `{"message": ...}`. A cached token stays accepted
-    for up to 5 minutes past its expiry. If shoo.dev is unreachable the request
-    fails with a 500, which is not cached.
+    All requests and responses use JSON. Auth is a Bearer token: a 30-day
+    session token from POST /session (`cks_...`), or a Shoo ID token. A Lambda
+    authorizer verifies it and caches its result for 5 minutes.
+    API Gateway itself returns the 401 (no token) and 403 (invalid, expired or
+    revoked token), so those bodies are `{"message": ...}`. A cached token stays
+    accepted for up to 5 minutes past its expiry or revocation. If shoo.dev or
+    DynamoDB is unreachable the request fails with a 500, which is not cached.
     Rate limits are per user per hour: upload 50, query 100, tag edit 20,
-    reindex 10, account reset 3.
+    reindex 10, account reset 3, session start 20.
 servers:
   - url: https://api.cheapkb.beeblast.co/v1
     description: Production
@@ -641,6 +642,59 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /session:
+    post:
+      operationId: startSession
+      summary: Trade a Shoo ID token for a 30-day session token
+      description: |
+        Needs a Shoo ID token, not a session token, so a session ends 30 days
+        after its Shoo sign-in. Shoo is asked online first, so an account that
+        disconnected the app gets 401. Only the token's SHA-256 hash is stored.
+        The token is returned once.
+      tags: [account]
+      responses:
+        "201":
+          description: Session started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string, example: "cks_..." }
+                  expiresAt:
+                    type: integer
+                    description: Expiry in milliseconds since the epoch
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          description: shoo.dev could not be reached; no session was started
+    delete:
+      operationId: endSession
+      summary: End the session whose token made the request
+      description: Other sessions of the account keep working. A Shoo token ends nothing.
+      tags: [account]
+      responses:
+        "204":
+          description: Ended
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /sessions:
+    delete:
+      operationId: endAllSessions
+      summary: End every session of the account, on every device
+      description: MCP keys are not affected; revoke them through /account/mcp-keys.
+      tags: [account]
+      responses:
+        "204":
+          description: Ended
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /mcp:
     post:
       operationId: mcp
@@ -704,7 +758,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      description: Session token from POST /session, or a Shoo ID token
     mcpKey:
       type: http
       scheme: bearer

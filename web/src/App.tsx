@@ -21,7 +21,6 @@ import {
   SHOO_CALLBACK_PATH,
   SIGNED_IN_KEY,
   startSignIn,
-  watchSession,
   writePendingDocuments,
 } from "@/lib/client";
 import { loadPostHog, posthog } from "@/lib/posthog";
@@ -324,7 +323,6 @@ export default function App(): React.JSX.Element {
           }
         }
         setDocuments(readPendingDocuments());
-        watchSession();
       }
     }
     initialize();

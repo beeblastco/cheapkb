@@ -21,6 +21,8 @@ export const SIGNED_IN_KEY = "cheapkb_signed_in";
 const SHOO_PKCE_KEY = "shoo_pkce";
 const SHOO_PKCE_BACKUP_KEY = "shoo_pkce_backup";
 const SHOO_PKCE_MAX_AGE_MS = 10 * 60 * 1000;
+// The 30-day cheapkb session the API issues for a Shoo sign-in, with the profile it came with.
+const SESSION_KEY = "cheapkb_session";
 const PENDING_DOCUMENTS_KEY = "cheapkb_pending_documents";
 const PENDING_DOCUMENT_MAX_AGE_MS = 30 * 60 * 1000;
 const FAILED_DOCUMENT_MAX_AGE_MS = 5 * 60 * 1000;
@@ -52,6 +54,13 @@ const ACTIVE_STATUSES = [
   "CHUNKED",
   "EMBEDDING",
 ] as const;
+
+interface StoredSession {
+  token: string;
+  userId: string;
+  expiresAt: number;
+  profile: UserProfile;
+}
 
 interface PkceBackup {
   state: string;
@@ -201,15 +210,24 @@ export async function handleSignInCallback(): Promise<boolean> {
   try {
     await shoo().handleCallback();
     localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
-    sessionStorage.setItem(SIGNED_IN_KEY, "1");
-    window.location.replace("/");
-    return true;
   } catch {
     sessionStorage.removeItem(SHOO_PKCE_KEY);
     localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
     window.history.replaceState(null, "", "/");
     throw new Error("Sign-in expired. Please sign in again.");
   }
+  try {
+    await startSession();
+  } catch (error) {
+    window.history.replaceState(null, "", "/");
+    throw error;
+  } finally {
+    // The Shoo token lasts minutes; only the session it was traded for is kept.
+    shoo().clearIdentity();
+  }
+  sessionStorage.setItem(SIGNED_IN_KEY, "1");
+  window.location.replace("/");
+  return true;
 }
 
 /** The caller's MCP keys, oldest first. */
@@ -256,6 +274,13 @@ export async function renameDocument(
 
 export async function revokeMcpKey(token: string, id: string): Promise<void> {
   await apiCall(token, "DELETE", `/account/mcp-keys/${encodeURIComponent(id)}`);
+}
+
+/** Ends every session of the account, on every device, then signs this browser out. */
+export async function signOutEverywhere(token: string): Promise<void> {
+  await apiCall(token, "DELETE", "/sessions");
+  localStorage.removeItem(SESSION_KEY);
+  signOut();
 }
 
 /**
@@ -490,15 +515,18 @@ export function getFileMimeType(file: File): string {
  */
 export function getIdentity(): ShooIdentity | null {
   try {
-    const { token, userId } = shoo().getIdentity();
-    if (!token) return null;
-    const claims = shoo().decodeIdentityClaims(token);
-    if (!claims || claims.exp * 1000 <= Date.now()) {
-      shoo().clearIdentity();
+    const session = readSession();
+    if (!session) return null;
+    if (session.expiresAt <= Date.now()) {
+      localStorage.removeItem(SESSION_KEY);
       posthog.reset();
       return null;
     }
-    return { token: token, userId: userId ?? undefined };
+    return {
+      token: session.token,
+      userId: session.userId,
+      profile: session.profile,
+    };
   } catch {
     return null;
   }
@@ -524,8 +552,10 @@ export function getStatusLabel(status: string): string {
   return status.charAt(0) + status.slice(1).toLowerCase();
 }
 
-/** Builds the header profile (name, initials, email, picture) from the token. */
+/** The header profile (name, initials, email, picture): the one saved with the session,
+ * or read from a Shoo token's claims when a session is being started. */
 export function getUserProfile(identity: ShooIdentity): UserProfile {
+  if (identity.profile) return identity.profile;
   const fallback = "Account";
   try {
     const [, payload] = identity.token.split(".");
@@ -663,9 +693,19 @@ export function readPendingDocuments(): Document[] {
 }
 
 // Several requests can fail with 401 or 403 at once; only the first one reloads.
+// Ends this browser's session on the server too; other devices stay signed in.
 export function signOut(): void {
   if (signingOut) return;
   signingOut = true;
+  const token = readSession()?.token;
+  if (token) {
+    fetch(`${apiUrl()}/session`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+      keepalive: true,
+    }).catch(() => undefined);
+  }
+  localStorage.removeItem(SESSION_KEY);
   shoo().clearIdentity();
   localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
   posthog.reset();
@@ -682,12 +722,6 @@ export function validateUploadFile(file: File): string | undefined {
   if (file.size > MAX_UPLOAD_BYTES) return "File exceeds the 50 MB limit";
 
   return undefined;
-}
-
-// Signs out as soon as Shoo reports that the session was revoked.
-export function watchSession(): void {
-  if (!getIdentity()) return;
-  shoo().startSessionMonitor({ onLoginRequired: () => signOut() });
 }
 
 /** Saves documents the server doesn't list yet, so a reload still shows them. */
@@ -776,6 +810,31 @@ async function sha256Hex(file: File): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+/** Trades the Shoo token from the callback for a 30-day cheapkb session and keeps the
+ * profile from its claims, since the session token carries none. */
+async function startSession(): Promise<void> {
+  const { token, userId } = shoo().getIdentity();
+  if (!token || !userId)
+    throw new Error("Sign-in expired. Please sign in again.");
+  const profile = getUserProfile({ token: token });
+  const response = await fetch(`${apiUrl()}/session`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+  const data: Record<string, unknown> = await response.json().catch(() => ({}));
+  if (!response.ok || typeof data.token !== "string") {
+    throw new Error(String(data.error || `HTTP ${response.status}`));
+  }
+  const session: StoredSession = {
+    token: data.token,
+    userId: userId,
+    expiresAt: Number(data.expiresAt),
+    profile: profile,
+  };
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 function cleanTitle(title: string | undefined): string {
@@ -885,6 +944,17 @@ function parseMetadata(
 }
 
 /** Restores the PKCE verifier from its localStorage backup if it matches. */
+function readSession(): StoredSession | null {
+  try {
+    const session = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
+    return session && typeof session.token === "string"
+      ? (session as StoredSession)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function restorePkceVerifier(callbackState: string | null): void {
   if (sessionStorage.getItem(SHOO_PKCE_KEY)) return;
   const rawBackup = localStorage.getItem(SHOO_PKCE_BACKUP_KEY);

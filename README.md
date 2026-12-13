@@ -45,7 +45,7 @@ Copy [.env.example](.env.example) to `.env` and provide the required values. See
 
 ## API
 
-The `/v1` API supports uploads, search, documents, folders, tags, account usage, account details, and MCP keys. All routes except `/mcp` require a Shoo bearer token. See [OpenAPI](docs/openapi.yaml) for request and response examples.
+The `/v1` API supports uploads, search, documents, folders, tags, account usage, account details, and MCP keys. All routes except `/mcp` take a bearer token: a 30-day session token from `POST /session`, or a Shoo ID token. See [OpenAPI](docs/openapi.yaml) for request and response examples.
 
 ## MCP
 

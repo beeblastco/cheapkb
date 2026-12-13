@@ -43,16 +43,18 @@ const POLICIES = {
 } as const;
 
 /** Avatar menu in the documents toolbar. Shows plan usage and opens Settings on a tab,
- * the policy dialogs, help, and sign-out. */
+ * the policy dialogs, help, and sign-out here or on every device. */
 export function AccountMenu({
   identity,
   onOpenSettings,
   onSignOut,
+  onSignOutEverywhere,
   usage,
 }: {
   identity: ShooIdentity;
   onOpenSettings: (tab: SettingsTab) => void;
   onSignOut: () => void;
+  onSignOutEverywhere: () => void;
   usage: UsageSummary | null;
 }): React.JSX.Element {
   const [policy, setPolicy] = useState<keyof typeof POLICIES | null>(null);
@@ -118,6 +120,12 @@ export function AccountMenu({
           <DropdownMenuGroup>
             <DropdownMenuItem onClick={onSignOut} variant="destructive">
               <LogOut /> Log out
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={onSignOutEverywhere}
+              variant="destructive"
+            >
+              <LogOut /> Log out everywhere
             </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
