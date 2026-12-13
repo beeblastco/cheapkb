@@ -702,15 +702,18 @@ export function signOut(): void {
   shoo().clearIdentity();
   localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
   posthog.reset();
+  if (!token) {
+    window.location.reload();
+    return;
+  }
   // Waits briefly for the server delete, since a reload can cancel a request in flight.
-  const ended = token
-    ? fetch(`${apiUrl()}/session`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(3000),
-      })
-    : Promise.resolve();
-  ended.catch(() => undefined).finally(() => window.location.reload());
+  fetch(`${apiUrl()}/session`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(3000),
+  })
+    .catch(() => undefined)
+    .finally(() => window.location.reload());
 }
 
 export function validateUploadFile(file: File): string | undefined {
