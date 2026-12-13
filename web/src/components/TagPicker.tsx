@@ -12,17 +12,14 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   Combobox,
-  ComboboxChip,
-  ComboboxChips,
-  ComboboxChipsInput,
   ComboboxContent,
   ComboboxEmpty,
+  ComboboxInput,
   ComboboxItem,
   ComboboxList,
-  ComboboxValue,
   useComboboxAnchor,
 } from "@/components/ui/combobox";
-import { TAG_BADGE_CLASSES, TAG_COLOR_LABELS } from "@/lib/tag-colors";
+import { TAG_COLOR_LABELS } from "@/lib/tag-colors";
 import {
   DEFAULT_TAG_COLOR,
   type Tag,
@@ -30,12 +27,15 @@ import {
   type TagColor,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { ArrowLeft, Check, Palette, Plus, Trash2 } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // The "create" row lives in the same item list as real tags so it is reachable
 // by keyboard. The leading NUL keeps a tag named "create:x" from colliding.
 const CREATE_PREFIX = "\u0000create:";
+// Beyond this many tags the rest fold behind "N more" until expanded.
+const VISIBLE_TAGS = 6;
 
 export function TagPicker({
   value,
@@ -70,6 +70,9 @@ export function TagPicker({
   // The row's buttons sit inside a role=option, so assistive tech cannot reach
   // them. Shortcuts act on the highlighted tag to keep both actions available.
   const [highlighted, setHighlighted] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  // Selected tags as the popup opened; they list first and stay put while toggled.
+  const [pinned, setPinned] = useState<string[]>([]);
   const shortcutHintId = useId();
   const anchor = useComboboxAnchor();
 
@@ -80,16 +83,21 @@ export function TagPicker({
     valueRef.current = value;
   });
 
+  const shown = expanded ? value : value.slice(0, VISIBLE_TAGS);
+  const hiddenCount = value.length - shown.length;
   const query = inputValue.trim();
   const lowerQuery = query.toLowerCase();
 
-  const matches = useMemo(
-    () =>
-      tags.filter(
-        (tag) => !lowerQuery || tag.name.toLowerCase().includes(lowerQuery),
-      ),
-    [tags, lowerQuery],
-  );
+  const matches = useMemo(() => {
+    const found = tags.filter(
+      (tag) => !lowerQuery || tag.name.toLowerCase().includes(lowerQuery),
+    );
+
+    return [
+      ...found.filter((tag) => pinned.includes(tag.name)),
+      ...found.filter((tag) => !pinned.includes(tag.name)),
+    ];
+  }, [tags, lowerQuery, pinned]);
 
   const hasExactMatch = tags.some(
     (tag) => tag.name.toLowerCase() === lowerQuery,
@@ -182,41 +190,60 @@ export function TagPicker({
         onInputValueChange={setInputValue}
         onItemHighlighted={(item) => setHighlighted(item ?? null)}
         onOpenChange={(open) => {
-          if (!open) setRecoloring(null);
+          if (open) setPinned(value);
+          else setRecoloring(null);
           onOpenChange?.(open);
         }}
         onValueChange={handleValueChange}
         value={value}
       >
-        <ComboboxChips ref={anchor}>
-          <ComboboxValue>
-            {(selected: string[]) =>
-              selected.map((name) => (
-                <ComboboxChip
-                  // Tag colors are user data, so their classes can't be static.
-                  // oxlint-disable-next-line shadcn/require-static-classes
-                  className={cn(TAG_BADGE_CLASSES[colorOf(name)])}
-                  key={name}
-                >
-                  <span className="max-w-40 truncate">{name}</span>
-                </ComboboxChip>
-              ))
-            }
-          </ComboboxValue>
-          <ComboboxChipsInput
-            aria-describedby={shortcutHintId}
-            aria-keyshortcuts="Control+K Control+Backspace"
-            aria-label="Find or create a tag"
-            onKeyDown={handleShortcut}
-            placeholder={value.length ? "" : "Type to find or create a tag…"}
-          />
-        </ComboboxChips>
+        <div className="flex flex-wrap items-center gap-1" ref={anchor}>
+          {shown.map((name) => (
+            <TagBadge color={colorOf(name)} key={name} name={name} />
+          ))}
+          {/* Wrap together, so the + never sits on a line of its own. */}
+          <span className="flex items-center gap-1">
+            {value.length > VISIBLE_TAGS ? (
+              <Button
+                aria-expanded={expanded}
+                className="-my-0.5 cursor-pointer"
+                onClick={() => setExpanded(!expanded)}
+                size="xs"
+                variant="ghost"
+              >
+                {expanded ? "Show less" : `${hiddenCount} more`}
+              </Button>
+            ) : null}
+            <ComboboxPrimitive.Trigger
+              aria-label={value.length ? "Edit tags" : "Add tags"}
+              className="-my-0.5 cursor-pointer disabled:cursor-not-allowed"
+              render={
+                <Button
+                  size={value.length ? "icon-xs" : "xs"}
+                  variant="outline"
+                />
+              }
+            >
+              <Plus />
+              {value.length ? null : "Add tags"}
+            </ComboboxPrimitive.Trigger>
+          </span>
+        </div>
         <span className="sr-only" id={shortcutHintId}>
           Type to find or create a tag. With a tag highlighted, press Control+K
           to change its color or Control+Backspace to delete it.
         </span>
 
         <ComboboxContent anchor={anchor}>
+          {/* Stays mounted under the color panel, so keyboard focus is never lost. */}
+          <ComboboxInput
+            aria-describedby={shortcutHintId}
+            aria-keyshortcuts="Control+K Control+Backspace"
+            aria-label="Find or create a tag"
+            onKeyDown={handleShortcut}
+            placeholder="Find or create a tag"
+            showTrigger={false}
+          />
           {recoloring ? (
             <ColorPanel
               current={colorOf(recoloring.name)}
@@ -244,6 +271,7 @@ export function TagPicker({
                   <TagRow
                     colorOf={colorOf}
                     disabled={disabled}
+                    highlighted={highlighted === tag.name}
                     key={tag.name}
                     onRecolor={setRecoloring}
                     onRequestDelete={(target) => {
@@ -312,10 +340,12 @@ export function TagPicker({
   );
 }
 
-/** One tag in the picker list, with recolor and delete buttons. */
+/** One tag in the picker list. Its recolor and delete buttons show on the highlighted
+ * row, and on every row on touch. */
 function TagRow({
   colorOf,
   disabled,
+  highlighted,
   onRecolor,
   onRequestDelete,
   selected,
@@ -323,21 +353,28 @@ function TagRow({
 }: {
   colorOf: (name: string) => TagColor;
   disabled?: boolean;
+  highlighted: boolean;
   onRecolor: (tag: Tag) => void;
   onRequestDelete: (tag: Tag) => void;
   selected: boolean;
   tag: Tag;
 }) {
   return (
-    <ComboboxItem showIndicator={false} value={tag.name}>
+    <ComboboxItem
+      className="cursor-pointer"
+      showIndicator={false}
+      value={tag.name}
+    >
       <TagSwatch color={colorOf(tag.name)} />
       <span className="min-w-0 flex-1 truncate">{tag.name}</span>
-      {selected ? <Check className="text-muted-foreground" /> : null}
 
       {/* The row itself selects the tag, so the action buttons have to keep
           their clicks from reaching it. */}
       <div
-        className="flex items-center"
+        className={cn(
+          "-my-1 flex items-center pointer-coarse:visible",
+          highlighted ? "visible" : "invisible",
+        )}
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
       >
@@ -360,6 +397,7 @@ function TagRow({
           <Trash2 />
         </Button>
       </div>
+      {selected ? <Check className="text-muted-foreground" /> : null}
     </ComboboxItem>
   );
 }
