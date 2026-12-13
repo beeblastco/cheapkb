@@ -13,17 +13,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
@@ -37,14 +30,16 @@ import { useNowMinute } from "@/hooks/use-now-minute";
 import type { TagVocabulary } from "@/hooks/use-tags";
 import {
   formatDate,
+  formatKind,
   getStatusBadgeVariant,
   getStatusLabel,
   renameDocument,
   updateDocumentTags,
 } from "@/lib/client";
 import type { Document } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { Check, Copy, Pencil } from "lucide-react";
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 
 // The API edits only settled documents; a lease older than this belongs to a dead edit.
 const EDITABLE_STATUSES = new Set(["EMBEDDED", "FAILED"]);
@@ -245,38 +240,11 @@ function DocumentDetails({
       <div className="min-h-0 flex-1 overflow-y-auto">
         <SheetHeader>
           <TitleEditor disabled={!editable} onRename={rename} title={title} />
-          <SheetDescription>Document details</SheetDescription>
-          <Badge variant={getStatusBadgeVariant(shown.status)}>
-            {getStatusLabel(shown.status)}
-          </Badge>
-          <FieldGroup>
-            <Field>
-              <FieldLabel>ID</FieldLabel>
-              <FieldDescription>
-                <span className="flex items-center gap-1">
-                  <span className="truncate font-mono">{documentId}</span>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          aria-label="Copy ID"
-                          onClick={() => void copyId()}
-                          size="icon-xs"
-                          variant="ghost"
-                        />
-                      }
-                    >
-                      {copied ? <Check /> : <Copy />}
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {copied ? "Copied" : "Copy ID"}
-                    </TooltipContent>
-                  </Tooltip>
-                </span>
-              </FieldDescription>
-            </Field>
-            <Field data-disabled={!editable || undefined}>
-              <FieldLabel>Tags</FieldLabel>
+        </SheetHeader>
+        <div className="px-6">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-3">
+            <dt className="text-muted-foreground">Tags</dt>
+            <dd>
               <TagPicker
                 colorOf={colorOf}
                 disabled={!editable}
@@ -299,19 +267,54 @@ function DocumentDetails({
                 value={tagDraft ?? shownTags}
               />
               {editable ? null : (
-                <FieldDescription>
+                <p className="text-muted-foreground">
                   Editable once processing finishes.
-                </FieldDescription>
+                </p>
               )}
-            </Field>
+            </dd>
+            <dt className="text-muted-foreground">Status</dt>
+            <dd>
+              <Badge variant={getStatusBadgeVariant(shown.status)}>
+                {getStatusLabel(shown.status)}
+              </Badge>
+            </dd>
             {fields.map(([label, value]) => (
-              <Field key={label}>
-                <FieldLabel>{label}</FieldLabel>
-                <FieldDescription>{value}</FieldDescription>
-              </Field>
+              <Fragment key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd
+                  className={cn(
+                    "break-words",
+                    label === "Last error" && "text-destructive",
+                  )}
+                >
+                  {value}
+                </dd>
+              </Fragment>
             ))}
-          </FieldGroup>
-        </SheetHeader>
+            <dt className="text-muted-foreground">ID</dt>
+            <dd className="flex items-center gap-1">
+              <span className="truncate font-mono text-muted-foreground">
+                {documentId}
+              </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      aria-label="Copy ID"
+                      className="-my-0.5 cursor-pointer"
+                      onClick={() => void copyId()}
+                      size="icon-xs"
+                      variant="ghost"
+                    />
+                  }
+                >
+                  {copied ? <Check /> : <Copy />}
+                </TooltipTrigger>
+                <TooltipContent>{copied ? "Copied" : "Copy ID"}</TooltipContent>
+              </Tooltip>
+            </dd>
+          </dl>
+        </div>
       </div>
       <SheetFooter>
         <AlertDialog>
@@ -405,7 +408,7 @@ function TitleEditor({
   );
 }
 
-/** The read-only rows under the tags, leaving out empty ones. The list carries the chunk
+/** The read-only rows between status and ID, leaving out empty ones. The list carries the chunk
  * count; the details fetch refreshes it. */
 function detailFields(
   shown: Document,
@@ -420,13 +423,13 @@ function detailFields(
         ? "Loading"
         : "";
   const fields: Array<[string, string | null | undefined]> = [
-    ["MIME type", shown.mimeType],
+    ["Last error", shown.lastError],
     ["Folder", shown.folder ? shown.folder.slice(0, -1) : undefined],
+    ["Type", formatKind(shown.mimeType)],
     ["Chunks", chunks],
     ["Uploaded", formatDate(shown.createdAt, true)],
     ["Modified", formatDate(shown.updatedAt, true)],
     ["Authors", Array.isArray(shown.authors) ? shown.authors.join(", ") : ""],
-    ["Last error", shown.lastError],
   ];
 
   return fields.flatMap(([label, value]) => (value ? [[label, value]] : []));

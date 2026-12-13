@@ -34,7 +34,7 @@
   --color-foreground: oklch(0.985 0.001 106.423);
   --color-card: oklch(0.216 0.006 56.043);
   --color-card-foreground: oklch(0.985 0.001 106.423);
-  --color-popover: oklch(0.216 0.006 56.043);
+  --color-popover: oklch(0.245 0.006 56.043);
   --color-popover-foreground: oklch(0.985 0.001 106.423);
   --color-primary: oklch(0.473 0.137 46.201);
   --color-primary-foreground: oklch(0.987 0.022 95.277);
@@ -267,7 +267,7 @@
   --foreground: oklch(0.985 0.001 106.423);
   --card: oklch(0.216 0.006 56.043);
   --card-foreground: oklch(0.985 0.001 106.423);
-  --popover: oklch(0.216 0.006 56.043);
+  --popover: oklch(0.245 0.006 56.043);
   --popover-foreground: oklch(0.985 0.001 106.423);
   --primary: oklch(0.473 0.137 46.201);
   --primary-foreground: oklch(0.987 0.022 95.277);

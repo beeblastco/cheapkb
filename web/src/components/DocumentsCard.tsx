@@ -30,6 +30,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -84,6 +85,7 @@ import {
   extractMetadata,
   formatRelativeDate,
   getFileMimeType,
+  formatKind,
   getStatusBadgeVariant,
   getStatusLabel,
   isActiveStatus,
@@ -140,7 +142,7 @@ import {
   ArrowDownUp,
   ArrowUp,
   Ellipsis,
-  FilePlus2,
+  FileUp,
   FolderPlus,
   FolderUp,
   Pencil,
@@ -1841,16 +1843,17 @@ export function DocumentsCard({
                       className="cursor-pointer"
                       onClick={() => fileInput.current?.click()}
                     >
-                      <FilePlus2 />
-                      Add files
+                      <FileUp />
+                      Upload files…
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       className="cursor-pointer"
                       onClick={() => folderInput.current?.click()}
                     >
                       <FolderUp />
-                      Add folder
+                      Upload folder…
                     </DropdownMenuItem>
+                    <DropdownMenuSeparator />
                     <DropdownMenuItem
                       className="cursor-pointer"
                       onClick={() =>
@@ -2901,17 +2904,6 @@ function folderPath(path: string): React.JSX.Element | null {
       {path.slice(0, -1).split("/").join(" / ")} /
     </span>
   );
-}
-
-/** Short file kind for a MIME type, such as PDF or MD, shown in the Type column. */
-function formatKind(mimeType: string | null | undefined): string {
-  const subtype = mimeType?.split("/").pop()?.split("+")[0] ?? "";
-  if (subtype === "markdown") return "MD";
-  if (subtype === "plain") return "TXT";
-  if (subtype === "jpeg") return "JPG";
-  if (subtype.endsWith("wordprocessingml.document")) return "DOCX";
-
-  return subtype.toUpperCase();
 }
 
 /** Lowercased text the table's global filter matches a row against. */

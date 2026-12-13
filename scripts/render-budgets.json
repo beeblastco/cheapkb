@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-10T14:40:10.029Z",
+  "recordedAt": "2026-12-13T00:47:52.151Z",
   "scenarios": {
     "signed-out-boot": {
       "commits": 1,
@@ -27,7 +27,7 @@
     },
     "document-open": {
       "commits": 10,
-      "fibers": 548
+      "fibers": 478
     },
     "document-close": {
       "commits": 6,
