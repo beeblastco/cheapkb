@@ -2,7 +2,7 @@
 
 ## Sign in
 
-Sign in with Google through [shoo.dev](https://shoo.dev). The app bundles the pinned `@shoojs/auth` client instead of loading a script from shoo.dev. After sign-in it trades the short Shoo token for a 30-day cheapkb session kept in this browser, so you stay signed in until it expires or you log out. Log out ends this browser's session; Log out everywhere in the account menu ends every session. Each account can only access its own documents, images, and search results.
+Sign in with Google through [shoo.dev](https://shoo.dev). The app bundles the pinned `@shoojs/auth` client instead of loading a script from shoo.dev. After sign-in it trades the short Shoo token for a 30-day cheapkb session kept in this browser, so you stay signed in until it expires or you log out. Log out ends this browser's session; Log out everywhere in the account menu ends every session, but MCP keys stay active until you revoke them in Settings. Each account can only access its own documents, images, and search results.
 
 Open Settings from the avatar menu, which also shows how much of the plan you have used. It has three tabs:
 

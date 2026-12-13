@@ -124,7 +124,7 @@ export function AccountMenu({
               onClick={onSignOutEverywhere}
               variant="destructive"
             >
-              <LogOut /> Log out everywhere
+              <LogOut /> Log out everywhere (MCP keys stay active)
             </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
