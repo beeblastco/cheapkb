@@ -200,8 +200,9 @@ export async function handleSignInCallback(): Promise<boolean> {
   if (!params.has("code") || !params.has("state")) return false;
 
   restorePkceVerifier(params.get("state"));
+  // finishSignIn, unlike handleCallback, does not leave the page before the session is stored.
   const tokens = await shoo()
-    .handleCallback()
+    .finishSignIn()
     .catch(() => null);
   localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
   if (!tokens) {
