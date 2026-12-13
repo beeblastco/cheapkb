@@ -16,10 +16,7 @@ const SHOO_BASE_URL = "https://shoo.dev";
 /** POST /session trades a verified Shoo token for a 30-day cheapkb session token.
  * DELETE /session ends the caller's own session; DELETE /sessions ends every session. */
 export async function handler(
-  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
-    userId: string;
-    kind?: string;
-  }>,
+  event: APIGatewayProxyEventV2WithLambdaAuthorizer<{ userId: string }>,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const { userId, response: authError } = extractUserId(event);
   if (authError) return authError;
@@ -36,7 +33,7 @@ export async function handler(
   }
 
   // A session token cannot mint another one, so a session ends 30 days after Shoo sign-in.
-  if (event.requestContext.authorizer?.lambda?.kind !== "shoo") {
+  if (token.startsWith(SESSION_PREFIX)) {
     return json(403, { error: "Sign in with Shoo to start a session" });
   }
   const { allowed } = await checkRateLimit(

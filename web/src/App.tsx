@@ -13,7 +13,6 @@ import {
   apiCall,
   getIdentity,
   getUsageSummary,
-  getUserProfile,
   handleSignInCallback,
   isActiveStatus,
   mergeDocuments,
@@ -28,7 +27,7 @@ import { isListed } from "@/lib/folders";
 import type {
   Document,
   FolderSummary,
-  ShooIdentity,
+  Identity,
   UsageSummary,
 } from "@/lib/types";
 import { LogIn } from "lucide-react";
@@ -44,7 +43,7 @@ const POLL_MS = 3000;
 /** Root component: signed-out screen, or the documents workspace with its settings. */
 export default function App(): React.JSX.Element {
   // Read up front so a signed-in user never sees the sign-in card first.
-  const [identity, setIdentity] = useState<ShooIdentity | null>(() =>
+  const [identity, setIdentity] = useState<Identity | null>(() =>
     window.location.pathname === SHOO_CALLBACK_PATH ? null : getIdentity(),
   );
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -310,17 +309,14 @@ export default function App(): React.JSX.Element {
       }
       const currentIdentity = getIdentity();
       setIdentity(currentIdentity);
-      if (currentIdentity?.token) {
-        if (currentIdentity.userId) {
-          const profile = getUserProfile(currentIdentity);
-          posthog.identify(currentIdentity.userId, {
-            email: profile.email,
-            name: profile.name,
-          });
-          if (sessionStorage.getItem(SIGNED_IN_KEY)) {
-            sessionStorage.removeItem(SIGNED_IN_KEY);
-            posthog.capture("user_signed_in");
-          }
+      if (currentIdentity) {
+        posthog.identify(currentIdentity.userId, {
+          email: currentIdentity.profile.email,
+          name: currentIdentity.profile.name,
+        });
+        if (sessionStorage.getItem(SIGNED_IN_KEY)) {
+          sessionStorage.removeItem(SIGNED_IN_KEY);
+          posthog.capture("user_signed_in");
         }
         setDocuments(readPendingDocuments());
       }

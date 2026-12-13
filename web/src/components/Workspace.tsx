@@ -10,7 +10,7 @@ import { loadPostHog } from "@/lib/posthog";
 import type {
   Document,
   FolderSummary,
-  ShooIdentity,
+  Identity,
   UsageSummary,
 } from "@/lib/types";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -66,7 +66,7 @@ function WorkspaceContent({
   dismissNotice: (id: string) => void;
   documents: Document[];
   folders: string[];
-  identity: ShooIdentity;
+  identity: Identity;
   loadAll: (folder: string) => Promise<void>;
   loadDocuments: (showLoading?: boolean) => Promise<void>;
   loadMore: (folder: string) => Promise<boolean>;

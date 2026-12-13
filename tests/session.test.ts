@@ -44,7 +44,7 @@ describe("Session route", () => {
     const before = Date.now();
 
     const result = await handler(
-      sessionEvent("POST", "/v1/session", SHOO_TOKEN, "shoo"),
+      sessionEvent("POST", "/v1/session", SHOO_TOKEN),
     );
 
     expect(result.statusCode).toBe(201);
@@ -71,7 +71,7 @@ describe("Session route", () => {
     vi.stubGlobal("fetch", vi.fn());
 
     const result = await handler(
-      sessionEvent("POST", "/v1/session", `cks_${OWNER_ID}.fake`, "session"),
+      sessionEvent("POST", "/v1/session", `cks_${OWNER_ID}.fake`),
     );
 
     expect(result.statusCode).toBe(403);
@@ -92,7 +92,7 @@ describe("Session route", () => {
     );
 
     const result = await handler(
-      sessionEvent("POST", "/v1/session", SHOO_TOKEN, "shoo"),
+      sessionEvent("POST", "/v1/session", SHOO_TOKEN),
     );
 
     expect(result.statusCode).toBe(401);
@@ -106,7 +106,7 @@ describe("Session route", () => {
     );
 
     const result = await handler(
-      sessionEvent("POST", "/v1/session", SHOO_TOKEN, "shoo"),
+      sessionEvent("POST", "/v1/session", SHOO_TOKEN),
     );
 
     expect(result.statusCode).toBe(503);
@@ -116,9 +116,7 @@ describe("Session route", () => {
   it("ends only the caller's own session on log out", async () => {
     const token = `cks_${OWNER_ID}.fake`;
 
-    const result = await handler(
-      sessionEvent("DELETE", "/v1/session", token, "session"),
-    );
+    const result = await handler(sessionEvent("DELETE", "/v1/session", token));
 
     expect(result.statusCode).toBe(204);
     expect(
@@ -143,7 +141,7 @@ describe("Session route", () => {
       .resolves({ Items: [{ pk: "ACCOUNT#owner", sk: "SESSION#b" }] });
 
     const result = await handler(
-      sessionEvent("DELETE", "/v1/sessions", `cks_${OWNER_ID}.fake`, "session"),
+      sessionEvent("DELETE", "/v1/sessions", `cks_${OWNER_ID}.fake`),
     );
 
     expect(result.statusCode).toBe(204);
@@ -170,7 +168,6 @@ function sessionEvent(
   method: string,
   path: string,
   token: string,
-  kind: string,
 ): ReturnType<typeof apiEvent> {
   const event = apiEvent({ headers: { authorization: `Bearer ${token}` } });
 
@@ -178,7 +175,7 @@ function sessionEvent(
     ...event,
     requestContext: {
       ...event.requestContext,
-      authorizer: { lambda: { userId: "owner", kind: kind } },
+      authorizer: { lambda: { userId: "owner" } },
       http: { ...event.requestContext.http, method: method, path: path },
     },
   };

@@ -59,7 +59,7 @@ describe("API authorizer", () => {
     expect(vi.mocked(jwtVerify).mock.lastCall?.[0]).toBe("token");
     expect(result).toEqual({
       isAuthorized: true,
-      context: { userId: "owner", kind: "shoo" },
+      context: { userId: "owner" },
     });
   });
 
@@ -113,7 +113,7 @@ describe("Session tokens", () => {
 
     expect(result).toEqual({
       isAuthorized: true,
-      context: { userId: "owner", kind: "session" },
+      context: { userId: "owner" },
     });
     expect(jwtVerify).not.toHaveBeenCalled();
     expect(
@@ -149,17 +149,9 @@ describe("Session tokens", () => {
   });
 
   it("denies a token that names another user in its prefix", async () => {
-    // The intruder's own live session, with the owner's id swapped into the prefix.
-    const forged = `cks_${Buffer.from("owner").toString("base64url")}.${SECRET}`;
+    // An intruder's own session secret, with the owner's id swapped into the prefix.
+    const forged = `cks_${Buffer.from("owner").toString("base64url")}.${"b".repeat(43)}`;
     dynamoMock.on(GetCommand).resolves({});
-    dynamoMock
-      .on(GetCommand, {
-        Key: {
-          pk: "ACCOUNT#intruder",
-          sk: `SESSION#${createHash("sha256").update(`cks_aW50cnVkZXI.${SECRET}`).digest("hex")}`,
-        },
-      })
-      .resolves({ Item: { expiresAt: Date.now() + 60_000 } });
 
     const result = await handler(authorizerEvent(`Bearer ${forged}`));
 

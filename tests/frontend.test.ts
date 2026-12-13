@@ -143,33 +143,15 @@ describe("frontend", () => {
     });
 
     it("keeps a session that has not expired, with its profile", () => {
-      window.localStorage.setItem(
-        "cheapkb_session",
-        JSON.stringify({
-          token: "cks_user-1.fake",
-          userId: "user-1",
-          expiresAt: Date.now() + 600_000,
-          profile: PROFILE,
-        }),
-      );
-
-      expect(getIdentity()).toEqual({
+      const session = {
         token: "cks_user-1.fake",
         userId: "user-1",
+        expiresAt: Date.now() + 600_000,
         profile: PROFILE,
-      });
-    });
+      };
+      window.localStorage.setItem("cheapkb_session", JSON.stringify(session));
 
-    it("ignores a Shoo token left from before sessions", () => {
-      window.localStorage.setItem(
-        "shoo_identity",
-        JSON.stringify({
-          userId: "user-1",
-          token: jwt({ exp: Date.now() / 1000 + 600 }),
-        }),
-      );
-
-      expect(getIdentity()).toBeNull();
+      expect(getIdentity()).toEqual(session);
     });
 
     it("sends authenticated JSON requests to the configured API", async () => {
@@ -283,12 +265,7 @@ describe("frontend", () => {
         }),
       ).toString("base64url");
 
-      expect(
-        getUserProfile({
-          token: `header.${payload}.signature`,
-          userId: "ps-1",
-        }),
-      ).toEqual({
+      expect(getUserProfile(`header.${payload}.signature`)).toEqual({
         email: "user@example.com",
         initials: "CK",
         name: "Cheap KB",
@@ -971,12 +948,6 @@ describe("frontend", () => {
     expect(formatPercent(130)).toBe("100%");
   });
 });
-
-function jwt(claims: Record<string, unknown>): string {
-  const encode = (value: unknown) =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${encode({ alg: "none" })}.${encode(claims)}.signature`;
-}
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {

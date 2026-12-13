@@ -16,8 +16,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getUserProfile } from "@/lib/client";
-import type { ShooIdentity, UsageSummary } from "@/lib/types";
+import type { Identity, UsageSummary } from "@/lib/types";
 import { formatPercent } from "@/lib/utils";
 import {
   HelpCircle,
@@ -51,14 +50,14 @@ export function AccountMenu({
   onSignOutEverywhere,
   usage,
 }: {
-  identity: ShooIdentity;
+  identity: Identity;
   onOpenSettings: (tab: SettingsTab) => void;
   onSignOut: () => void;
   onSignOutEverywhere: () => void;
   usage: UsageSummary | null;
 }): React.JSX.Element {
   const [policy, setPolicy] = useState<keyof typeof POLICIES | null>(null);
-  const profile = getUserProfile(identity);
+  const { profile } = identity;
 
   return (
     <>

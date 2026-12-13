@@ -8,7 +8,7 @@ import {
   type Document,
   type McpKey,
   type McpPermission,
-  type ShooIdentity,
+  type Identity,
   type Tag,
   type TagColor,
   type UsageSummary,
@@ -55,12 +55,7 @@ const ACTIVE_STATUSES = [
   "EMBEDDING",
 ] as const;
 
-interface StoredSession {
-  token: string;
-  userId: string;
-  expiresAt: number;
-  profile: UserProfile;
-}
+type StoredSession = Identity & { expiresAt: number };
 
 interface PkceBackup {
   state: string;
@@ -207,17 +202,17 @@ export async function handleSignInCallback(): Promise<boolean> {
   if (!params.has("code") || !params.has("state")) return false;
 
   restorePkceVerifier(params.get("state"));
-  try {
-    await shoo().handleCallback();
-    localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
-  } catch {
+  const tokens = await shoo()
+    .handleCallback()
+    .catch(() => null);
+  localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
+  if (!tokens) {
     sessionStorage.removeItem(SHOO_PKCE_KEY);
-    localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
     window.history.replaceState(null, "", "/");
     throw new Error("Sign-in expired. Please sign in again.");
   }
   try {
-    await startSession();
+    await startSession(tokens.id_token, tokens.pairwise_sub);
   } catch (error) {
     window.history.replaceState(null, "", "/");
     throw error;
@@ -279,6 +274,7 @@ export async function revokeMcpKey(token: string, id: string): Promise<void> {
 /** Ends every session of the account, on every device, then signs this browser out. */
 export async function signOutEverywhere(token: string): Promise<void> {
   await apiCall(token, "DELETE", "/sessions");
+  // Already ended on the server, so signOut has no session left to delete.
   localStorage.removeItem(SESSION_KEY);
   signOut();
 }
@@ -513,23 +509,16 @@ export function getFileMimeType(file: File): string {
  * An expired token counts as signed out, so the app never sends a burst of
  * requests that each come back 401 or 403.
  */
-export function getIdentity(): ShooIdentity | null {
-  try {
-    const session = readSession();
-    if (!session) return null;
-    if (session.expiresAt <= Date.now()) {
-      localStorage.removeItem(SESSION_KEY);
-      posthog.reset();
-      return null;
-    }
-    return {
-      token: session.token,
-      userId: session.userId,
-      profile: session.profile,
-    };
-  } catch {
+export function getIdentity(): Identity | null {
+  const session = readSession();
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    localStorage.removeItem(SESSION_KEY);
+    posthog.reset();
     return null;
   }
+
+  return session;
 }
 
 export function getStatusBadgeVariant(
@@ -552,13 +541,12 @@ export function getStatusLabel(status: string): string {
   return status.charAt(0) + status.slice(1).toLowerCase();
 }
 
-/** The header profile (name, initials, email, picture): the one saved with the session,
- * or read from a Shoo token's claims when a session is being started. */
-export function getUserProfile(identity: ShooIdentity): UserProfile {
-  if (identity.profile) return identity.profile;
+/** Reads the header profile (name, initials, email, picture) from a Shoo token's claims;
+ * the session keeps it, since its own token carries none. */
+export function getUserProfile(shooToken: string): UserProfile {
   const fallback = "Account";
   try {
-    const [, payload] = identity.token.split(".");
+    const [, payload] = shooToken.split(".");
     const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
     const decoded = atob(
       normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="),
@@ -816,16 +804,11 @@ async function sha256Hex(file: File): Promise<string> {
   ).join("");
 }
 
-/** Trades the Shoo token from the callback for a 30-day cheapkb session and keeps the
- * profile from its claims, since the session token carries none. */
-async function startSession(): Promise<void> {
-  const { token, userId } = shoo().getIdentity();
-  if (!token || !userId)
-    throw new Error("Sign-in expired. Please sign in again.");
-  const profile = getUserProfile({ token: token });
+/** Trades the Shoo token from the callback for a 30-day cheapkb session. */
+async function startSession(shooToken: string, userId: string): Promise<void> {
   const response = await fetch(`${apiUrl()}/session`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${shooToken}` },
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   const data: Record<string, unknown> = await response.json().catch(() => ({}));
@@ -836,7 +819,7 @@ async function startSession(): Promise<void> {
     token: data.token,
     userId: userId,
     expiresAt: Number(data.expiresAt),
-    profile: profile,
+    profile: getUserProfile(shooToken),
   };
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
