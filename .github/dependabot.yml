@@ -18,6 +18,9 @@ updates:
       # Matches the nodejs22.x Lambda runtime; bump with the runtime.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # 0.3 replaced the PKCE storage our sign-in backup in web/src/lib/client.ts reads; lift once that flow is ported.
+      - dependency-name: "@shoojs/auth"
+        versions: [">=0.3.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
