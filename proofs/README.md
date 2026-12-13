@@ -6,7 +6,7 @@ Lean 4 proofs of the safety invariants CheapKB relies on: the upload and tag cap
 cd proofs
 lake build          # checks every proof and audits their axioms
 lake exe vectors    # writes vectors/*.json from the models
-cd .. && npx vitest run tests/proofs.test.ts
+cd .. && bunx vitest run tests/proofs.test.ts
 ```
 
 ## How the proofs stay tied to the code

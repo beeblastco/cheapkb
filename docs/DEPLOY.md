@@ -4,7 +4,7 @@ Copy `.env.example` to `.env`, set `AWS_ACCOUNT_ID` to the deployment account, a
 
 ```bash
 aws sts get-caller-identity --query Account --output text
-npx sst deploy --stage production
+bunx sst deploy --stage production
 ```
 
 The caller account must match `AWS_ACCOUNT_ID`. The deployment output includes the web address and the API base URL, `/v1` included.

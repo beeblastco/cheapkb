@@ -48,7 +48,7 @@ Point the dev server at a non-production stage. Production rejects tokens issued
 
 ```bash
 cd web
-API_URL=https://<stage-api-url>/v1 npm run dev
+API_URL=https://<stage-api-url>/v1 bun run dev
 ```
 
 Uploads from localhost also need `VITE_STORAGE_ORIGIN` and an S3 CORS rule for localhost, so test uploads on the deployed web app.

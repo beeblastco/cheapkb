@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.2",
   "scripts": {
     "dev": "sst dev",
     "build": "tsc --noEmit",
@@ -12,12 +13,12 @@
     "lint": "oxlint --report-unused-disable-directives-severity=error",
     "lint:fix": "oxlint --fix",
     "knip": "knip",
-    "web:build": "API_URL=https://example.execute-api.us-east-1.amazonaws.com/v1 VITE_POSTHOG_KEY=phc_ci VITE_POSTHOG_HOST=https://eu.i.posthog.com npm --prefix web run build",
+    "web:build": "API_URL=https://example.execute-api.us-east-1.amazonaws.com/v1 VITE_POSTHOG_KEY=phc_ci VITE_POSTHOG_HOST=https://eu.i.posthog.com bun run --cwd web build",
     "bundle:check": "node scripts/bundle-budget.ts --check",
     "bundle:record": "node scripts/bundle-budget.ts --record",
     "perf:check": "node scripts/web-perf-check.ts --check",
     "perf:record": "node scripts/web-perf-check.ts --record",
-    "check": "npm run lint && npm run knip && npm run format:check && npm run build && npm test",
+    "check": "bun run lint && bun run knip && bun run format:check && bun run build && bun run test",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {

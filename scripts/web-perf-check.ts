@@ -187,7 +187,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
 }
 if (failing > 0) {
   console.error(
-    `${failing} scenario(s) moved off budget. Fix extra renders, or run npm run perf:record to lock in a cut or accept intended growth, and say why in the PR.`,
+    `${failing} scenario(s) moved off budget. Fix extra renders, or run bun run perf:record to lock in a cut or accept intended growth, and say why in the PR.`,
   );
   process.exit(1);
 }
