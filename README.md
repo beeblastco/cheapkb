@@ -21,20 +21,20 @@ API: https://api.cheapkb.beeblast.co/v1
 
 ## Quickstart
 
-Prerequisites: Node.js 22.18 or later (the `scripts/*.ts` checks run TypeScript directly), AWS credentials, and Cohere Embed v4 access through Amazon Bedrock. The Lean proofs need [elan](https://github.com/leanprover/elan).
+Prerequisites: [Bun](https://bun.sh), Node.js 22.18 or later (the `scripts/*.ts` checks run TypeScript directly), AWS credentials, and Cohere Embed v4 access through Amazon Bedrock. The Lean proofs need [elan](https://github.com/leanprover/elan).
 
 ```bash
-npm ci --legacy-peer-deps
-npm --prefix web ci --legacy-peer-deps
+bun install
+bun install --cwd web
 cp .env.example .env
-npx sst dev
+bunx sst dev
 ```
 
-Start the web app against a non-production stage, such as the one `npx sst dev` deploys. Production rejects tokens issued to localhost.
+Start the web app against a non-production stage, such as the one `bunx sst dev` deploys. Production rejects tokens issued to localhost.
 
 ```bash
 cd web
-API_URL=https://<your-stage-api-url>/v1 npm run dev   # http://localhost:5173
+API_URL=https://<your-stage-api-url>/v1 bun run dev   # http://localhost:5173
 ```
 
 Uploads from localhost also need `VITE_STORAGE_ORIGIN` and an S3 CORS rule for localhost, so test uploads on the deployed web app.
@@ -79,21 +79,21 @@ New keys get read, write and delete unless you pick otherwise, and keys made bef
 ## Verify changes
 
 ```bash
-npm run check   # oxlint, knip, prettier, tsc, vitest
-npm run web:build      # the CI build: placeholder API URL and PostHog key
-npm run bundle:check   # initial and total JS against scripts/bundle-budgets.json
-npm run perf:check     # boots the build in headless Chromium, renders against scripts/render-budgets.json
+bun run check   # oxlint, knip, prettier, tsc, vitest
+bun run web:build      # the CI build: placeholder API URL and PostHog key
+bun run bundle:check   # initial and total JS against scripts/bundle-budgets.json
+bun run perf:check     # boots the build in headless Chromium, renders against scripts/render-budgets.json
 cd proofs && lake build && lake exe vectors   # Lean proofs and the vectors the tests use
 ```
 
-`perf:check` needs Chromium: run `npx playwright-core install --only-shell chromium` once, or set `CHROME_PATH`. When a size or render change is intended, re-record with `npm run bundle:record` or `npm run perf:record` and say why in the PR.
+`perf:check` needs Chromium: run `bunx playwright-core install --only-shell chromium` once, or set `CHROME_PATH`. When a size or render change is intended, re-record with `bun run bundle:record` or `bun run perf:record` and say why in the PR.
 
 The safety of the upload and tag caps, embedding counter, storage accounting, billing, rate limits and document lifecycle is proved in Lean 4. See [Proofs](proofs/README.md).
 
 ## Deploy
 
 ```bash
-npx sst deploy --stage production
+bunx sst deploy --stage production
 ```
 
 See [Deploy](docs/DEPLOY.md) for configuration and CI deployment.

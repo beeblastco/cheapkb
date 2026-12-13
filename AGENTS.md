@@ -46,14 +46,15 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 
 ## Checks and automation
 
-- Run `npm run check` (oxlint, knip, prettier, tsc, vitest) before calling work done. After `npm run web:build`, `npm run bundle:check` fails when the initial JavaScript (what `index.html` loads) or the total moves past `scripts/bundle-budgets.json` either way, and `npm run perf:check` boots the build in headless Chromium and fails on page errors or React renders that move off `scripts/render-budgets.json`. Re-record with `npm run bundle:record` or `npm run perf:record` and say why in the PR.
+- Bun is the package manager: install with `bun install` (and `bun install --cwd web`), run scripts with `bun run`, and never add npm, yarn or pnpm lockfiles.
+- Run `bun run check` (oxlint, knip, prettier, tsc, vitest) before calling work done. After `bun run web:build`, `bun run bundle:check` fails when the initial JavaScript (what `index.html` loads) or the total moves past `scripts/bundle-budgets.json` either way, and `bun run perf:check` boots the build in headless Chromium and fails on page errors or React renders that move off `scripts/render-budgets.json`. Re-record with `bun run bundle:record` or `bun run perf:record` and say why in the PR.
 - `.oxlintrc.json` runs `@shadcn/lint` on `web/src`: style shadcn components through their variants and sizes, not by overriding their color, spacing or typography. `web/src/components/ui/**` is exempt.
 - `.oxlintrc.json` also enforces `eqeqeq`, `radix`, `no-empty`, `no-implicit-coercion`, `no-plusplus`, `prefer-destructuring`, `import/no-duplicates` and the promise rules. `no-await-in-loop` stays off: pagination, retries, ordered side effects and free-tier throttling are sequential on purpose, so parallelize only when the iterations are independent.
-- In `web/src` the React Compiler rules (`set-state-in-effect`, `purity`, `refs`, `immutability` and others) are errors. `scripts/oxlint-plugin.ts` bans em dashes in copy and needs a reason on every `oxlint-disable` or `@ts-expect-error` (`-- reason` or a comment above). Unused disable directives fail lint, and `npm run knip` fails on unused files, exports and dependencies.
+- In `web/src` the React Compiler rules (`set-state-in-effect`, `purity`, `refs`, `immutability` and others) are errors. `scripts/oxlint-plugin.ts` bans em dashes in copy and needs a reason on every `oxlint-disable` or `@ts-expect-error` (`-- reason` or a comment above). Unused disable directives fail lint, and `bun run knip` fails on unused files, exports and dependencies.
 - `.codeant/configuration.json` turns off CodeAnt's antipattern scan, since oxlint now owns those rules. Its security, secrets, dependency, IaC and docstring scans stay on.
-- `npm install` sets `core.hooksPath` to `.githooks`, whose pre-commit runs gitleaks, oxlint and prettier on staged files. `.claude/settings.json` formats and lints every file an agent edits.
+- `bun install` sets `core.hooksPath` to `.githooks`, whose pre-commit runs gitleaks, oxlint and prettier on staged files. `.claude/settings.json` formats and lints every file an agent edits.
 - Editing a source line a proof is anchored to fails `tests/proofs.test.ts`. Update the model in `proofs/Proofs/*.lean`, run `cd proofs && lake build && lake exe vectors`, and commit the regenerated vectors. See `proofs/README.md`.
-- CI runs three jobs on every PR and push. Check runs lint, knip, format, typecheck, tests, the web build, the bundle budget and the render budget, plus an npm audit gate on PRs whose allowed advisories expire once a fix ships. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after all three pass.
+- CI runs three jobs on every PR and push. Check runs lint, knip, format, typecheck, tests, the web build, the bundle budget and the render budget, plus a `bun audit` gate on PRs whose allowed advisories expire once a fix ships. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after all three pass.
 
 ## Performance
 
@@ -62,7 +63,7 @@ Performance is not negotiable. Regressions come from shipping too much JavaScrip
 - Heavy SDKs such as PostHog and pdf.js load lazily, after first paint or on first use.
 - Effects only sync with something outside React. Derive values during render, and reset state in the handler that caused the change.
 - Rows are memoized and keep their object when a poll leaves them unchanged, so a quiet poll renders nothing.
-- The bundle and render budgets are ratchets. When growth is intended, re-record with `npm run bundle:record` or `npm run perf:record` and say why in the PR.
+- The bundle and render budgets are ratchets. When growth is intended, re-record with `bun run bundle:record` or `bun run perf:record` and say why in the PR.
 
 ## Tests
 

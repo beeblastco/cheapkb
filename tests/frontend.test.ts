@@ -904,7 +904,7 @@ describe("frontend", () => {
 
   describe("production build", () => {
     it("uses a restrictive CSP and fingerprints local assets", () => {
-      execFileSync("npm", ["--prefix", "web", "run", "build"], {
+      execFileSync("bun", ["run", "--cwd", "web", "build"], {
         env: {
           ...process.env,
           API_URL: API_URL,

@@ -94,7 +94,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
 }
 if (failing > 0) {
   console.error(
-    `${failing} bundle metric(s) moved past the tolerance. Run npm run bundle:record to lock in a shrink, or to accept intended growth and explain it in the PR.`,
+    `${failing} bundle metric(s) moved past the tolerance. Run bun run bundle:record to lock in a shrink, or to accept intended growth and explain it in the PR.`,
   );
   process.exit(1);
 }

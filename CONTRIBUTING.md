@@ -11,13 +11,13 @@ Thanks for helping improve CheapKB.
 
 ## Development Setup
 
-Prerequisites: Node.js 22.18 or later, AWS credentials, and [elan](https://github.com/leanprover/elan) for the Lean proofs.
+Prerequisites: [Bun](https://bun.sh), Node.js 22.18 or later, AWS credentials, and [elan](https://github.com/leanprover/elan) for the Lean proofs.
 
 1. Install dependencies:
 
    ```bash
-   npm ci --legacy-peer-deps
-   npm --prefix web ci --legacy-peer-deps
+   bun install
+   bun install --cwd web
    ```
 
 2. Copy `.env.example` to `.env` and configure it.
@@ -25,7 +25,7 @@ Prerequisites: Node.js 22.18 or later, AWS credentials, and [elan](https://githu
 3. Start the development environment:
 
    ```bash
-   npx sst dev
+   bunx sst dev
    ```
 
 ## Pull Request Process

@@ -122,7 +122,8 @@ export default $config({
       path: "web",
       domain: domain,
       build: {
-        command: "npm ci --legacy-peer-deps --ignore-scripts && npm run build",
+        command:
+          "bun install --frozen-lockfile --ignore-scripts && bun run build",
         output: "dist",
       },
       environment: {
