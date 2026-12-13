@@ -698,18 +698,19 @@ export function signOut(): void {
   if (signingOut) return;
   signingOut = true;
   const token = readSession()?.token;
-  if (token) {
-    fetch(`${apiUrl()}/session`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-      keepalive: true,
-    }).catch(() => undefined);
-  }
   localStorage.removeItem(SESSION_KEY);
   shoo().clearIdentity();
   localStorage.removeItem(SHOO_PKCE_BACKUP_KEY);
   posthog.reset();
-  window.location.reload();
+  // Waits briefly for the server delete, since a reload can cancel a request in flight.
+  const ended = token
+    ? fetch(`${apiUrl()}/session`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(3000),
+      })
+    : Promise.resolve();
+  ended.catch(() => undefined).finally(() => window.location.reload());
 }
 
 export function validateUploadFile(file: File): string | undefined {
@@ -943,7 +944,6 @@ function parseMetadata(
   };
 }
 
-/** Restores the PKCE verifier from its localStorage backup if it matches. */
 function readSession(): StoredSession | null {
   try {
     const session = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
@@ -955,6 +955,7 @@ function readSession(): StoredSession | null {
   }
 }
 
+/** Restores the PKCE verifier from its localStorage backup if it matches. */
 function restorePkceVerifier(callbackState: string | null): void {
   if (sessionStorage.getItem(SHOO_PKCE_KEY)) return;
   const rawBackup = localStorage.getItem(SHOO_PKCE_BACKUP_KEY);

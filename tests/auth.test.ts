@@ -18,7 +18,8 @@ import { extractUserId } from "../functions/utils";
 import { apiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
-const OWNER_SESSION = `cks_${Buffer.from("owner").toString("base64url")}.secret`;
+const SECRET = "a".repeat(43);
+const OWNER_SESSION = `cks_${Buffer.from("owner").toString("base64url")}.${SECRET}`;
 const OWNER_SESSION_KEY = {
   pk: "ACCOUNT#owner",
   sk: `SESSION#${createHash("sha256").update(OWNER_SESSION).digest("hex")}`,
@@ -115,6 +116,18 @@ describe("Session tokens", () => {
       context: { userId: "owner", kind: "session" },
     });
     expect(jwtVerify).not.toHaveBeenCalled();
+    expect(
+      dynamoMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead,
+    ).toBe(true);
+  });
+
+  it("denies a malformed session token without reading DynamoDB", async () => {
+    const oversized = `cks_${"A".repeat(3000)}.${SECRET}`;
+
+    const result = await handler(authorizerEvent(`Bearer ${oversized}`));
+
+    expect(result.isAuthorized).toBe(false);
+    expect(dynamoMock.commandCalls(GetCommand)).toHaveLength(0);
   });
 
   it("denies an expired session whose row TTL has not removed yet", async () => {
@@ -137,13 +150,13 @@ describe("Session tokens", () => {
 
   it("denies a token that names another user in its prefix", async () => {
     // The intruder's own live session, with the owner's id swapped into the prefix.
-    const forged = `cks_${Buffer.from("owner").toString("base64url")}.intruder-secret`;
+    const forged = `cks_${Buffer.from("owner").toString("base64url")}.${SECRET}`;
     dynamoMock.on(GetCommand).resolves({});
     dynamoMock
       .on(GetCommand, {
         Key: {
           pk: "ACCOUNT#intruder",
-          sk: `SESSION#${createHash("sha256").update("cks_aW50cnVkZXI.intruder-secret").digest("hex")}`,
+          sk: `SESSION#${createHash("sha256").update(`cks_aW50cnVkZXI.${SECRET}`).digest("hex")}`,
         },
       })
       .resolves({ Item: { expiresAt: Date.now() + 60_000 } });

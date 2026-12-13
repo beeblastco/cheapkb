@@ -46,9 +46,9 @@ export async function handler(
 /** Returns the owner of a live session token, or "" when it is unknown, revoked or expired.
  * The row is keyed by the full token's hash, so a forged user id in the prefix finds nothing. */
 export async function verifySessionToken(token: string): Promise<string> {
-  const [encodedUserId] = token.slice(SESSION_PREFIX.length).split(".");
-  const userId = Buffer.from(encodedUserId, "base64url").toString();
-  if (!userId) return "";
+  const match = /^cks_([A-Za-z0-9_-]{1,200})\.[A-Za-z0-9_-]{43}$/.exec(token);
+  if (!match) return "";
+  const userId = Buffer.from(match[1], "base64url").toString();
   const result = await dynamo.send(
     new GetCommand({
       TableName: process.env.ACCOUNTS_TABLE_NAME,
@@ -56,6 +56,8 @@ export async function verifySessionToken(token: string): Promise<string> {
         pk: `ACCOUNT#${userId}`,
         sk: `SESSION#${createHash("sha256").update(token).digest("hex")}`,
       },
+      // A session is read right after it is written, and a stale deny is cached for 5 minutes.
+      ConsistentRead: true,
     }),
   );
 
