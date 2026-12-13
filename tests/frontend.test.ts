@@ -154,6 +154,47 @@ describe("frontend", () => {
       expect(getIdentity()).toEqual(session);
     });
 
+    it("stores the session before leaving the sign-in callback", async () => {
+      const events: string[] = [];
+      const virtualConsole = new VirtualConsole();
+      // jsdom reports each page change as an unimplemented navigation.
+      virtualConsole.on("jsdomError", () => {
+        events.push("navigate");
+      });
+      const dom = new JSDOM("", {
+        url: "https://cheapkb.test/shoo/callback?code=c&state=s",
+        virtualConsole: virtualConsole,
+      });
+      globalThis.window = dom.window as unknown as Window &
+        typeof globalThis.window;
+      globalThis.localStorage = dom.window.localStorage as unknown as Storage;
+      globalThis.sessionStorage = dom.window
+        .sessionStorage as unknown as Storage;
+      sessionStorage.setItem(
+        "shoo_pkce",
+        JSON.stringify({ state: "s", verifier: "v", createdAt: Date.now() }),
+      );
+      const claims = Buffer.from('{"email":"ada@example.com"}').toString(
+        "base64url",
+      );
+      globalThis.fetch = vi.fn(async (url: string | URL) => {
+        events.push(new URL(url).pathname);
+        return new Response(
+          JSON.stringify(
+            String(url).endsWith("/token")
+              ? { id_token: `e30.${claims}.sig`, pairwise_sub: "user-1" }
+              : { token: "cks_user-1.fake", expiresAt: Date.now() + 60_000 },
+          ),
+        );
+      }) as typeof fetch;
+      const { handleSignInCallback } = await import("../web/src/lib/client");
+
+      await handleSignInCallback();
+
+      expect(events).toEqual(["/token", "/v1/session", "navigate"]);
+      expect(getIdentity()?.token).toBe("cks_user-1.fake");
+    });
+
     it("sends authenticated JSON requests to the configured API", async () => {
       const fetchMock = vi.fn().mockResolvedValue(
         new Response(JSON.stringify({ documents: [] }), {
