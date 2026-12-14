@@ -43,7 +43,8 @@ const MAX_TEXT_LIMIT_CHARS = 1_000_000;
  * also a short-lived link to its stored file, and for a Word file to its Markdown, for the web preview.
  * With ?text=formatted or ?text=raw (and ?offset= and ?limit= character counts), returns that slice
  * of the text the parse stage stored instead: formatted keeps its Markdown and page breaks, raw is
- * the same words as plain text. Slices page with offsetChars and nextOffsetChars, so a long
+ * the file's own stored text exactly, except for a Word file, whose Markdown renders down to plain
+ * words. Slices page with offsetChars and nextOffsetChars, so a long
  * document takes several reads and no response is unbounded. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
@@ -129,9 +130,12 @@ export async function handler(
       const current = await getDocument(documentId, dynamo, TableName, true);
       if (!isOwnedInScope(current, userId, scope)) {
         return {
-          statusCode: 404,
+          statusCode: 409,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ error: "Document not found" }),
+          body: JSON.stringify({
+            error:
+              "Document moved out of the folder while its text was being read",
+          }),
         };
       }
     }
@@ -308,15 +312,15 @@ function splitTableRow(row: string): string[] {
   return cells.map((value) => value.trim());
 }
 
-/** Renders stored text as plain text. Word and Markdown documents carry Markdown structure, so
- * their headings, lists and tables come off (Word comment, highlight and shading marks unwrap
- * too); every other type's stored text is already plain extracted text, returned unchanged. */
+/** Renders stored text as plain text. Only a Word file's stored text is a Markdown conversion
+ * rather than the file's own text, so only it changes: its marks unwrap and its headings, lists
+ * and tables come off. Every other type's stored text is the file's own (or, for a PDF, its
+ * extracted) text, returned exactly as stored. */
 function toPlainText(formatted: string, mimeType: string): string {
-  if (mimeType !== DOCX_MIME_TYPE && mimeType !== "text/markdown") {
+  if (mimeType !== DOCX_MIME_TYPE) {
     return formatted;
   }
-  const source =
-    mimeType === DOCX_MIME_TYPE ? unwrapMarks(formatted) : formatted;
+  const source = unwrapMarks(formatted);
 
   return source
     .split("\n")

@@ -631,10 +631,10 @@ describe("MCP", () => {
     expect(JSON.parse(result.content[0].text)).toMatchObject({
       documentId: "doc-1",
       format: "raw",
-      text: "Title",
+      text: "# Tit",
       offsetChars: 0,
       returnedChars: 5,
-      totalChars: 18,
+      totalChars: 20,
       nextOffsetChars: 5,
     });
     expect(formatted.isError).toBe(false);

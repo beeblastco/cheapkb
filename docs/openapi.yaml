@@ -172,9 +172,8 @@ paths:
         With text=formatted or text=raw the response is a DocumentTextResponse instead: one slice
         of the text the parse stage stored, paged by offset and limit. Formatted keeps the Markdown
         and page breaks CheapKB indexed (Word files keep headings, lists, tables, comments and color
-        marks); raw is the same words as plain text with that Markdown structure removed, for
-        Word and Markdown documents only (other types already store plain extracted text). Images
-        have no text.
+        marks); raw is the file's own stored text exactly, except for a Word file, whose Markdown
+        renders down to plain words. Images have no text.
       tags: [documents]
       parameters:
         - { $ref: "#/components/parameters/DocumentId" }
@@ -217,7 +216,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Text was asked for, but the document has none to give; it is an image, or parsing has not stored its text yet
+          description: Text was asked for, but the document has none to give; it is an image, parsing has not stored its text yet, the stored pages are missing or empty, or a folder key's document moved out of its folder while the text was being read
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1259,7 +1258,7 @@ components:
         format:
           type: string
           enum: [formatted, raw]
-          description: Formatted is the Markdown or page text CheapKB indexed, pages joined by a blank line. Raw is the same words as plain text; for Word and Markdown documents the Markdown headings, lists and tables come off (Word comment, highlight and shading marks unwrap too), and for other types the extracted text is already plain, so raw matches formatted.
+          description: Formatted is the Markdown or page text CheapKB indexed, pages joined by a blank line. Raw is the file's own stored text exactly (a PDF's extracted text), except for a Word document, whose stored Markdown renders down to plain words with headings, lists, tables and comment, highlight and shading marks removed.
         text:
           type: string
           description: The requested slice of the document's text

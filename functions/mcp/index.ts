@@ -676,7 +676,7 @@ function registerReadTools(
     {
       title: "Get document text",
       description:
-        'Get one document\'s extracted text in slices. format "formatted" (the default) is the Markdown or page text CheapKB indexed: Word files keep their headings, lists, tables, comments and color marks. format "raw" is the same words as plain text, with that Markdown structure removed for Word and Markdown documents; other types already store plain text. Images have no text. Page through a long document with offsetChars and limitChars (default 100000, at most 1000000); the result carries totalChars and nextOffsetChars, null at the end.',
+        'Get one document\'s extracted text in slices. format "formatted" (the default) is the Markdown or page text CheapKB indexed: Word files keep their headings, lists, tables, comments and color marks. format "raw" returns its own stored text exactly, except for Word documents, whose stored Markdown renders down to plain words. Images have no text. Page through a long document with offsetChars and limitChars (default 100000, at most 1000000); the result carries totalChars and nextOffsetChars, null at the end.',
       inputSchema: z.object({
         documentId: z.string().describe("Document id"),
         format: z

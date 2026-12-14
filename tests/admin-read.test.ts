@@ -658,8 +658,21 @@ describe("document read APIs", () => {
       });
       const body = JSON.parse(response.body!);
 
-      expect(response.statusCode).toBe(404);
+      expect(response.statusCode).toBe(409);
+      expect(body.error).toBe(
+        "Document moved out of the folder while its text was being read",
+      );
       expect(body.text).toBeUndefined();
+    });
+
+    it("returns a Markdown file's own text exactly as raw", async () => {
+      mockTextDocument("EMBEDDED", "text/markdown", [
+        { pageNumber: 1, text: "# Title\n\n- item" },
+      ]);
+
+      const { body } = await getText({ text: "raw" });
+
+      expect(body.text).toBe("# Title\n\n- item");
     });
 
     it("returns text instead of file links when both are asked for", async () => {
