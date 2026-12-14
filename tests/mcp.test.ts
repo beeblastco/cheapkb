@@ -2,6 +2,7 @@ import {
   BedrockRuntimeClient,
   InvokeModelCommand,
 } from "@aws-sdk/client-bedrock-runtime";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   QueryVectorsCommand,
   S3VectorsClient,
@@ -53,6 +54,7 @@ import { hashMcpKey } from "../functions/utils";
 import { apiEvent, bedrockEmbeddings } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const s3Mock = mockClient(S3Client);
 const bedrockMock = mockClient(BedrockRuntimeClient);
 const vectorsMock = mockClient(S3VectorsClient);
 const MCP_URL = "https://api.example.com/v1/mcp";
@@ -65,6 +67,7 @@ const POST_CONTEXT = {
 describe("MCP", () => {
   beforeEach(() => {
     dynamoMock.reset();
+    s3Mock.reset();
     vi.unstubAllGlobals();
   });
 
@@ -197,6 +200,7 @@ describe("MCP", () => {
       "search",
       "list_documents",
       "get_document",
+      "get_document_text",
       "add_document",
       "create_upload",
       "update_document",
@@ -360,6 +364,7 @@ describe("MCP", () => {
       "search",
       "list_documents",
       "get_document",
+      "get_document_text",
       "add_document",
       "create_upload",
       "update_document",
@@ -454,6 +459,7 @@ describe("MCP", () => {
       "search",
       "list_documents",
       "get_document",
+      "get_document_text",
       "list_tags",
       "get_usage",
       "get_account",
@@ -472,6 +478,7 @@ describe("MCP", () => {
       "search",
       "list_documents",
       "get_document",
+      "get_document_text",
       "list_tags",
       "get_usage",
       "get_account",
@@ -511,6 +518,7 @@ describe("MCP", () => {
       "search",
       "list_documents",
       "get_document",
+      "get_document_text",
       "delete_document",
       "delete_folder",
       "list_tags",
@@ -584,6 +592,50 @@ describe("MCP", () => {
     expect(empty.isError).toBe(true);
     expect(notBase64.isError).toBe(true);
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
+  it("returns a document's raw text slice through get_document_text", async () => {
+    const apiKey = await trustKey({});
+    const client = await connect(apiKey, "2026-07-28");
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        pk: "DOC#doc-1",
+        sk: "META",
+        userId: "owner",
+        title: "Notes",
+        status: "EMBEDDED",
+        mimeType: "text/markdown",
+        folder: "",
+      },
+    });
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: {
+        transformToString: async () =>
+          JSON.stringify({
+            pages: [{ pageNumber: 1, text: "# Title\n\nHello world" }],
+          }),
+      } as never,
+    });
+
+    const result = await client.callTool({
+      name: "get_document_text",
+      arguments: { documentId: "doc-1", format: "raw", limitChars: 5 },
+    });
+    await client.close();
+
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
+      documentId: "doc-1",
+      format: "raw",
+      text: "Title",
+      offsetChars: 0,
+      returnedChars: 5,
+      totalChars: 18,
+      nextOffsetChars: 5,
+    });
+    expect(s3Mock.commandCalls(GetObjectCommand)[0].args[0].input.Key).toBe(
+      "parsed/doc-1/v1/pages.json",
+    );
   });
 });
 

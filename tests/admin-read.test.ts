@@ -1,3 +1,4 @@
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   BatchGetCommand,
   DynamoDBDocumentClient,
@@ -22,12 +23,14 @@ import type { Document } from "../functions/types";
 import { apiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const s3Mock = mockClient(S3Client);
 const DOCX =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 describe("document read APIs", () => {
   beforeEach(() => {
     dynamoMock.reset();
+    s3Mock.reset();
   });
 
   describe("GET /documents", () => {
@@ -448,6 +451,137 @@ describe("document read APIs", () => {
       expect(textUrl.searchParams.get("response-content-type")).toBe(
         "text/plain; charset=utf-8",
       );
+    });
+
+    const TEXT_PAGES = [
+      { pageNumber: 1, text: "# Title\n\nHello [Comment: note] world" },
+      { pageNumber: 2, text: "| A | B |\n| --- | --- |\n| 1 | 2 |" },
+    ];
+    const FORMATTED = TEXT_PAGES.map((page) => page.text).join("\n\n");
+
+    function mockTextDocument(
+      status = "EMBEDDED",
+      mimeType = "application/pdf",
+    ) {
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          title: "Document",
+          status: status,
+          sourceKey: "raw/doc-1/document.pdf",
+          mimeType: mimeType,
+        },
+      });
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: {
+          transformToString: async () => JSON.stringify({ pages: TEXT_PAGES }),
+        } as never,
+      });
+    }
+
+    async function getText(query: Record<string, string>) {
+      const response = await getDocument(
+        apiEvent({
+          pathParameters: { id: "doc-1" },
+          queryStringParameters: query,
+        }),
+      );
+
+      return { response: response, body: JSON.parse(response.body!) };
+    }
+
+    it("returns the formatted text in slices that page to the end", async () => {
+      mockTextDocument();
+
+      const first = await getText({ text: "formatted", limit: "10" });
+      const second = await getText({
+        text: "formatted",
+        offset: String(FORMATTED.length - 3),
+      });
+
+      expect(first.response.statusCode).toBe(200);
+      expect(first.body).toMatchObject({
+        documentId: "doc-1",
+        format: "formatted",
+        text: FORMATTED.slice(0, 10),
+        offsetChars: 0,
+        returnedChars: 10,
+        totalChars: FORMATTED.length,
+        nextOffsetChars: 10,
+      });
+      expect(s3Mock.commandCalls(GetObjectCommand)[0].args[0].input.Key).toBe(
+        "parsed/doc-1/v1/pages.json",
+      );
+      expect(second.body.text).toBe(FORMATTED.slice(-3));
+      expect(second.body.nextOffsetChars).toBeNull();
+    });
+
+    it("returns the same words as plain text in raw format", async () => {
+      mockTextDocument();
+
+      const { response, body } = await getText({ text: "raw" });
+
+      expect(response.statusCode).toBe(200);
+      expect(body.format).toBe("raw");
+      expect(body.text).toBe("Title\n\nHello note world\n\nA\tB\n1\t2");
+    });
+
+    it.each([
+      ["an unknown format", { text: "markdown" }],
+      ["a negative offset", { text: "raw", offset: "-1" }],
+      ["a zero limit", { text: "raw", limit: "0" }],
+      ["a limit over the cap", { text: "raw", limit: "1000001" }],
+    ])("refuses text with %s", async (_, query) => {
+      mockTextDocument();
+
+      const { response } = await getText(query);
+
+      expect(response.statusCode).toBe(400);
+    });
+
+    it("refuses text for an image, which has none", async () => {
+      mockTextDocument("EMBEDDED", "image/png");
+
+      const { response, body } = await getText({ text: "formatted" });
+
+      expect(response.statusCode).toBe(409);
+      expect(body.error).toBe("Images have no text to retrieve");
+      expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0);
+    });
+
+    it("refuses text before parsing has stored any", async () => {
+      mockTextDocument("UPLOADED");
+
+      const { response, body } = await getText({ text: "raw" });
+
+      expect(response.statusCode).toBe(409);
+      expect(body.error).toBe("Document text is not available yet");
+    });
+
+    it("refuses text when the stored pages are missing", async () => {
+      mockTextDocument();
+      s3Mock
+        .on(GetObjectCommand)
+        .rejects(
+          Object.assign(new Error("no such key"), { name: "NoSuchKey" }),
+        );
+
+      const { response } = await getText({ text: "formatted" });
+
+      expect(response.statusCode).toBe(409);
+    });
+
+    it("does not expose text owned by another user", async () => {
+      dynamoMock.on(GetCommand).resolves({
+        Item: { pk: "DOC#doc-1", sk: "META", userId: "another-user" },
+      });
+
+      const { response } = await getText({ text: "raw" });
+
+      expect(response.statusCode).toBe(404);
+      expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0);
     });
 
     it.each([

@@ -167,7 +167,13 @@ paths:
   /documents/{id}:
     get:
       operationId: getDocument
-      summary: Get a single document with chunk details and, on request, a short-lived file link
+      summary: Get a single document with chunk details and, on request, a short-lived file link or a slice of its text
+      description: |
+        With text=formatted or text=raw the response is a DocumentTextResponse instead: one slice
+        of the text the parse stage stored, paged by offset and limit. Formatted keeps the Markdown
+        and page breaks CheapKB indexed (Word files keep headings, lists, tables, comments and color
+        marks); raw is the same words as plain text with that Markdown structure removed. Images
+        have no text.
       tags: [documents]
       parameters:
         - { $ref: "#/components/parameters/DocumentId" }
@@ -176,9 +182,25 @@ paths:
           required: false
           description: Pass 1 to include fileUrl, and textUrl for a Word file
           schema: { type: string, enum: ["1"] }
+        - name: text
+          in: query
+          required: false
+          description: Return a slice of the document's extracted text in this format instead of chunk details
+          schema: { type: string, enum: [formatted, raw] }
+        - name: offset
+          in: query
+          required: false
+          description: Character offset to start the text slice at, 0 by default
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          required: false
+          description: Maximum characters in the text slice, 100000 by default and 1000000 at most
+          schema:
+            { type: integer, minimum: 1, maximum: 1000000, default: 100000 }
       responses:
         "200":
-          description: Document with chunks
+          description: Document with chunks, or a text slice when text is passed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DocumentDetailResponse" }
@@ -190,6 +212,11 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Text was asked for, but the document has none to give; it is an image, or parsing has not stored its text yet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     patch:
       operationId: updateDocument
       summary: Rename a document, update its tags or move it to another folder, in metadata and vectors
@@ -1193,6 +1220,49 @@ components:
           type: string
           nullable: true
           description: For a Word file, a link to the Markdown it was indexed as, served as plain text, under the same conditions as fileUrl. Null until parsing has written it, after a parse failure, and for every other type.
+
+    DocumentTextResponse:
+      type: object
+      required:
+        [
+          documentId,
+          format,
+          text,
+          offsetChars,
+          returnedChars,
+          totalChars,
+          nextOffsetChars,
+        ]
+      properties:
+        documentId:
+          type: string
+        title:
+          type: string
+        mimeType:
+          type: string
+          nullable: true
+        status:
+          type: string
+        format:
+          type: string
+          enum: [formatted, raw]
+          description: Formatted is the Markdown or page text CheapKB indexed, pages joined by a blank line. Raw is the same words as plain text with Markdown headings, lists, tables and Word comment, highlight and shading marks removed.
+        text:
+          type: string
+          description: The requested slice of the document's text
+        offsetChars:
+          type: integer
+          description: Character offset this slice starts at
+        returnedChars:
+          type: integer
+          description: Characters in this slice
+        totalChars:
+          type: integer
+          description: Characters in the full text in this format
+        nextOffsetChars:
+          type: integer
+          nullable: true
+          description: Offset for the next slice, or null when this slice reached the end
 
     ChunkSummary:
       type: object
