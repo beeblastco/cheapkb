@@ -36,9 +36,16 @@ const INLINE_MIME_TYPES = new Set([
   "text/markdown",
   "text/plain",
 ]);
+const DEFAULT_TEXT_LIMIT_CHARS = 100_000;
+const MAX_TEXT_LIMIT_CHARS = 1_000_000;
 
 /** GET /documents/{id}: returns one owned document and its chunk statuses; with ?file=1,
- * also a short-lived link to its stored file, and for a Word file to its Markdown, for the web preview. */
+ * also a short-lived link to its stored file, and for a Word file to its Markdown, for the web preview.
+ * With ?text=formatted or ?text=raw (and ?offset= and ?limit= character counts), returns that slice
+ * of the text the parse stage stored instead: formatted keeps its Markdown and page breaks, raw is
+ * the file's own stored text exactly, except for a Word file, whose Markdown renders down to plain
+ * words. Slices page with offsetChars and nextOffsetChars, so a long
+ * document takes several reads and no response is unbounded. */
 export async function handler(
   event: APIGatewayProxyEventV2WithLambdaAuthorizer<{
     userId: string;
@@ -57,6 +64,28 @@ export async function handler(
     };
   }
 
+  const query = event.queryStringParameters ?? {};
+  const textFormat = query.text;
+  const offsetChars = parseCharCount(query.offset, 0);
+  const limitChars = parseCharCount(query.limit, DEFAULT_TEXT_LIMIT_CHARS);
+  if (
+    textFormat !== undefined &&
+    ((textFormat !== "formatted" && textFormat !== "raw") ||
+      offsetChars === null ||
+      limitChars === null ||
+      limitChars < 1 ||
+      limitChars > MAX_TEXT_LIMIT_CHARS)
+  ) {
+    return {
+      statusCode: 400,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        error:
+          "text must be formatted or raw, offset a non-negative integer, limit 1 to 1000000",
+      }),
+    };
+  }
+
   // A folder key reads strongly, so a document just moved out of its folder stays hidden.
   const doc = await getDocument(documentId, dynamo, TableName, Boolean(scope));
   if (!isOwnedInScope(doc, userId, scope)) {
@@ -68,6 +97,90 @@ export async function handler(
   }
 
   const mimeType = doc.mimeType ?? "";
+
+  if (textFormat !== undefined) {
+    const unavailable = {
+      statusCode: 409,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        error: mimeType.startsWith("image/")
+          ? "Images have no text to retrieve"
+          : "Document text is not available yet",
+      }),
+    };
+    if (
+      mimeType.startsWith("image/") ||
+      !hasParsedText(doc.status, doc.failedStep)
+    ) {
+      return unavailable;
+    }
+    let formatted: string;
+    try {
+      formatted = await readParsedText(documentId);
+    } catch (err) {
+      if ((err as { name?: string }).name === "NoSuchKey") return unavailable;
+      throw err;
+    }
+    if (formatted.length === 0) return unavailable;
+    const fullText =
+      textFormat === "raw" ? toPlainText(formatted, mimeType) : formatted;
+    // A folder key rechecked after the read, so a document moved out while its pages
+    // loaded does not deliver text the key can no longer reach.
+    if (scope) {
+      const current = await getDocument(documentId, dynamo, TableName, true);
+      if (!isOwnedInScope(current, userId, scope)) {
+        return {
+          statusCode: 409,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            error:
+              "Document moved out of the folder while its text was being read",
+          }),
+        };
+      }
+    }
+    // Slice on character boundaries, never between the halves of a surrogate pair.
+    let start = offsetChars ?? 0;
+    if (
+      start < fullText.length &&
+      fullText.charCodeAt(start) >= 0xdc00 &&
+      fullText.charCodeAt(start) <= 0xdfff
+    ) {
+      start += 1;
+    }
+    let end = Math.min(
+      start + (limitChars ?? DEFAULT_TEXT_LIMIT_CHARS),
+      fullText.length,
+    );
+    if (
+      end > start &&
+      fullText.charCodeAt(end - 1) >= 0xd800 &&
+      fullText.charCodeAt(end - 1) <= 0xdbff
+    ) {
+      end -= 1;
+    }
+    const text = fullText.slice(start, end);
+
+    return {
+      statusCode: 200,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        documentId: docId(doc.pk),
+        title: doc.title,
+        mimeType: doc.mimeType,
+        status: doc.status,
+        contentSha256: doc.contentSha256 ?? null,
+        updatedAt: doc.updatedAt,
+        format: textFormat,
+        text: text,
+        offsetChars: start,
+        returnedChars: text.length,
+        totalChars: fullText.length,
+        nextOffsetChars: end < fullText.length ? end : null,
+      }),
+    };
+  }
+
   // Only the web preview asks, so agents polling get_document never carry a file link.
   const fileKey =
     event.queryStringParameters?.file === "1" &&
@@ -122,6 +235,35 @@ export async function handler(
   };
 }
 
+/** Parses a non-negative integer query value, or null when it is not one. */
+function parseCharCount(
+  value: string | undefined,
+  fallback: number,
+): number | null {
+  if (value === undefined) return fallback;
+  if (!/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+/** Reads the parse stage's stored pages and joins their text in page order. */
+async function readParsedText(documentId: string): Promise<string> {
+  const resp = await s3.send(
+    new GetObjectCommand({
+      Bucket: StorageBucketName,
+      Key: `parsed/${documentId}/v1/pages.json`,
+    }),
+  );
+  const stored = JSON.parse(await resp.Body!.transformToString()) as {
+    pages?: Array<{ text?: unknown }>;
+  };
+
+  return (stored.pages ?? [])
+    .map((page) => (typeof page.text === "string" ? page.text : ""))
+    .join("\n\n");
+}
+
 /** Signs a short-lived link to a stored object. A Word file downloads, the inline types keep
  * their type, and anything else reads as plain text, so a stored HTML file never runs. */
 async function signFileLink(key: string, mimeType: string): Promise<string> {
@@ -146,4 +288,92 @@ async function signFileLink(key: string, mimeType: string): Promise<string> {
       signingDate: new Date(Math.floor(Date.now() / windowMs) * windowMs),
     },
   );
+}
+
+/** Splits one Markdown table row into its trimmed cells, undoing \| and \\ escapes. */
+function splitTableRow(row: string): string[] {
+  const body = row.replace(/^\||\|$/g, "");
+  const cells: string[] = [];
+  let cell = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (char === "\\" && (body[i + 1] === "|" || body[i + 1] === "\\")) {
+      cell += body[i + 1];
+      i += 1;
+    } else if (char === "|") {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  cells.push(cell);
+
+  return cells.map((value) => value.trim());
+}
+
+/** Renders stored text as plain text. Only a Word file's stored text is a Markdown conversion
+ * rather than the file's own text, so only it changes: its marks unwrap and its headings, lists
+ * and tables come off. Every other type's stored text is the file's own (or, for a PDF, its
+ * extracted) text, returned exactly as stored. */
+function toPlainText(formatted: string, mimeType: string): string {
+  if (mimeType !== DOCX_MIME_TYPE) {
+    return formatted;
+  }
+  const source = unwrapMarks(formatted);
+
+  return source
+    .split("\n")
+    .flatMap((line) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("|")) {
+        return [line.replace(/^#{1,6}\s+/, "").replace(/^\s*-\s+/, "")];
+      }
+      if (/^\|[\s:|-]+$/.test(trimmed) && trimmed.includes("---")) return [];
+      const cells = splitTableRow(trimmed);
+
+      return [cells.join("\t")];
+    })
+    .join("\n");
+}
+
+/** Unwraps Word marks ([Comment: ...], [Highlight color: ...], [Shading #hex: ...]) to the words
+ * they wrap, matching brackets by depth so nested marks and brackets inside comments survive. */
+function unwrapMarks(text: string): string {
+  let result = "";
+  let index = 0;
+  while (index < text.length) {
+    const open = text.indexOf("[", index);
+    if (open === -1) {
+      result += text.slice(index);
+      break;
+    }
+    const prefix =
+      /^\[(?:Comment|Highlight [^\]:]+|Shading #[0-9A-Fa-f]{6}): /.exec(
+        text.slice(open),
+      );
+    if (!prefix) {
+      result += text.slice(index, open + 1);
+      index = open + 1;
+      continue;
+    }
+    const start = open + prefix[0].length;
+    let depth = 1;
+    let cursor = start;
+    while (cursor < text.length && depth > 0) {
+      if (text[cursor] === "[") depth += 1;
+      else if (text[cursor] === "]") depth -= 1;
+      cursor += 1;
+    }
+    if (depth !== 0) {
+      result += text.slice(index, open + 1);
+      index = open + 1;
+      continue;
+    }
+    result +=
+      text.slice(index, open) + unwrapMarks(text.slice(start, cursor - 1));
+    index = cursor;
+  }
+
+  return result;
 }

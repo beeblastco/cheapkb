@@ -1,3 +1,4 @@
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   BatchGetCommand,
   DynamoDBDocumentClient,
@@ -22,12 +23,14 @@ import type { Document } from "../functions/types";
 import { apiEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const s3Mock = mockClient(S3Client);
 const DOCX =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 describe("document read APIs", () => {
   beforeEach(() => {
     dynamoMock.reset();
+    s3Mock.reset();
   });
 
   describe("GET /documents", () => {
@@ -448,6 +451,307 @@ describe("document read APIs", () => {
       expect(textUrl.searchParams.get("response-content-type")).toBe(
         "text/plain; charset=utf-8",
       );
+    });
+
+    const TEXT_PAGES = [
+      { pageNumber: 1, text: "# Title\n\nHello [Comment: note] world" },
+      { pageNumber: 2, text: "| A | B |\n| --- | --- |\n| 1 | 2 |" },
+    ];
+    const FORMATTED = TEXT_PAGES.map((page) => page.text).join("\n\n");
+
+    function mockTextDocument(
+      status = "EMBEDDED",
+      mimeType = "application/pdf",
+      pages: Array<{ pageNumber: number; text: string }> = TEXT_PAGES,
+      extra: Record<string, unknown> = {},
+    ) {
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          title: "Document",
+          status: status,
+          sourceKey: "raw/doc-1/document.pdf",
+          mimeType: mimeType,
+          contentSha256: "abc123",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          ...extra,
+        },
+      });
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: {
+          transformToString: async () => JSON.stringify({ pages: pages }),
+        } as never,
+      });
+    }
+
+    async function getText(query: Record<string, string>) {
+      const response = await getDocument(
+        apiEvent({
+          pathParameters: { id: "doc-1" },
+          queryStringParameters: query,
+        }),
+      );
+
+      return { response: response, body: JSON.parse(response.body!) };
+    }
+
+    it("returns the formatted text in slices that page to the end", async () => {
+      mockTextDocument();
+
+      const first = await getText({ text: "formatted", limit: "10" });
+      const second = await getText({
+        text: "formatted",
+        offset: String(FORMATTED.length - 3),
+      });
+
+      expect(first.response.statusCode).toBe(200);
+      expect(first.body).toMatchObject({
+        documentId: "doc-1",
+        contentSha256: "abc123",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        format: "formatted",
+        text: FORMATTED.slice(0, 10),
+        offsetChars: 0,
+        returnedChars: 10,
+        totalChars: FORMATTED.length,
+        nextOffsetChars: 10,
+      });
+      expect(s3Mock.commandCalls(GetObjectCommand)[0].args[0].input.Key).toBe(
+        "parsed/doc-1/v1/pages.json",
+      );
+      expect(second.body.text).toBe(FORMATTED.slice(-3));
+      expect(second.body.nextOffsetChars).toBeNull();
+    });
+
+    it("returns the same words as plain text in raw format for a Word file", async () => {
+      mockTextDocument("EMBEDDED", DOCX);
+
+      const { response, body } = await getText({ text: "raw" });
+
+      expect(response.statusCode).toBe(200);
+      expect(body.format).toBe("raw");
+      expect(body.text).toBe("Title\n\nHello note world\n\nA\tB\n1\t2");
+    });
+
+    it("unwraps nested Word marks and keeps brackets inside them", async () => {
+      mockTextDocument("EMBEDDED", DOCX, [
+        {
+          pageNumber: 1,
+          text: "# Head\n\n- item one\n\n[Highlight yellow: a [Comment: see [1] here] b]\n\n| A \\| B | C |\n| --- | --- |\n| 1 | 2 |",
+        },
+      ]);
+
+      const { body } = await getText({ text: "raw" });
+
+      expect(body.text).toBe(
+        "Head\n\nitem one\n\na see [1] here b\n\nA | B\tC\n1\t2",
+      );
+    });
+
+    it("returns a PDF's extracted text unchanged as raw", async () => {
+      mockTextDocument();
+
+      const { body } = await getText({ text: "raw" });
+
+      expect(body.text).toBe(FORMATTED);
+    });
+
+    it("never slices between the halves of a surrogate pair", async () => {
+      mockTextDocument("EMBEDDED", "application/pdf", [
+        { pageNumber: 1, text: "a😀b" },
+      ]);
+
+      const first = await getText({ text: "formatted", limit: "2" });
+      const second = await getText({ text: "formatted", offset: "2" });
+
+      expect(first.body.text).toBe("a");
+      expect(first.body.nextOffsetChars).toBe(1);
+      expect(second.body).toMatchObject({
+        text: "b",
+        offsetChars: 3,
+        nextOffsetChars: null,
+      });
+    });
+
+    it.each([
+      ["PARSING", undefined, 409],
+      ["QUEUED", undefined, 409],
+      ["DELETING", undefined, 409],
+      ["FAILED", "PARSING", 409],
+      ["FAILED", "EMBEDDING", 200],
+    ])(
+      "answers status %s with %i for text",
+      async (status, failedStep, expected) => {
+        mockTextDocument(status, "application/pdf", TEXT_PAGES, {
+          failedStep: failedStep,
+        });
+
+        const { response } = await getText({ text: "formatted" });
+
+        expect(response.statusCode).toBe(expected);
+      },
+    );
+
+    it("refuses text when the stored pages hold none", async () => {
+      mockTextDocument("EMBEDDED", "application/pdf", []);
+
+      const { response } = await getText({ text: "formatted" });
+
+      expect(response.statusCode).toBe(409);
+    });
+
+    it("gives a folder key text inside its folder, and none outside it", async () => {
+      mockTextDocument("EMBEDDED", "application/pdf", TEXT_PAGES, {
+        folder: "team/",
+      });
+      const inside = await getDocument({
+        ...folderKeyEvent(
+          "team/",
+          { text: "formatted", limit: "5" },
+          "GET /documents/{id}",
+        ),
+        pathParameters: { id: "doc-1" },
+      });
+      const outside = await getDocument({
+        ...folderKeyEvent(
+          "other/",
+          { text: "formatted" },
+          "GET /documents/{id}",
+        ),
+        pathParameters: { id: "doc-1" },
+      });
+
+      expect(inside.statusCode).toBe(200);
+      expect(JSON.parse(inside.body!).text).toBe(FORMATTED.slice(0, 5));
+      expect(outside.statusCode).toBe(404);
+    });
+
+    it("withholds text when the document moves out of the folder mid-read", async () => {
+      const inScope = {
+        pk: "DOC#doc-1",
+        sk: "META",
+        userId: "owner",
+        title: "Document",
+        status: "EMBEDDED",
+        mimeType: "application/pdf",
+        folder: "team/",
+      };
+      dynamoMock
+        .on(GetCommand)
+        .resolvesOnce({ Item: inScope })
+        .resolvesOnce({ Item: { ...inScope, movingTo: "other/" } });
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: {
+          transformToString: async () => JSON.stringify({ pages: TEXT_PAGES }),
+        } as never,
+      });
+
+      const response = await getDocument({
+        ...folderKeyEvent(
+          "team/",
+          { text: "formatted" },
+          "GET /documents/{id}",
+        ),
+        pathParameters: { id: "doc-1" },
+      });
+      const body = JSON.parse(response.body!);
+
+      expect(response.statusCode).toBe(409);
+      expect(body.error).toBe(
+        "Document moved out of the folder while its text was being read",
+      );
+      expect(body.text).toBeUndefined();
+    });
+
+    it("returns a Markdown file's own text exactly as raw", async () => {
+      mockTextDocument("EMBEDDED", "text/markdown", [
+        { pageNumber: 1, text: "# Title\n\n- item" },
+      ]);
+
+      const { body } = await getText({ text: "raw" });
+
+      expect(body.text).toBe("# Title\n\n- item");
+    });
+
+    it("returns text instead of file links when both are asked for", async () => {
+      mockTextDocument();
+
+      const { response, body } = await getText({
+        text: "formatted",
+        file: "1",
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(body.format).toBe("formatted");
+      expect(body.fileUrl).toBeUndefined();
+    });
+
+    it("ignores paging values on a request that did not ask for text", async () => {
+      mockTextDocument();
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+      const { response, body } = await getText({ offset: "-1" });
+
+      expect(response.statusCode).toBe(200);
+      expect(body.chunkCount).toBe(0);
+    });
+
+    it.each([
+      ["an unknown format", { text: "markdown" }],
+      ["a negative offset", { text: "raw", offset: "-1" }],
+      ["a zero limit", { text: "raw", limit: "0" }],
+      ["a limit over the cap", { text: "raw", limit: "1000001" }],
+    ])("refuses text with %s", async (_, query) => {
+      mockTextDocument();
+
+      const { response } = await getText(query);
+
+      expect(response.statusCode).toBe(400);
+    });
+
+    it("refuses text for an image, which has none", async () => {
+      mockTextDocument("EMBEDDED", "image/png");
+
+      const { response, body } = await getText({ text: "formatted" });
+
+      expect(response.statusCode).toBe(409);
+      expect(body.error).toBe("Images have no text to retrieve");
+      expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0);
+    });
+
+    it("refuses text before parsing has stored any", async () => {
+      mockTextDocument("UPLOADED");
+
+      const { response, body } = await getText({ text: "raw" });
+
+      expect(response.statusCode).toBe(409);
+      expect(body.error).toBe("Document text is not available yet");
+    });
+
+    it("refuses text when the stored pages are missing", async () => {
+      mockTextDocument();
+      s3Mock
+        .on(GetObjectCommand)
+        .rejects(
+          Object.assign(new Error("no such key"), { name: "NoSuchKey" }),
+        );
+
+      const { response } = await getText({ text: "formatted" });
+
+      expect(response.statusCode).toBe(409);
+    });
+
+    it("does not expose text owned by another user", async () => {
+      dynamoMock.on(GetCommand).resolves({
+        Item: { pk: "DOC#doc-1", sk: "META", userId: "another-user" },
+      });
+
+      const { response } = await getText({ text: "raw" });
+
+      expect(response.statusCode).toBe(404);
+      expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0);
     });
 
     it.each([

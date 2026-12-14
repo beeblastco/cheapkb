@@ -69,7 +69,7 @@ Each agent gets its own named key, so making a new key never cuts off another ag
 
 | Permission        | Tools                                                                                                                                                                                         |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| read (every key)  | `search`, `list_documents`, `get_document`; without a folder also `list_tags`, `get_usage`, `get_account`                                                                                     |
+| read (every key)  | `search`, `list_documents`, `get_document`, `get_document_text`; without a folder also `list_tags`, `get_usage`, `get_account`                                                                |
 | write             | `add_document`, `create_upload`, `update_document`, `rename_document`, `reindex_document`, `create_folder`, `move_documents`, `move_folder`; without a folder also `create_tag`, `update_tag` |
 | delete            | `delete_document`, `delete_folder`; without a folder also `delete_tag`                                                                                                                        |
 | admin (no folder) | `list_keys`, `create_key`, `revoke_key`; with delete also `delete_all_data`                                                                                                                   |

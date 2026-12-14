@@ -671,6 +671,54 @@ function registerReadTools(
         ),
       ),
   );
+  server.registerTool(
+    "get_document_text",
+    {
+      title: "Get document text",
+      description:
+        'Get one document\'s extracted text in slices. format "formatted" (the default) is the Markdown or page text CheapKB indexed: Word files keep their headings, lists, tables, comments and color marks. format "raw" returns its own stored text exactly, except for Word documents, whose stored Markdown renders down to plain words. Images have no text. Page through a long document with offsetChars and limitChars (default 100000, at most 1000000); the result carries totalChars and nextOffsetChars, null at the end.',
+      inputSchema: z.object({
+        documentId: z.string().describe("Document id"),
+        format: z
+          .enum(["formatted", "raw"])
+          .optional()
+          .describe(
+            'Text to return: "formatted" Markdown as indexed, or "raw" plain text',
+          ),
+        offsetChars: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Character offset to start at, 0 by default"),
+        limitChars: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000000)
+          .optional()
+          .describe("Maximum characters to return, 100000 by default"),
+      }),
+      annotations: READ_ONLY,
+    },
+    async ({ documentId, format, offsetChars, limitChars }) =>
+      toToolResult(
+        await getHandler(
+          withUser(event, caller, {
+            pathParameters: { id: documentId },
+            queryStringParameters: {
+              text: format ?? "formatted",
+              ...(offsetChars === undefined
+                ? {}
+                : { offset: String(offsetChars) }),
+              ...(limitChars === undefined
+                ? {}
+                : { limit: String(limitChars) }),
+            },
+          }),
+        ),
+      ),
+  );
 }
 
 /** Adding, editing and moving documents and folders, for a key with the write permission. */
