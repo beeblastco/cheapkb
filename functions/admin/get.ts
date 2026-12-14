@@ -68,13 +68,12 @@ export async function handler(
   const offsetChars = parseCharCount(query.offset, 0);
   const limitChars = parseCharCount(query.limit, DEFAULT_TEXT_LIMIT_CHARS);
   if (
-    (textFormat !== undefined &&
-      textFormat !== "formatted" &&
-      textFormat !== "raw") ||
-    offsetChars === null ||
-    limitChars === null ||
-    limitChars < 1 ||
-    limitChars > MAX_TEXT_LIMIT_CHARS
+    textFormat !== undefined &&
+    ((textFormat !== "formatted" && textFormat !== "raw") ||
+      offsetChars === null ||
+      limitChars === null ||
+      limitChars < 1 ||
+      limitChars > MAX_TEXT_LIMIT_CHARS)
   ) {
     return {
       statusCode: 400,
@@ -121,9 +120,42 @@ export async function handler(
       if ((err as { name?: string }).name === "NoSuchKey") return unavailable;
       throw err;
     }
-    const fullText = textFormat === "raw" ? toPlainText(formatted) : formatted;
-    const text = fullText.slice(offsetChars, offsetChars + limitChars);
-    const returnedEnd = offsetChars + text.length;
+    if (formatted.length === 0) return unavailable;
+    const fullText =
+      textFormat === "raw" ? toPlainText(formatted, mimeType) : formatted;
+    // A folder key rechecked after the read, so a document moved out while its pages
+    // loaded does not deliver text the key can no longer reach.
+    if (scope) {
+      const current = await getDocument(documentId, dynamo, TableName, true);
+      if (!isOwnedInScope(current, userId, scope)) {
+        return {
+          statusCode: 404,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ error: "Document not found" }),
+        };
+      }
+    }
+    // Slice on character boundaries, never between the halves of a surrogate pair.
+    let start = offsetChars ?? 0;
+    if (
+      start < fullText.length &&
+      fullText.charCodeAt(start) >= 0xdc00 &&
+      fullText.charCodeAt(start) <= 0xdfff
+    ) {
+      start += 1;
+    }
+    let end = Math.min(
+      start + (limitChars ?? DEFAULT_TEXT_LIMIT_CHARS),
+      fullText.length,
+    );
+    if (
+      end > start &&
+      fullText.charCodeAt(end - 1) >= 0xd800 &&
+      fullText.charCodeAt(end - 1) <= 0xdbff
+    ) {
+      end -= 1;
+    }
+    const text = fullText.slice(start, end);
 
     return {
       statusCode: 200,
@@ -133,12 +165,14 @@ export async function handler(
         title: doc.title,
         mimeType: doc.mimeType,
         status: doc.status,
+        contentSha256: doc.contentSha256 ?? null,
+        updatedAt: doc.updatedAt,
         format: textFormat,
         text: text,
-        offsetChars: offsetChars,
+        offsetChars: start,
         returnedChars: text.length,
         totalChars: fullText.length,
-        nextOffsetChars: returnedEnd < fullText.length ? returnedEnd : null,
+        nextOffsetChars: end < fullText.length ? end : null,
       }),
     };
   }
@@ -274,16 +308,17 @@ function splitTableRow(row: string): string[] {
   return cells.map((value) => value.trim());
 }
 
-/** Renders stored Markdown as plain text: Word comment, highlight and shading marks are unwrapped
- * to the words they wrap, heading and list markers come off, and tables become tab-separated rows
- * with their separator row dropped. */
-function toPlainText(formatted: string): string {
-  const unwrapped = formatted.replace(
-    /\[(?:Comment|Highlight [^\]:]+|Shading #[0-9A-Fa-f]{6}): ([^\]]*)\]/g,
-    "$1",
-  );
+/** Renders stored text as plain text. Word and Markdown documents carry Markdown structure, so
+ * their headings, lists and tables come off (Word comment, highlight and shading marks unwrap
+ * too); every other type's stored text is already plain extracted text, returned unchanged. */
+function toPlainText(formatted: string, mimeType: string): string {
+  if (mimeType !== DOCX_MIME_TYPE && mimeType !== "text/markdown") {
+    return formatted;
+  }
+  const source =
+    mimeType === DOCX_MIME_TYPE ? unwrapMarks(formatted) : formatted;
 
-  return unwrapped
+  return source
     .split("\n")
     .flatMap((line) => {
       const trimmed = line.trim();
@@ -296,4 +331,45 @@ function toPlainText(formatted: string): string {
       return [cells.join("\t")];
     })
     .join("\n");
+}
+
+/** Unwraps Word marks ([Comment: ...], [Highlight color: ...], [Shading #hex: ...]) to the words
+ * they wrap, matching brackets by depth so nested marks and brackets inside comments survive. */
+function unwrapMarks(text: string): string {
+  let result = "";
+  let index = 0;
+  while (index < text.length) {
+    const open = text.indexOf("[", index);
+    if (open === -1) {
+      result += text.slice(index);
+      break;
+    }
+    const prefix =
+      /^\[(?:Comment|Highlight [^\]:]+|Shading #[0-9A-Fa-f]{6}): /.exec(
+        text.slice(open),
+      );
+    if (!prefix) {
+      result += text.slice(index, open + 1);
+      index = open + 1;
+      continue;
+    }
+    const start = open + prefix[0].length;
+    let depth = 1;
+    let cursor = start;
+    while (cursor < text.length && depth > 0) {
+      if (text[cursor] === "[") depth += 1;
+      else if (text[cursor] === "]") depth -= 1;
+      cursor += 1;
+    }
+    if (depth !== 0) {
+      result += text.slice(index, open + 1);
+      index = open + 1;
+      continue;
+    }
+    result +=
+      text.slice(index, open) + unwrapMarks(text.slice(start, cursor - 1));
+    index = cursor;
+  }
+
+  return result;
 }

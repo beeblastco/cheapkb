@@ -462,6 +462,8 @@ describe("document read APIs", () => {
     function mockTextDocument(
       status = "EMBEDDED",
       mimeType = "application/pdf",
+      pages: Array<{ pageNumber: number; text: string }> = TEXT_PAGES,
+      extra: Record<string, unknown> = {},
     ) {
       dynamoMock.on(GetCommand).resolves({
         Item: {
@@ -472,11 +474,14 @@ describe("document read APIs", () => {
           status: status,
           sourceKey: "raw/doc-1/document.pdf",
           mimeType: mimeType,
+          contentSha256: "abc123",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          ...extra,
         },
       });
       s3Mock.on(GetObjectCommand).resolves({
         Body: {
-          transformToString: async () => JSON.stringify({ pages: TEXT_PAGES }),
+          transformToString: async () => JSON.stringify({ pages: pages }),
         } as never,
       });
     }
@@ -504,6 +509,8 @@ describe("document read APIs", () => {
       expect(first.response.statusCode).toBe(200);
       expect(first.body).toMatchObject({
         documentId: "doc-1",
+        contentSha256: "abc123",
+        updatedAt: "2026-01-01T00:00:00.000Z",
         format: "formatted",
         text: FORMATTED.slice(0, 10),
         offsetChars: 0,
@@ -518,14 +525,164 @@ describe("document read APIs", () => {
       expect(second.body.nextOffsetChars).toBeNull();
     });
 
-    it("returns the same words as plain text in raw format", async () => {
-      mockTextDocument();
+    it("returns the same words as plain text in raw format for a Word file", async () => {
+      mockTextDocument("EMBEDDED", DOCX);
 
       const { response, body } = await getText({ text: "raw" });
 
       expect(response.statusCode).toBe(200);
       expect(body.format).toBe("raw");
       expect(body.text).toBe("Title\n\nHello note world\n\nA\tB\n1\t2");
+    });
+
+    it("unwraps nested Word marks and keeps brackets inside them", async () => {
+      mockTextDocument("EMBEDDED", DOCX, [
+        {
+          pageNumber: 1,
+          text: "# Head\n\n- item one\n\n[Highlight yellow: a [Comment: see [1] here] b]\n\n| A \\| B | C |\n| --- | --- |\n| 1 | 2 |",
+        },
+      ]);
+
+      const { body } = await getText({ text: "raw" });
+
+      expect(body.text).toBe(
+        "Head\n\nitem one\n\na see [1] here b\n\nA | B\tC\n1\t2",
+      );
+    });
+
+    it("returns a PDF's extracted text unchanged as raw", async () => {
+      mockTextDocument();
+
+      const { body } = await getText({ text: "raw" });
+
+      expect(body.text).toBe(FORMATTED);
+    });
+
+    it("never slices between the halves of a surrogate pair", async () => {
+      mockTextDocument("EMBEDDED", "application/pdf", [
+        { pageNumber: 1, text: "a😀b" },
+      ]);
+
+      const first = await getText({ text: "formatted", limit: "2" });
+      const second = await getText({ text: "formatted", offset: "2" });
+
+      expect(first.body.text).toBe("a");
+      expect(first.body.nextOffsetChars).toBe(1);
+      expect(second.body).toMatchObject({
+        text: "b",
+        offsetChars: 3,
+        nextOffsetChars: null,
+      });
+    });
+
+    it.each([
+      ["PARSING", undefined, 409],
+      ["QUEUED", undefined, 409],
+      ["DELETING", undefined, 409],
+      ["FAILED", "PARSING", 409],
+      ["FAILED", "EMBEDDING", 200],
+    ])(
+      "answers status %s with %i for text",
+      async (status, failedStep, expected) => {
+        mockTextDocument(status, "application/pdf", TEXT_PAGES, {
+          failedStep: failedStep,
+        });
+
+        const { response } = await getText({ text: "formatted" });
+
+        expect(response.statusCode).toBe(expected);
+      },
+    );
+
+    it("refuses text when the stored pages hold none", async () => {
+      mockTextDocument("EMBEDDED", "application/pdf", []);
+
+      const { response } = await getText({ text: "formatted" });
+
+      expect(response.statusCode).toBe(409);
+    });
+
+    it("gives a folder key text inside its folder, and none outside it", async () => {
+      mockTextDocument("EMBEDDED", "application/pdf", TEXT_PAGES, {
+        folder: "team/",
+      });
+      const inside = await getDocument({
+        ...folderKeyEvent(
+          "team/",
+          { text: "formatted", limit: "5" },
+          "GET /documents/{id}",
+        ),
+        pathParameters: { id: "doc-1" },
+      });
+      const outside = await getDocument({
+        ...folderKeyEvent(
+          "other/",
+          { text: "formatted" },
+          "GET /documents/{id}",
+        ),
+        pathParameters: { id: "doc-1" },
+      });
+
+      expect(inside.statusCode).toBe(200);
+      expect(JSON.parse(inside.body!).text).toBe(FORMATTED.slice(0, 5));
+      expect(outside.statusCode).toBe(404);
+    });
+
+    it("withholds text when the document moves out of the folder mid-read", async () => {
+      const inScope = {
+        pk: "DOC#doc-1",
+        sk: "META",
+        userId: "owner",
+        title: "Document",
+        status: "EMBEDDED",
+        mimeType: "application/pdf",
+        folder: "team/",
+      };
+      dynamoMock
+        .on(GetCommand)
+        .resolvesOnce({ Item: inScope })
+        .resolvesOnce({ Item: { ...inScope, movingTo: "other/" } });
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: {
+          transformToString: async () => JSON.stringify({ pages: TEXT_PAGES }),
+        } as never,
+      });
+
+      const response = await getDocument({
+        ...folderKeyEvent(
+          "team/",
+          { text: "formatted" },
+          "GET /documents/{id}",
+        ),
+        pathParameters: { id: "doc-1" },
+      });
+      const body = JSON.parse(response.body!);
+
+      expect(response.statusCode).toBe(404);
+      expect(body.text).toBeUndefined();
+    });
+
+    it("returns text instead of file links when both are asked for", async () => {
+      mockTextDocument();
+
+      const { response, body } = await getText({
+        text: "formatted",
+        file: "1",
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(body.format).toBe("formatted");
+      expect(body.fileUrl).toBeUndefined();
+    });
+
+    it("ignores paging values on a request that did not ask for text", async () => {
+      mockTextDocument();
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+
+      const { response, body } = await getText({ offset: "-1" });
+
+      expect(response.statusCode).toBe(200);
+      expect(body.chunkCount).toBe(0);
     });
 
     it.each([

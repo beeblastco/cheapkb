@@ -621,6 +621,10 @@ describe("MCP", () => {
       name: "get_document_text",
       arguments: { documentId: "doc-1", format: "raw", limitChars: 5 },
     });
+    const formatted = await client.callTool({
+      name: "get_document_text",
+      arguments: { documentId: "doc-1" },
+    });
     await client.close();
 
     expect(result.isError).toBe(false);
@@ -632,6 +636,13 @@ describe("MCP", () => {
       returnedChars: 5,
       totalChars: 18,
       nextOffsetChars: 5,
+    });
+    expect(formatted.isError).toBe(false);
+    expect(JSON.parse(formatted.content[0].text)).toMatchObject({
+      format: "formatted",
+      text: "# Title\n\nHello world",
+      totalChars: 20,
+      nextOffsetChars: null,
     });
     expect(s3Mock.commandCalls(GetObjectCommand)[0].args[0].input.Key).toBe(
       "parsed/doc-1/v1/pages.json",

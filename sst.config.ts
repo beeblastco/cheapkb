@@ -644,12 +644,13 @@ export default $config({
           actions: ["dynamodb:GetItem", "dynamodb:Query"],
           resources: [table.arn],
         },
-        // Signs the short-lived preview links; the handler checks ownership first.
+        // Signs the short-lived preview links and reads stored text; the handler checks ownership first.
         {
           actions: ["s3:GetObject"],
           resources: [
             pulumi.interpolate`${storage.arn}/raw/*`,
             pulumi.interpolate`${storage.arn}/parsed/*/v1/document.md`,
+            pulumi.interpolate`${storage.arn}/parsed/*/v1/pages.json`,
           ],
         },
       ],
