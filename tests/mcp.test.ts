@@ -391,6 +391,11 @@ describe("MCP", () => {
     const apiKey = await trustKey({});
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: [] } });
+    dynamoMock
+      .on(QueryCommand, {
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      })
+      .resolves({ Items: [{ sk: "FOLDER#projects/acme/" }] });
     dynamoMock.on(BatchWriteCommand).resolves({});
     const client = await connect(apiKey, "2026-07-28");
 

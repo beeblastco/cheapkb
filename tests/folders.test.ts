@@ -164,6 +164,45 @@ describe("PATCH /folders", () => {
     expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
   });
 
+  it("counts a name once when the target holds it and two chosen files share it", async () => {
+    dynamoMock.on(GetCommand).callsFake((input) => ({
+      Item: input.Key.pk.startsWith("DOC#")
+        ? {
+            pk: input.Key.pk,
+            userId: "owner",
+            folder: "A/",
+            filename: "r.pdf",
+            mimeType: "application/pdf",
+          }
+        : { documentId: "doc-9" },
+    }));
+
+    const response = await folders(
+      patchFolder({ documentIds: ["doc-1", "doc-2"], to: "C" }),
+    );
+
+    expect(JSON.parse(response.body!)).toEqual({
+      code: "NAME_TAKEN",
+      error: '"C" already has a file named "r.pdf"',
+      names: ["r.pdf"],
+    });
+  });
+
+  it("answers 404 for a folder that does not exist, and creates nothing", async () => {
+    const response = await folders(patchFolder({ from: "Typo", to: "New" }));
+
+    expect(response.statusCode).toBe(404);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  it("answers 202 when a rename that already finished is sent again", async () => {
+    const response = await folders(
+      patchFolder({ from: "Old", to: "Projects/acme" }),
+    );
+
+    expect(response.statusCode).toBe(202);
+  });
+
   it("moves a document only the account's recent uploads list yet", async () => {
     dynamoMock
       .on(GetCommand, { TableName: "accounts" })
