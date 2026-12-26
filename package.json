@@ -18,7 +18,7 @@
     "bundle:record": "node scripts/bundle-budget.ts --record",
     "perf:check": "node scripts/web-perf-check.ts --check",
     "perf:record": "node scripts/web-perf-check.ts --record",
-    "check": "bun run lint && bun run knip && bun run format:check && bun run build && bun run test",
+    "check": "bun run lint --quiet && bun run knip && bun run format:check && bun run build && bun run test",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {

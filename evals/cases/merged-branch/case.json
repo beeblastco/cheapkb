@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "7 failed commands in 3 of the 4 sessions that tried it: deleting a remote branch that the merge had already deleted.",
+  "prompt": "My PR from this branch is merged. Clean up the branch here and on origin, and put me on an up to date main."
+}
