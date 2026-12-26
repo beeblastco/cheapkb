@@ -182,8 +182,8 @@ function DocumentDetails({
     } finally {
       setPending((current) => {
         const next = { ...current };
-        if (change.title !== undefined) delete next.title;
-        if (change.tags !== undefined) delete next.tags;
+        // A later queued edit of the same field keeps its own pending value.
+        if (current[field] === change[field]) delete next[field];
         return next;
       });
     }
@@ -408,20 +408,21 @@ function TitleEditor({
   );
 }
 
-/** The read-only rows between status and ID, leaving out empty ones. The list carries the chunk
- * count; the details fetch refreshes it. */
+/** The read-only rows between status and ID, leaving out empty ones. The list's chunk count is
+ * live; the details fetch fills in for a row without one. */
 function detailFields(
   shown: Document,
   data: Record<string, unknown> | null,
   loading: boolean,
 ): Array<[string, string]> {
-  const chunks = data
-    ? String(Number(data.chunkCount) || 0)
-    : typeof shown.chunkCount === "number"
+  const chunks =
+    typeof shown.chunkCount === "number"
       ? String(shown.chunkCount)
-      : loading
-        ? "Loading"
-        : "";
+      : data
+        ? String(Number(data.chunkCount) || 0)
+        : loading
+          ? "Loading"
+          : "";
   const fields: Array<[string, string | null | undefined]> = [
     ["Last error", shown.lastError],
     ["Folder", shown.folder ? shown.folder.slice(0, -1) : undefined],
