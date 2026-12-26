@@ -77,6 +77,12 @@ function parseRecord(): ReturnType<typeof sqsEvent> {
   );
 }
 
+function storeSource(bytes: Uint8Array): void {
+  s3Mock.on(GetObjectCommand).resolves({
+    Body: { transformToByteArray: async () => bytes } as any,
+  });
+}
+
 /** Stores a text upload whose parsed pages read back as written, and returns its parse message. */
 function storeText(
   text: string,
@@ -102,12 +108,6 @@ function storeText(
     }),
     receiveCount,
   );
-}
-
-function storeSource(bytes: Uint8Array): void {
-  s3Mock.on(GetObjectCommand).resolves({
-    Body: { transformToByteArray: async () => bytes } as any,
-  });
 }
 
 /** Rewrites a one-file zip so its local and central headers both say the file unzips to 1 byte. */
