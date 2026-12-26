@@ -35,8 +35,12 @@ Set `POSTHOG_KEY` (a PostHog project token) to send product analytics; `POSTHOG_
 
 ## CI
 
-Merges to `main` deploy through GitHub Actions in the `production` environment, only after the Check, Secrets scan, Proofs and Kani jobs pass. Besides lint, knip, format, typecheck, clippy and tests, Check builds the web app, fails when its JavaScript moves past `scripts/bundle-budgets.json`, and boots the build in headless Chromium against a mocked API, failing on page errors, CSP violations, missing rows or React renders that move off `scripts/render-budgets.json`. The production stage creates a `github-deploy` IAM role that trusts GitHub's OIDC provider for this repository's `production` environment only; the deploy job assumes it with short-lived tokens.
+Merges to `main` deploy through GitHub Actions in the `production` environment, only after the Check, Secrets scan, Proofs and Kani jobs pass. Besides lint, knip, format, typecheck, clippy and tests, Check builds the web app, fails when its JavaScript moves past `scripts/bundle-budgets.json`, and boots the build in headless Chromium against a mocked API, failing on page errors, CSP violations, missing rows or React renders that move off `scripts/render-budgets.json`. The deploy job assumes a `github-deploy` IAM role with short-lived tokens from GitHub's OIDC provider.
 
-Run the first production deploy locally, since it creates that role. Then set `AWS_ACCOUNT_ID` as a repository secret and the role ARN (the `deployRoleArn` output) as the `AWS_DEPLOY_ROLE_ARN` variable.
+The role has administrator access, so production creates it only when `DEPLOY_ROLE_REPO` names a repository (`owner/name`), and it trusts only that repository's `production` environment. Leave it unset if you do not deploy from GitHub Actions. Keep it set for every production deploy, local ones included, once CI uses the role: a deploy without it deletes the role and the GitHub OIDC provider.
+
+Earlier versions always created this role and trusted `beeblastco/cheapkb`. If you deployed one to your own account, deploy again to remove the role or to point it at your repository.
+
+Run the first production deploy locally with `DEPLOY_ROLE_REPO` set, since it creates that role. Then set `AWS_ACCOUNT_ID` as a repository secret and the role ARN (the `deployRoleArn` output) as the `AWS_DEPLOY_ROLE_ARN` variable.
 
 CI does not read `.env`. Its configuration is the `env` block in `.github/workflows/deploy.yml` and the `DOMAIN` in its deploy step, plus the optional `POSTHOG_KEY` and `POSTHOG_HOST` repository variables.
