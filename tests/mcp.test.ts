@@ -594,6 +594,30 @@ describe("MCP", () => {
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
   });
 
+  it("lists documents as readable JSON to an agent that sends accept-encoding gzip", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+      Items: Array.from({ length: 20 }, (_, index) => ({
+        pk: `DOC#doc-${index}`,
+        sk: "META",
+        userId: "owner",
+        status: "EMBEDDED",
+      })),
+    });
+    const client = await connect(apiKey, "2026-07-28");
+
+    const listed = await client.callTool({
+      name: "list_documents",
+      arguments: {},
+    });
+    await client.close();
+
+    const [{ text }] = listed.content;
+    expect(text.length).toBeGreaterThan(2048);
+    expect(JSON.parse(text)).toMatchObject({ count: 20 });
+  });
+
   it("returns a document's raw text slice through get_document_text", async () => {
     const apiKey = await trustKey({});
     const client = await connect(apiKey, "2026-07-28");
@@ -663,7 +687,12 @@ async function connect(apiKey: string, version: string): Promise<Client> {
   );
   await client.connect(
     new StreamableHTTPClientTransport(new URL(MCP_URL), {
-      requestInit: { headers: { Authorization: `Bearer ${apiKey}` } },
+      requestInit: {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Accept-Encoding": "gzip",
+        },
+      },
       fetch: (input, init) => lambdaFetch(new Request(input, init)),
     }),
   );
@@ -686,6 +715,7 @@ async function lambdaFetch(request: Request): Promise<Response> {
   const body = await request.text();
   const result = await mcp({
     ...apiEvent(),
+    routeKey: "ANY /mcp",
     rawPath: url.pathname,
     headers: Object.fromEntries(request.headers),
     body: body || undefined,

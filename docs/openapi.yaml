@@ -153,7 +153,7 @@ paths:
           schema: { type: string, format: date-time }
       responses:
         "200":
-          description: Document list
+          description: Document list, gzipped when over 2 KB and the request accepts gzip
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DocumentListResponse" }
@@ -471,7 +471,7 @@ paths:
           schema: { $ref: "#/components/schemas/FolderPath" }
       responses:
         "200":
-          description: Folder list
+          description: Folder list, gzipped when over 2 KB and the request accepts gzip
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FolderListResponse" }
