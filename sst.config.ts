@@ -445,11 +445,13 @@ export default $config({
       }),
     });
 
+    // CPU grows with memory, so routes that wait on CPU finish sooner and cost less above 128 MB.
+    // Delete, session and the sweeper stay at 128 MB, since they mostly wait on AWS.
     const uploadFn = new sst.aws.Function("Upload", {
       handler: "./functions/admin/upload.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "512 MB",
       description: "Generate presigned upload URL and create document record",
       environment: baseEnv,
       permissions: [
@@ -487,7 +489,7 @@ export default $config({
       handler: "./functions/admin/ingest.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Report a document's ingest status",
       environment: baseEnv,
       permissions: [{ actions: ["dynamodb:GetItem"], resources: [table.arn] }],
@@ -615,7 +617,7 @@ export default $config({
       handler: "./functions/admin/list.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "List all documents with status and metadata",
       environment: baseEnv,
       permissions: [
@@ -635,7 +637,7 @@ export default $config({
       handler: "./functions/admin/get.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description:
         "Get a single document with its chunk details and a file preview link",
       environment: baseEnv,
@@ -665,7 +667,7 @@ export default $config({
       handler: "./functions/admin/reindex.handler",
       runtime: "nodejs22.x",
       timeout: "30 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Restart a failed document from its failed pipeline step",
       environment: baseEnv,
       permissions: [
@@ -792,7 +794,7 @@ export default $config({
       handler: "./functions/tags/list.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "List per-user tags",
       environment: baseEnv,
       permissions: [
@@ -812,7 +814,7 @@ export default $config({
       handler: "./functions/tags/create.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Create a per-user tag",
       environment: baseEnv,
       permissions: [
@@ -838,7 +840,7 @@ export default $config({
       handler: "./functions/tags/update.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Update a per-user tag color",
       environment: baseEnv,
       permissions: [
@@ -858,7 +860,7 @@ export default $config({
       handler: "./functions/tags/delete.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Delete a per-user tag",
       environment: baseEnv,
       permissions: [
@@ -878,7 +880,7 @@ export default $config({
       handler: "./functions/admin/usage.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Return current account usage and billing summary",
       environment: baseEnv,
       permissions: [
@@ -902,7 +904,7 @@ export default $config({
       handler: "./functions/admin/account.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "Return current account profile and plan",
       environment: baseEnv,
       permissions: [
@@ -1016,7 +1018,7 @@ export default $config({
       handler: "./functions/mcp/key.handler",
       runtime: "nodejs22.x",
       timeout: "10 seconds",
-      memory: "128 MB",
+      memory: "256 MB",
       description: "List, create or revoke the caller's MCP keys",
       environment: baseEnv,
       permissions: [
@@ -1312,7 +1314,7 @@ export default $config({
           handler: "./functions/authorizer/index.handler",
           runtime: "nodejs22.x",
           timeout: "10 seconds",
-          memory: "128 MB",
+          memory: "256 MB",
           description: "Verify session tokens and Shoo ID tokens for the API",
           environment: {
             ACCOUNTS_TABLE_NAME: accountsTable.name,
