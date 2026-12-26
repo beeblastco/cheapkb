@@ -1,3 +1,6 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
 import { JSDOM, VirtualConsole } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1043,6 +1046,87 @@ describe("frontend", () => {
         });
 
         expect(table()).toBe("PARSING,QUEUED");
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("frees every answer that changed nothing and still applies one over a local change", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      setFlagsFromString("--expose-gc");
+      const collect = runInNewContext("gc") as () => void;
+      const answers: WeakRef<object>[] = [];
+      // One object each time, since new usage would render the app and free what React kept.
+      const usage = {};
+      const macrotask = (): Promise<void> =>
+        new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+      // Not vi.fn, which keeps every response it returned.
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        if (String(url).endsWith("/reindex")) return new Promise(() => {});
+        if (!String(url).startsWith(`${API_URL}/documents`)) {
+          return { json: async () => usage, ok: true } as Response;
+        }
+        const documents = [
+          {
+            createdAt: "2026-10-01T00:00:00.000Z",
+            documentId: "doc-1",
+            status: "EMBEDDED",
+          },
+        ];
+        const summaries = [
+          { count: 1, failed: 0, files: 1, indexed: 1, path: "" },
+        ];
+        answers.push(new WeakRef(documents), new WeakRef(summaries));
+        return {
+          json: async () => ({ documents: documents, summaries: summaries }),
+          ok: true,
+        } as Response;
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+      const refresh = (): boolean =>
+        document.dispatchEvent(new window.Event("visibilitychange"));
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        for (let poll = 0; poll < 5; poll += 1) {
+          await act(async () => refresh());
+        }
+        await macrotask();
+        collect();
+        expect(answers).toHaveLength(12);
+        // The one list and one summary kept to compare the next answer with.
+        expect(answers.filter((answer) => answer.deref())).toHaveLength(2);
+
+        // The same answer lands before React has drawn the local change.
+        await act(async () => {
+          void fakeWorkspace.reindexDocument("doc-1");
+          refresh();
+          await macrotask();
+        });
+        expect(table()).toBe("EMBEDDED");
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
