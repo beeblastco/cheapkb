@@ -443,7 +443,7 @@ async fn reserve_upload(user_id: &str, scope: &str, body: &Row, folder: String) 
             return Ok(error_response(409, "Document is being processed"));
         }
         // The new file would land where the document is going, which this key cannot reach.
-        if !is_owned_in_scope(Some(document), user_id, scope) {
+        if !scope.is_empty() && !is_owned_in_scope(Some(document), user_id, scope) {
             return Ok(error_response(
                 409,
                 "Document is moving out of this key's folder",
