@@ -1362,10 +1362,11 @@ export default $config({
     // and the shared Shoo authorizer's per-token cache never sees the key.
     api.route("ANY /mcp", mcpFn.arn);
 
-    // GitHub Actions deploys through this role with short-lived OIDC tokens,
-    // and only from this repository's production environment.
+    // This admin role lets the named repository's GitHub Actions production environment
+    // deploy, so it exists only when the deployer names one.
+    const deployRoleRepo = stageDeployRepo(STAGE);
     let deployRoleArn: $util.Output<string> | undefined;
-    if (STAGE === PROD_STAGE) {
+    if (deployRoleRepo) {
       const githubOidc = new pulumiAws.iam.OpenIdConnectProvider("GithubOidc", {
         url: "https://token.actions.githubusercontent.com",
         clientIdLists: ["sts.amazonaws.com"],
@@ -1385,8 +1386,7 @@ export default $config({
                   StringEquals: {
                     "token.actions.githubusercontent.com:aud":
                       "sts.amazonaws.com",
-                    "token.actions.githubusercontent.com:sub":
-                      "repo:beeblastco/cheapkb:environment:production",
+                    "token.actions.githubusercontent.com:sub": `repo:${deployRoleRepo}:environment:production`,
                   },
                 },
               },
@@ -1408,6 +1408,13 @@ export default $config({
     };
   },
 });
+
+/** The owner/name of the repository whose GitHub Actions may deploy, on production only. */
+function stageDeployRepo(stage: string): string | undefined {
+  return stage === PROD_STAGE
+    ? process.env.DEPLOY_ROLE_REPO || undefined
+    : undefined;
+}
 
 /** Production serves the web app on DOMAIN and the API on api.DOMAIN/v1, from a
  * Route53 hosted zone for DOMAIN in the account. Other stages keep the AWS URLs. */
