@@ -265,7 +265,6 @@ describe("multimodal pipeline", () => {
       }),
       expect.objectContaining({ text: "Second chunk" }),
     ]);
-    expect(written?.[0].metadata).not.toHaveProperty("s3ChunkKey");
   });
 
   it("stores the full chunk text in vector metadata up to 32 KB", async () => {
@@ -442,7 +441,6 @@ describe("multimodal pipeline", () => {
     const filterable = {
       ...metadata,
       chunkPreview: undefined,
-      s3ChunkKey: undefined,
       text: undefined,
     };
     expect(Buffer.byteLength(JSON.stringify(filterable))).toBeLessThanOrEqual(
