@@ -39,13 +39,23 @@
   {
     "name": "list_documents",
     "title": "List documents",
-    "description": "List every document in the user's cheapkb with its id, folder, title, status, tags and dates, and the empty folders.",
+    "description": "List the documents in the user's cheapkb, newest first, with their id, folder, title, status, tags and dates. Returns all of them and the empty folders; for a large account, pass limit to get one page without the empty folders. A page's count covers that page only, and a cursor that is not null means more may remain: call again with it and the same folder and limit.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "folder": {
           "description": "Only this folder and its subfolders, e.g. \"projects/acme\"",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Return one page of at most this many documents; every document by default",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "cursor": {
+          "description": "The cursor of the page before, to get the next one; needs limit",
           "type": "string"
         }
       }
@@ -58,7 +68,7 @@
   {
     "name": "get_document",
     "title": "Get document",
-    "description": "Get one cheapkb document's metadata and the status of its chunks.",
+    "description": "Get one cheapkb document's metadata, indexing status and chunkCount. chunks is empty unless includeChunks is true, so leave that out to check whether a document is indexed.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -66,6 +76,10 @@
         "documentId": {
           "type": "string",
           "description": "Document id"
+        },
+        "includeChunks": {
+          "description": "Also list every chunk's id, pages, token count and status, which is long for a large document; false by default",
+          "type": "boolean"
         }
       },
       "required": ["documentId"]

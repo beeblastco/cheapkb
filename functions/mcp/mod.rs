@@ -301,10 +301,19 @@ async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
     let document_id = args.get("documentId").cloned().unwrap_or_default();
     let tag_name = encode_uri_component(text(&args, "name"));
     let input = match name {
-        "get_document" | "delete_document" | "reindex_document" => Input {
+        "delete_document" | "reindex_document" => Input {
             path: json!({ "id": document_id }),
             ..Input::default()
         },
+        "get_document" => {
+            // A large document's chunk rows are thousands of tokens, so only a call for them pays.
+            let has_chunks = args.get("includeChunks") == Some(&Value::Bool(true));
+            Input {
+                path: json!({ "id": document_id }),
+                query: json!({ "chunks": if has_chunks { "1" } else { "0" } }),
+                ..Input::default()
+            }
+        }
         "get_document_text" => {
             let mut query = json!({ "text": "formatted" });
             for (arg, parameter) in [
@@ -332,10 +341,19 @@ async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
                 ..Input::default()
             }
         }
-        "list_documents" => Input {
-            query: args.into(),
-            ..Input::default()
-        },
+        "list_documents" => {
+            // The API ignores a cursor without a limit and would start over with every document.
+            if args.contains_key("cursor") && !args.contains_key("limit") {
+                return Ok(error_response(400, "cursor needs the limit of its page"));
+            }
+            if let Some(limit) = args.get_mut("limit") {
+                *limit = js::stringify(limit).into();
+            }
+            Input {
+                query: args.into(),
+                ..Input::default()
+            }
+        }
         "delete_folder" => Input {
             method: "DELETE",
             query: args.into(),
