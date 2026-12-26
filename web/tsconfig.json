@@ -13,8 +13,6 @@
     "jsx": "react-jsx",
     "types": ["vite/client"],
     "strict": true,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true,
     "paths": {
       "@/*": ["./src/*"]
