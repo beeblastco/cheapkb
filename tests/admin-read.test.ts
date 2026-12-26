@@ -863,6 +863,43 @@ describe("document read APIs", () => {
       expect(JSON.parse(response.body!).fileUrl).toBeNull();
     });
 
+    it.each([
+      ["the stored count", 12, 12],
+      ["0 before the document is chunked", undefined, 0],
+    ])(
+      "reads no chunk rows with chunks=0 and returns %s",
+      async (_, stored, expected) => {
+        dynamoMock.on(GetCommand).resolves({
+          Item: {
+            pk: "DOC#doc-1",
+            sk: "META",
+            userId: "owner",
+            status: "EMBEDDED",
+            sourceKey: "raw/doc-1/notes.pdf",
+            mimeType: "application/pdf",
+            chunkCount: stored,
+          },
+        });
+        dynamoMock.on(QueryCommand).resolves({
+          Items: [{ pk: "DOC#doc-1", sk: "CHUNK#chunk-1" }],
+        });
+
+        const response = await getDocument(
+          apiEvent({
+            pathParameters: { id: "doc-1" },
+            queryStringParameters: { file: "1", chunks: "0" },
+          }),
+        );
+        const body = JSON.parse(response.body!);
+
+        expect(response.statusCode).toBe(200);
+        expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(0);
+        expect(body.chunks).toEqual([]);
+        expect(body.chunkCount).toBe(expected);
+        expect(body.fileUrl).toEqual(expect.any(String));
+      },
+    );
+
     it("follows chunk query pages past the first 1 MB", async () => {
       dynamoMock.on(GetCommand).resolves({
         Item: { pk: "DOC#doc-1", sk: "META", userId: "owner" },

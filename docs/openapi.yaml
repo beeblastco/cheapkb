@@ -182,6 +182,11 @@ paths:
           required: false
           description: Pass 1 to include fileUrl, and textUrl for a Word file
           schema: { type: string, enum: ["1"] }
+        - name: chunks
+          in: query
+          required: false
+          description: Pass 0 to leave the chunk rows unread; chunks is then empty and chunkCount is the count stored on the document
+          schema: { type: string, enum: ["0"] }
         - name: text
           in: query
           required: false
@@ -1213,8 +1218,10 @@ components:
         chunks:
           type: array
           items: { $ref: "#/components/schemas/ChunkSummary" }
+          description: The document's chunks; empty when the request passes chunks=0.
         chunkCount:
           type: integer
+          description: Number of chunks, 0 before the document is chunked.
         fileUrl:
           type: string
           nullable: true
