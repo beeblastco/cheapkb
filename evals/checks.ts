@@ -22,18 +22,22 @@ export type Check = { name: string; pass: boolean; detail: string };
 /** One finished run: its checkout, the commit it started from, its tool calls and its reply. */
 export type Run = { dir: string; base: string; calls: Call[]; reply: string };
 
+/** Runs a hidden test in the checkout. It can import the fake tables from "./zz-fake-table". */
 export async function runTest(
   dir: string,
   name: string,
   source: string,
 ): Promise<{ pass: boolean; output: string }> {
-  const { rm, writeFile } = await import("node:fs/promises");
+  const { copyFile, rm, writeFile } = await import("node:fs/promises");
   const file = join(dir, "tests", name);
+  const fake = join(dir, "tests", "zz-fake-table.ts");
   await writeFile(file, source);
+  await copyFile(join(import.meta.dirname, "fake-table.ts"), fake);
   try {
     return sh(dir, "bunx", ["vitest", "run", `tests/${name}`]);
   } finally {
     await rm(file);
+    await rm(fake);
   }
 }
 
