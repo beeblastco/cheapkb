@@ -8,4 +8,4 @@ dist
 *.d
 *.log
 *.tsbuildinfo
-.migration
+.migrationtarget
