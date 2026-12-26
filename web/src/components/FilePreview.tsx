@@ -95,7 +95,7 @@ function PdfPage({
         const current = turn;
         render?.cancel();
         // A busy browser reports several crossings at once; only the last one still holds.
-        if (!entries.at(-1)?.isIntersecting) {
+        if (!entries[entries.length - 1]?.isIntersecting) {
           canvas.width = 0;
           canvas.height = 0;
           return;
