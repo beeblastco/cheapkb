@@ -899,9 +899,9 @@ describe("multimodal pipeline", () => {
       },
       { ...JSON.parse(sweptBody), throttles: 2 },
     ]);
-    // The second wait is up to 240 seconds, and both chunks come back together.
-    expect(entries[0].DelaySeconds).toBeGreaterThanOrEqual(120);
-    expect(entries[0].DelaySeconds).toBeLessThanOrEqual(240);
+    // The second wait is up to 120 seconds, and both chunks come back together.
+    expect(entries[0].DelaySeconds).toBeGreaterThanOrEqual(60);
+    expect(entries[0].DelaySeconds).toBeLessThanOrEqual(120);
     expect(entries[1].DelaySeconds).toBe(entries[0].DelaySeconds);
   });
 
@@ -943,7 +943,7 @@ describe("multimodal pipeline", () => {
     ).toEqual(["chunk_doc-1_1"]);
   });
 
-  it("fails a chunk that Bedrock still throttles after eight resends", async () => {
+  it("fails a chunk that Bedrock still throttles after nine resends", async () => {
     bedrockMock.on(InvokeModelCommand).rejects(throttled());
     dynamoMock.on(UpdateCommand).resolves({});
     dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
@@ -954,7 +954,7 @@ describe("multimodal pipeline", () => {
         embedMessage("doc-1", "chunk_doc-1_0", {
           modality: "text",
           text: "hello",
-          throttles: 8,
+          throttles: 9,
         }),
         3,
       ),
