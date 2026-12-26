@@ -127,9 +127,12 @@ const csp =
   index
     .querySelector('meta[http-equiv="Content-Security-Policy"]')
     ?.getAttribute("content") ?? "";
-const missing = ["script-src 'self';", API_ORIGIN, STORAGE_ORIGIN].filter(
-  (part) => !csp.includes(part),
-);
+const missing = [
+  "script-src 'self';",
+  "https://lh3.googleusercontent.com",
+  API_ORIGIN,
+  STORAGE_ORIGIN,
+].filter((part) => !csp.includes(part));
 if (missing.length > 0 || csp.includes("__")) {
   console.error(`The built CSP lacks ${missing.join(", ")}: ${csp}`);
   process.exit(1);

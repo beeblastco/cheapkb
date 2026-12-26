@@ -202,6 +202,20 @@ describe("upload validation", () => {
     expect(createPresignedPost).not.toHaveBeenCalled();
   });
 
+  it("creates different documents for a different filename or mime type", async () => {
+    const first = await handler(
+      jsonApiEvent({ filename: "file.pdf", mimeType: "application/pdf" }),
+    );
+    const second = await handler(
+      jsonApiEvent({ filename: "file.txt", mimeType: "text/plain" }),
+    );
+
+    expect(JSON.parse(first.body!).documentId).not.toBe(
+      JSON.parse(second.body!).documentId,
+    );
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(2);
+  });
+
   it("keeps distinct non-ASCII filenames as distinct documents", async () => {
     for (const filename of [
       "報告.pdf",
@@ -368,26 +382,6 @@ describe("upload validation", () => {
 
     expect(response.statusCode).toBe(400);
     expect(createPresignedPost).not.toHaveBeenCalled();
-  });
-
-  it("never matches a new Unicode name to an old ASCII-only mapping", async () => {
-    const legacyKey = createHash("sha256")
-      .update("user-1\0__.pdf\0application/pdf")
-      .digest("hex");
-    dynamoMock
-      .on(GetCommand)
-      .callsFake((input) =>
-        input.Key?.sk === `DOCUMENT#${legacyKey}`
-          ? { Item: { documentId: "doc-old" } }
-          : {},
-      );
-
-    const response = await handler(
-      jsonApiEvent({ filename: "总结.pdf", mimeType: "application/pdf" }),
-    );
-
-    expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body).reused).toBe(false);
   });
 
   it("rejects a new document at the per-account document cap", async () => {

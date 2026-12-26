@@ -813,5 +813,16 @@ describe("PATCH /documents/{id}", () => {
       expect(response.statusCode).toBe(429);
       expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     });
+
+    it("refuses a document the pipeline will still overwrite", async () => {
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (input.Key?.pk?.startsWith("RATE#")) return {};
+        return embeddedDocument({ status: "PARSED" });
+      });
+
+      const response = await update(patchEvent({ tags: ["research"] }));
+
+      expect(response.statusCode).toBe(409);
+    });
   });
 });

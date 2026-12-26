@@ -163,6 +163,45 @@ describe("chunk records", () => {
     expect(items.map((item) => item?.tokenCount)).toEqual([700, 700]);
   });
 
+  it("lets chunks span pages and records their page range", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: { userId: "owner", title: "Title" },
+    });
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    const text = Array.from({ length: 100 }, () => "hello").join(" ");
+    const pages = Array.from({ length: 10 }, (_, i) => ({
+      pageNumber: i + 1,
+      text: text,
+    }));
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: {
+        transformToString: async () => JSON.stringify({ pages: pages }),
+      } as any,
+    });
+
+    await handler(
+      sqsEvent(
+        "chunk-pages",
+        JSON.stringify({
+          documentId: "doc-1",
+          parsedKey: "parsed/doc-1/v1/pages.json",
+        }),
+      ),
+    );
+
+    const ranges = dynamoMock
+      .commandCalls(PutCommand)
+      .map((call) => call.args[0].input.Item)
+      .sort((a, b) => a?.pageStart - b?.pageStart)
+      .map((item) => [item?.pageStart, item?.pageEnd]);
+    // About 1,000 tokens: the second window starts in page 6 with the overlap.
+    expect(ranges).toEqual([
+      [1, 7],
+      [6, 10],
+    ]);
+  });
+
   it("chunks text that contains tokenizer special tokens", async () => {
     dynamoMock.on(GetCommand).resolves({
       Item: { userId: "owner", title: "Title" },

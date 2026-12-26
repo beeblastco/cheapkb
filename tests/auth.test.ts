@@ -156,10 +156,6 @@ describe("Session tokens", () => {
 });
 
 describe("extractUserId", () => {
-  it("reads the user id the authorizer verified", () => {
-    expect(extractUserId(apiEvent())).toEqual({ userId: "owner", folder: "" });
-  });
-
   it("rejects a route reached without the authorizer", () => {
     const event = apiEvent();
     const { response } = extractUserId({

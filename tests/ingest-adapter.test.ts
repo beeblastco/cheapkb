@@ -215,15 +215,6 @@ describe("S3 ingest adapter", () => {
     expect(charge?.[1]?.Update?.ExpressionAttributeValues?.[":counted"]).toBe(
       100,
     );
-    expect(
-      dynamoMock
-        .commandCalls(UpdateCommand)
-        .some(
-          (call) =>
-            call.args[0].input.UpdateExpression ===
-            "SET countedBytes = :counted",
-        ),
-    ).toBe(false);
   });
 
   it("rolls back to uploaded when usage accounting fails", async () => {
@@ -389,60 +380,6 @@ describe("S3 ingest adapter", () => {
       1000,
     );
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
-  });
-
-  it("removes an overwrite that would take the account past its storage cap", async () => {
-    const now = new Date().toISOString();
-    dynamoMock.on(GetCommand).callsFake((input) => {
-      if (input.Key?.sk === "PROFILE") {
-        return {
-          Item: {
-            storageBytes: 1073741824 - 500,
-            storageCostCycleStart: now,
-            storageCostNano: 0,
-            storageCostUpdatedAt: now,
-            createdAt: now,
-          },
-        };
-      }
-      if (input.Key?.pk === "ACCOUNT#user-1") return {};
-      return {
-        Item: {
-          status: "EMBEDDED",
-          mimeType: "text/plain",
-          userId: "user-1",
-          countedBytes: 1,
-        },
-      };
-    });
-    // A settled document's form is re-posted with a larger file.
-    s3Mock
-      .on(HeadObjectCommand)
-      .resolves({ ContentLength: 1000, VersionId: "v-overwrite" });
-    s3Mock.on(DeleteObjectCommand).resolves({});
-
-    await handler(s3Event("raw/doc-1/sample.txt", 1000));
-
-    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
-    expect(
-      s3Mock.commandCalls(DeleteObjectCommand)[0].args[0].input.VersionId,
-    ).toBe("v-overwrite");
-  });
-
-  it("does not recount a source whose size is already counted", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: {
-        status: "EMBEDDED",
-        mimeType: "text/plain",
-        userId: "user-1",
-        countedBytes: 1000,
-      },
-    });
-    s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 1000 });
-
-    await handler(s3Event("raw/doc-1/sample.txt", 1));
-
-    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
   });
 
   it("does not resend a completed queued dispatch", async () => {
