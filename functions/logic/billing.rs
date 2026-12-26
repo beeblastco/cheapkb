@@ -114,3 +114,62 @@ fn round(value: f64) -> f64 {
         floor
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::round;
+
+    /// For every amount a price can reach: rounding moves it by at most half a nano USD, and
+    /// halves go up, as Math.round does.
+    #[kani::proof]
+    fn rounds_to_the_nearest_and_halves_up() {
+        let value: f64 = kani::any_where(|value| (0.0..4_503_599_627_370_496.0).contains(value));
+        let rounded = round(value);
+
+        assert!(rounded - value <= 0.5 && value - rounded < 0.5);
+        assert!(rounded == rounded.floor());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every anchor day in every month from 1970 to 2400, a full Gregorian period and more:
+    /// anchors strictly increase, which is what the Lean proof that cycles tile time needs.
+    #[test]
+    fn anchors_increase_in_every_month() {
+        for day in 1..=31 {
+            for month in 1..=431 * 12 {
+                let anchor = month_anchor(1970, month, day);
+                assert!(anchor < month_anchor(1970, month + 1, day));
+                let (_, _, clamped) = js::date_of(anchor);
+                let last = js::date_of(month_anchor(1970, month + 1, 1) - DAY_MS).2;
+                assert_eq!(clamped, day.min(last));
+            }
+        }
+    }
+
+    /// Counting days one by one with the Gregorian month lengths gives the same dates.
+    #[test]
+    fn dates_match_a_day_by_day_calendar() {
+        let (mut year, mut month, mut day) = (1970, 1, 1);
+        for number in 0..157_000 {
+            assert_eq!(js::date_of(number * DAY_MS), (year, month, day));
+            assert_eq!(js::days_from_civil(year, month, day), number);
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            let length = match month {
+                2 => 28 + i64::from(leap),
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            day += 1;
+            if day > length {
+                (day, month) = (1, month + 1);
+            }
+            if month > 12 {
+                (month, year) = (1, year + 1);
+            }
+        }
+    }
+}

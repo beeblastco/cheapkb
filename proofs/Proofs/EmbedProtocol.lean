@@ -267,13 +267,17 @@ theorem drifts_without_keepEmbedded :
     exact .step _ _ r3 (.chunkRow s3 0 3 0 (by decide) (Nat.le_refl _) (fun h => nomatch h))
   · decide
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/chunk/index.ts", "resetAt && now <= resetAt"),
    ("functions/admin/reindex.ts", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
    ("functions/embed/index.ts", ".reduce((oldest, next) => (next < oldest ? next : oldest)),"),
    ("functions/embed/index.ts", "if (doc.reindexedAt && chunk.createdAt <= doc.reindexedAt) {"),
-   ("functions/s3/ingest-adapter.ts", "updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount,")]
+   ("functions/s3/ingest-adapter.ts", "updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount,"),
+   ("functions/chunk/mod.rs", "Some(reset_ms) if now.as_str() <= reset_at => js::iso(reset_ms + 1),"),
+   ("functions/admin/reindex.rs", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
+   ("functions/embed/mod.rs", "let oldest = group.iter().map(|chunk| &chunk.created_at).min();"),
+   ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {")]
 
 end Proofs.EmbedProtocol

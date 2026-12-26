@@ -177,11 +177,20 @@ theorem owned_whole_account (r : DocRow) (user : String) :
     ownedInScope (some r) user [] = true ↔ r.userId = some user := by
   simp [ownedInScope]
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "const MAX_FOLDER_BYTES = 512;"),
    ("functions/utils.ts", "const MAX_FOLDER_NAME_LENGTH = 100;"),
    ("functions/utils.ts", "(document.folder ?? \"\").startsWith(scope) &&"),
-   ("functions/utils.ts", "(document.movingTo ?? scope).startsWith(scope)")]
+   ("functions/utils.ts", "(document.movingTo ?? scope).startsWith(scope)"),
+   ("functions/logic/folders.rs", "const MAX_FOLDER_BYTES: usize = 512;"),
+   ("functions/logic/folders.rs", "const MAX_FOLDER_NAME_LENGTH: usize = 100;"),
+   ("functions/logic/folders.rs", "&& text(\"folder\").unwrap_or(\"\").starts_with(scope)"),
+   ("functions/logic/folders.rs", "&& text(\"movingTo\").unwrap_or(scope).starts_with(scope)"),
+   ("functions/query/mod.rs", "is_owned_in_scope(rows.get(text(metadata, \"documentId\")), user_id, scope)"),
+   ("functions/admin/delete.rs", "document.filter(|document| is_owned_in_scope(Some(document), &user_id, &scope))"),
+   ("functions/admin/reindex.rs", "document.filter(|document| is_owned_in_scope(Some(document), &user_id, &scope))"),
+   ("functions/admin/update.rs", "document.filter(|document| is_owned_in_scope(Some(document), &user_id, &scope))"),
+   ("functions/admin/delete.rs", "if !is_owned_in_scope(current.as_ref(), user_id, scope) {")]
 
 end Proofs.Folders

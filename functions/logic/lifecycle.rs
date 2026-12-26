@@ -52,3 +52,61 @@ fn in_flight(
 
     updated_at.is_some_and(|updated| now_ms - updated < window_ms)
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    const STATUSES: [&str; 11] = [
+        "UPLOADED",
+        "QUEUED",
+        "PARSING",
+        "PARSED",
+        "CHUNKING",
+        "CHUNKED",
+        "EMBEDDING",
+        "EMBEDDED",
+        "UPDATING",
+        "DELETING",
+        "FAILED",
+    ];
+
+    /// For every status and every date js::parse_date can return: a document that counts now
+    /// counted at every earlier time, and one that is settled counts only for a replacement.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn counts_until_its_window_ends() {
+        let status = STATUSES[kani::any_where::<usize, _>(|at| *at < STATUSES.len())];
+        let updated_at = any_date();
+        let expires_at = any_date();
+        let now_ms = any_date().unwrap_or(0);
+        let earlier: i64 = any_date().unwrap_or(0);
+        kani::assume(earlier <= now_ms);
+
+        if in_flight(status, updated_at, expires_at, now_ms) {
+            assert!(in_flight(status, updated_at, expires_at, earlier));
+            if matches!(status, "DELETING" | "EMBEDDED" | "FAILED" | "UPDATING") {
+                assert!(now_ms < expires_at.unwrap() + LATE_REPLACEMENT_GRACE_MS);
+            }
+        }
+    }
+
+    /// For every date: the clock never moves back past a write within the allowance, and never
+    /// moves ahead by more than it.
+    #[kani::proof]
+    fn follows_the_last_write_within_the_allowance() {
+        let last = any_date();
+        let clock = any_date().unwrap_or(0);
+        let now = skew_tolerant_now(last, clock);
+
+        assert!(now >= clock && now - clock <= MAX_CLOCK_SKEW_MS);
+        if let Some(last) = last {
+            assert!(last <= now || last - clock > MAX_CLOCK_SKEW_MS);
+        }
+    }
+
+    fn any_date() -> Option<i64> {
+        let max = 8_640_000_000_000_000;
+        kani::any::<Option<i64>>().filter(|ms| (-max..=max).contains(ms))
+    }
+}

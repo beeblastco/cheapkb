@@ -145,12 +145,16 @@ theorem take_le_max (max refill unit skew : Nat) (b : Bucket) (now t : Nat)
   have hr : refilled max refill b now ≤ max := Nat.min_le_left _ _
   split at h <;> split at h <;> simp at h <;> omega
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "if (tokens < 1) {"),
    ("functions/utils.ts", "(item.tokens as number) + hoursPassed * refillPerHour,"),
    ("functions/utils.ts", "skewTolerantNow(Date.parse(String(item?.lastRefill ?? \"\"))),"),
-   ("functions/utils.ts", "const MAX_CLOCK_SKEW_MS = 60 * 1000;")]
+   ("functions/utils.ts", "const MAX_CLOCK_SKEW_MS = 60 * 1000;"),
+   ("functions/logic/rate_limit.rs", "let refilled = max.min(tokens + hours * refill_per_hour);"),
+   ("functions/logic/rate_limit.rs", "(refilled >= 1.0).then_some(refilled - 1.0)"),
+   ("functions/utils.rs", "let now = skew_tolerant_now(js::parse_date(text(&bucket, \"lastRefill\")), now_ms());"),
+   ("functions/utils.rs", "let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {")]
 
 end Proofs.RateLimit

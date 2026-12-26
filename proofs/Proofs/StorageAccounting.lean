@@ -221,7 +221,7 @@ theorem drifts_without_snapAtMark :
   have r5 : Reachable v s5 := .step _ _ r4 (.markDeleting s4 0 (by decide) rfl)
   exact .step _ _ r5 (.refund s5 0 5 (by decide) rfl rfl rfl)
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "ConditionExpression: `storageBytes = :currentBytes AND ${storageUpdatedCondition}`,"),
@@ -232,6 +232,13 @@ def anchors : List (String × String) :=
    ("functions/admin/delete.ts", "`delete:${documentId}`,"),
    ("functions/s3/cleanup-adapter.ts", "`delete:${documentId}`,"),
    ("functions/s3/ingest-adapter.ts", "if (latest?.countedBytes === objectSize) return;"),
-   ("functions/s3/ingest-adapter.ts", "\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\",")]
+   ("functions/s3/ingest-adapter.ts", "\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\","),
+   ("functions/utils.rs", "\"storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate\""),
+   ("functions/utils.rs", "\"storageBytes = :currentBytes AND attribute_not_exists(storageCostUpdatedAt)\""),
+   ("functions/utils.rs", "if delta_bytes == 0.0 && also_write.is_none() {"),
+   ("functions/utils.rs", "transact_items.extend(also_write.clone());"),
+   ("functions/admin/delete.rs", "let counted_bytes = match mark_deleting(document_id, None, &scope).await {"),
+   ("functions/admin/delete.rs", "Some(counted_bytes) => counted_bytes,"),
+   ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),")]
 
 end Proofs.StorageAccounting
