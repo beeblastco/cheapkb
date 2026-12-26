@@ -524,8 +524,9 @@ async fn skip_stale_replacement(upload: &Upload<'_>, document: &Row) -> Result<b
     if token.map(String::as_str) == Some(replacement_token) {
         return Ok(false);
     }
-    // The old token-less POST can still overwrite a dispatched source, so charge what now sits there.
-    if is_dispatched(document) {
+    // The old token-less POST can still overwrite a dispatched source, or land first after its
+    // name was taken over, so charge what now sits there.
+    if is_dispatched(document) || text(document, "status") == "UPLOADED" {
         recount_storage(upload, document, true).await?;
     }
     println!(

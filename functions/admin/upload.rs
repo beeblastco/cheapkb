@@ -428,7 +428,9 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         let Some(document) = &document else {
             return Ok(error_response(409, "Document mapping is invalid"));
         };
-        if !matches!(text(document, "status"), "EMBEDDED" | "FAILED") {
+        if !matches!(text(document, "status"), "EMBEDDED" | "FAILED")
+            && !is_abandoned(document, now_ms)
+        {
             return Ok(error_response(409, "Document is being processed"));
         }
     }
@@ -546,6 +548,16 @@ fn holds_content(document: &Row, content_sha256: &str, now_ms: i64) -> bool {
     text(document, "pendingContentSha256") == content_sha256
         && js::parse_date(text(document, "replacementExpiresAt"))
             .is_some_and(|expires_at| expires_at + LATE_REPLACEMENT_GRACE_MS > now_ms)
+}
+
+/// Whether a first upload's form expired long enough ago that a slow POST has landed too, so
+/// another upload can take the name over.
+fn is_abandoned(document: &Row, now_ms: i64) -> bool {
+    text(document, "status") == "UPLOADED"
+        && !is_document_in_flight(document, now_ms)
+        && js::parse_date(text(document, "updatedAt")).is_some_and(|updated_at| {
+            now_ms - updated_at > REPLACEMENT_TTL_MS + LATE_REPLACEMENT_GRACE_MS
+        })
 }
 
 /// DocumentsCard's bulk sync waits and retries on this code.

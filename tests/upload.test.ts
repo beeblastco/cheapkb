@@ -150,6 +150,39 @@ describe("upload validation", () => {
     });
   });
 
+  it("takes over a name whose upload form expired unused, once a slow POST has landed too", async () => {
+    const uploadAgain = async (minutesAgo: number) => {
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (input.Key.sk.startsWith("DOCUMENT#")) {
+          return { Item: { documentId: "doc-existing" } };
+        }
+        if (input.Key.sk !== "META") return {};
+        return {
+          Item: {
+            pk: "DOC#doc-existing",
+            sk: "META",
+            userId: "owner",
+            sourceKey: "raw/doc-existing/file.pdf",
+            status: "UPLOADED",
+            updatedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+          },
+        };
+      });
+      return handler(
+        jsonApiEvent({ filename: "file.pdf", mimeType: "application/pdf" }),
+      );
+    };
+
+    expect((await uploadAgain(29)).statusCode).toBe(409);
+    const response = await uploadAgain(31);
+
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body!)).toMatchObject({
+      documentId: "doc-existing",
+      reused: true,
+    });
+  });
+
   it.each([
     "UPLOADED",
     "QUEUED",
