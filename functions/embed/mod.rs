@@ -34,11 +34,12 @@ const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
 // A transaction holds up to 100 items: the chunk rows plus their META row.
 const MAX_TRANSACT_CHUNKS: usize = 99;
 
-// A throttled chunk is sent again, first soon and then after waits that double up to SQS's longest
-// delay, over an hour in all. After that it takes the usual three receives to the dead-letter queue.
+// A throttled chunk is sent again soon, in case Bedrock was only just short, then after waits that
+// double up to SQS's longest delay. After those come the usual three receives before the DLQ.
 const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
 const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
-const THROTTLE_RESENDS: i32 = 12;
+const THROTTLE_RESENDS: i32 = 9;
+const THROTTLE_SECOND_WAIT_SECONDS: f64 = 120.0;
 const SEND_BATCH: usize = 10;
 
 type LoadedDocuments = HashMap<String, Result<Option<Row>, Arc<anyhow::Error>>>;
@@ -738,7 +739,10 @@ async fn send_again(throttled: &[&EmbeddingWork]) -> Result<Vec<String>> {
     for group in ready.chunks(SEND_BATCH) {
         // One wait for the group, so its chunks come back as one batch and one Bedrock call.
         let resends = group.iter().map(|work| throttles(&work.body)).max();
-        let wait = THROTTLE_FIRST_WAIT_SECONDS * 2f64.powi(resends.unwrap_or(0));
+        let wait = match resends.unwrap_or(0) {
+            0 => THROTTLE_FIRST_WAIT_SECONDS,
+            resends => THROTTLE_SECOND_WAIT_SECONDS * 2f64.powi(resends - 1),
+        };
         let wait = wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0;
         let mut entries = Vec::new();
         for (index, work) in group.iter().enumerate() {
