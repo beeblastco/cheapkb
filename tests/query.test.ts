@@ -56,7 +56,7 @@ describe("query handler usage", () => {
     process.env.BEDROCK_EMBEDDING_MODEL = "us.cohere.embed-v4:0";
     process.env.EMBEDDING_DIMENSION = "3";
 
-    stubLimits("checkUsageLimit", "recordUsage");
+    stubLimits("checkUsageLimit");
     bedrockMock.reset();
     s3Mock.reset();
     vectorsMock.reset();
@@ -68,14 +68,29 @@ describe("query handler usage", () => {
     vectorsMock.on(QueryVectorsCommand).resolves({ vectors: [] });
   });
 
-  it("records the query operation after a successful search", async () => {
+  it("records the search and its results in one write after the embed usage", async () => {
     dynamoMock.on(UpdateCommand).resolves({});
+    vectorsMock.on(QueryVectorsCommand).resolves({
+      vectors: Array.from({ length: 10 }, (_, i) => ({
+        key: `doc-1#${i}`,
+        distance: 0.1,
+        metadata: { documentId: "doc-1", text: "hello" },
+      })),
+    });
 
     const response = await queryHandler(jsonApiEvent({ query: "hello world" }));
 
     expect(response.statusCode).toBe(200);
-    expect(limits.recordUsage).toHaveBeenCalledWith("owner", "query", 1);
-    expect(limits.recordUsage).toHaveBeenCalledWith("owner", "embed", 11);
+    const usage = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.TableName === "test-accounts-table");
+    expect(usage).toHaveLength(2);
+    expect(usage[0].UpdateExpression).toContain("embedTokens");
+    expect(usage[0].ExpressionAttributeValues?.[":u"]).toBe(11);
+    expect(usage[1].UpdateExpression).toContain("queryOps");
+    expect(usage[1].ExpressionAttributeValues?.[":n"]).toBe(10);
+    expect(usage[1].ExpressionAttributeValues?.[":c"]).toBe(9_000);
     const invocation =
       bedrockMock.commandCalls(InvokeModelCommand)[0].args[0].input;
     expect(invocation.trace).toBe("ENABLED");
@@ -260,11 +275,12 @@ describe("query handler usage", () => {
       .mockImplementation(() => undefined);
     let billed = false;
     let billedAtSearch = true;
-    limits.recordUsage.mockImplementation(async () => {
+    dynamoMock.on(UpdateCommand).callsFake(async () => {
       await new Promise((resolve) => {
         setTimeout(resolve, 100);
       });
       billed = true;
+      return {};
     });
     vectorsMock.on(QueryVectorsCommand).callsFake(async () => {
       billedAtSearch = billed;
@@ -277,6 +293,11 @@ describe("query handler usage", () => {
     expect(response.statusCode).toBe(500);
     expect(billedAtSearch).toBe(false);
     expect(billed).toBe(true);
-    expect(limits.recordUsage).toHaveBeenCalledTimes(1);
+    const writes = dynamoMock.commandCalls(UpdateCommand);
+    expect(
+      writes.some((call) =>
+        call.args[0].input.UpdateExpression?.includes("queryOps"),
+      ),
+    ).toBe(false);
   });
 });

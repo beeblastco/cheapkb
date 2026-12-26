@@ -247,15 +247,36 @@ describe("billing", () => {
   });
 
   describe("usage", () => {
-    it("prices query results per chunk fetched", async () => {
-      dynamoMock.on(UpdateCommand).resolves({});
+    it.each([
+      { results: 10, costNano: 9_000, storesResults: true },
+      { results: 1, costNano: 5_400, storesResults: true },
+      { results: 0, costNano: 5_000, storesResults: false },
+    ])(
+      "bills a search with $results results in one write",
+      async ({ results, costNano, storesResults }) => {
+        dynamoMock.on(UpdateCommand).resolves({});
 
-      await callRust("recordUsage", "user-1", "table", "queryResult", 100);
+        await callRust("recordQueryUsage", "user-1", "table", results);
 
-      const update = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
-      expect(update.UpdateExpression).toContain("queryResults");
-      expect(update.ExpressionAttributeValues[":c"]).toBe(40_000);
-    });
+        const calls = dynamoMock.commandCalls(UpdateCommand);
+        expect(calls).toHaveLength(1);
+        const update = calls[0].args[0].input;
+        const values = update.ExpressionAttributeValues ?? {};
+        expect(update.Key?.pk).toBe("ACCOUNT#user-1");
+        expect(update.Key?.sk).toBe(`USAGE#${values[":day"]}`);
+        expect(update.UpdateExpression).toContain(
+          "queryOps = if_not_exists(queryOps, :zero) + :one",
+        );
+        expect(values[":one"]).toBe(1);
+        expect(values[":c"]).toBe(costNano);
+        // DynamoDB rejects a value the expression never uses, so both come and go together.
+        expect(update.UpdateExpression?.includes("queryResults")).toBe(
+          storesResults,
+        );
+        expect(values[":n"]).toBe(storesResults ? results : undefined);
+        expect(":n" in values).toBe(storesResults);
+      },
+    );
 
     it("records an idempotency marker with retried usage", async () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
@@ -278,27 +299,6 @@ describe("billing", () => {
       expect(transaction?.[1].Put?.Item?.sk).toBe(
         "USAGEEVENT#doc-1:sequence-1",
       );
-    });
-
-    it("records a query plus its embedding token usage", async () => {
-      dynamoMock.on(UpdateCommand).resolves({});
-
-      const queryTokens = 12;
-      await callRust("recordUsage", "user-1", "table", "query", 1);
-      await callRust("recordUsage", "user-1", "table", "embed", queryTokens);
-
-      const calls = dynamoMock.commandCalls(UpdateCommand);
-      expect(calls).toHaveLength(2);
-
-      const queryUpdate = calls[0].args[0].input;
-      expect(queryUpdate.UpdateExpression).toContain("queryOps");
-      expect(queryUpdate.ExpressionAttributeValues[":u"]).toBe(1);
-      expect(queryUpdate.ExpressionAttributeValues[":c"]).toBe(5_000);
-
-      const embedUpdate = calls[1].args[0].input;
-      expect(embedUpdate.UpdateExpression).toContain("embedTokens");
-      expect(embedUpdate.ExpressionAttributeValues[":u"]).toBe(queryTokens);
-      expect(embedUpdate.ExpressionAttributeValues[":c"]).toBe(1_440);
     });
 
     it("keeps accrued storage cost in the summary under a small clock skew", async () => {

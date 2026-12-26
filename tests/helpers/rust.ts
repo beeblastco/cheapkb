@@ -108,6 +108,7 @@ const vectors = new S3VectorsClient(REGION);
 const bedrock = new BedrockRuntimeClient(REGION);
 const lambda = new LambdaClient(REGION);
 const calls = new Map<number, Call>();
+const sentEnvNames = new Set<string>();
 let harness: ChildProcess | undefined;
 
 /** Stands in for the limits and billing on the wire, so a test about something else does not
@@ -613,9 +614,12 @@ function startHarness(): ChildProcess {
   return harness;
 }
 
-/** The test's environment, with null for each variable it has removed. */
+/** The test's environment, with null for each variable a test has removed since. */
 function testEnv(): Record<string, string | null> {
+  for (const name of Object.keys(process.env)) sentEnvNames.add(name);
+
   return {
+    ...Object.fromEntries([...sentEnvNames].map((name) => [name, null])),
     ACCOUNTS_TABLE_NAME: "accounts",
     DEPLOYMENT_STAGE: null,
     PIPELINE_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/1/pipeline",
