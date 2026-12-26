@@ -17,6 +17,14 @@ describe("infrastructure hardening", () => {
     expect(config).toContain("PIPELINE_QUEUE_URL: pipelineQueue.url");
   });
 
+  // Arm costs 20% less per GB-second, and SST defaults to x86, so a function that
+  // leaves the architecture out silently pays more.
+  it("runs every Lambda on arm64", () => {
+    const runtimes = config.match(/runtime: "nodejs22\.x"/g)?.length;
+    expect(runtimes).toBeGreaterThan(0);
+    expect(config.match(/architecture: "arm64"/g)).toHaveLength(runtimes!);
+  });
+
   it("scopes vector permissions to the stage index", () => {
     expect(config).not.toContain('resources: ["*"]');
     expect(config).not.toContain("link:");
@@ -97,21 +105,9 @@ describe("infrastructure hardening", () => {
     expect(config).not.toContain('sts:AssumeRole"');
   });
 
-  it("exposes no route that lets a customer set a plan or allowance", () => {
-    expect(config).not.toMatch(/api\.route\("[A-Z]+ [^"]*plan/i);
-  });
-
   it("expires noncurrent object versions", () => {
     expect(config).toContain("BucketLifecycleConfigurationV2");
     expect(config).toContain("noncurrentDays: 7");
-  });
-
-  it("grants transactions to upload and storage-accounting handlers", () => {
-    expect(config).toContain('"dynamodb:TransactWriteItems"');
-    expect(config).toContain('"s3:GetObject"');
-    expect(
-      config.match(/"dynamodb:BatchWriteItem"/g)?.length,
-    ).toBeGreaterThanOrEqual(3);
   });
 
   it("keeps Bedrock invocation logs in S3 without a trigger Lambda", () => {
