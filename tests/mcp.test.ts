@@ -39,7 +39,7 @@ vi.mock("../functions/utils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../functions/utils")>()),
   checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 49 }),
   checkUsageLimit: vi.fn().mockResolvedValue({ allowed: true }),
-  recordUsage: vi.fn().mockResolvedValue(undefined),
+  recordQueryUsage: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@aws-sdk/s3-presigned-post", () => ({
   createPresignedPost: vi.fn().mockResolvedValue({

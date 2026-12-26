@@ -704,6 +704,35 @@ export async function listDocumentChunkItems(
   return chunkItems;
 }
 
+/** Adds one search and the results it returned to the user's daily usage row in one write.
+ * Called by the query function; a search without results leaves queryResults untouched. */
+export async function recordQueryUsage(
+  userId: string,
+  tableName: string,
+  resultCount: number,
+): Promise<void> {
+  const now = new Date();
+  const day = dayKey(now.getTime());
+
+  await dynamo.send(
+    new UpdateCommand({
+      TableName: tableName,
+      Key: { pk: `ACCOUNT#${userId}`, sk: `USAGE#${day}` },
+      UpdateExpression: `SET queryOps = if_not_exists(queryOps, :zero) + :one, ${resultCount > 0 ? "queryResults = if_not_exists(queryResults, :zero) + :n, " : ""}costNano = if_not_exists(costNano, :zero) + :c, #day = :day, updatedAt = :t, #ttl = :ttl`,
+      ExpressionAttributeNames: { "#day": "day", "#ttl": "ttl" },
+      ExpressionAttributeValues: {
+        ":one": 1,
+        ...(resultCount > 0 ? { ":n": resultCount } : {}),
+        ":c": PRICING.queryPerRequest + resultCount * PRICING.queryPerResult,
+        ":zero": 0,
+        ":day": day,
+        ":t": now.toISOString(),
+        ":ttl": Math.floor(now.getTime() / 1000) + 90 * 24 * 60 * 60,
+      },
+    }),
+  );
+}
+
 /** Records a pipeline stage failure on its document, marking it FAILED on the third
  * attempt. A deleted document has nothing left to record the error on. */
 export async function recordStageError(
@@ -765,7 +794,7 @@ export async function recordStageError(
 }
 
 /** Adds billable units to the user's daily usage row, once per operationId.
- * Called by the upload, query, ingest and embed functions. */
+ * Called by the upload, ingest and embed functions. */
 export async function recordUsage(
   userId: string,
   tableName: string,
@@ -776,8 +805,6 @@ export async function recordUsage(
   if (units <= 0) return;
 
   let costNano = 0;
-  if (category === "query") costNano = units * PRICING.queryPerRequest;
-  if (category === "queryResult") costNano = units * PRICING.queryPerResult;
   if (category === "upload") costNano = units * PRICING.uploadPerRequest;
   if (category === "ingest") costNano = units * PRICING.ingestPerDocument;
   if (category === "embed")
@@ -1482,8 +1509,6 @@ function applyDocumentFields(
 // embedTokens tracks input tokens (not chunk count) so cost is based on
 // the configured embedding model price per 1M input tokens.
 function categoryField(category: UsageCategory): string {
-  if (category === "query") return "queryOps";
-  if (category === "queryResult") return "queryResults";
   if (category === "upload") return "uploadOps";
   if (category === "ingest") return "ingestOps";
 

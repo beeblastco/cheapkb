@@ -27,11 +27,10 @@ vi.mock("../functions/utils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../functions/utils")>()),
   extractUserId: vi.fn().mockReturnValue({ userId: "user-1", folder: "" }),
   checkUsageLimit: vi.fn(async () => ({ allowed: true, summary: {} })),
-  recordUsage: vi.fn(async () => {}),
 }));
 
 import type { UsageSummary } from "../functions/types";
-import { checkUsageLimit, recordUsage } from "../functions/utils";
+import { checkUsageLimit } from "../functions/utils";
 import { buildFilter, handler as queryHandler } from "../functions/query/index";
 import { bedrockEmbeddings, jsonApiEvent } from "./helpers/events";
 
@@ -124,24 +123,29 @@ describe("query handler usage", () => {
     vectorsMock.on(QueryVectorsCommand).resolves({ vectors: [] });
   });
 
-  it("records the query operation after a successful search", async () => {
+  it("records the search and its results in one write after the embed usage", async () => {
     dynamoMock.on(UpdateCommand).resolves({});
+    vectorsMock.on(QueryVectorsCommand).resolves({
+      vectors: Array.from({ length: 10 }, (_, i) => ({
+        key: `doc-1#${i}`,
+        distance: 0.1,
+        metadata: { documentId: "doc-1", text: "hello" },
+      })),
+    });
 
     const response = await queryHandler(jsonApiEvent({ query: "hello world" }));
 
     expect(response.statusCode).toBe(200);
-    expect(recordUsage).toHaveBeenCalledWith(
-      "user-1",
-      expect.any(String),
-      "query",
-      1,
-    );
-    // The embed usage is recorded inside utils, so it is read off the usage write.
     const usage = dynamoMock
       .commandCalls(UpdateCommand)
-      .find((call) => call.args[0].input.TableName === "test-accounts-table");
-    expect(usage?.args[0].input.ExpressionAttributeValues?.[":u"]).toBe(11);
-    expect(usage?.args[0].input.UpdateExpression).toContain("embedTokens");
+      .map((call) => call.args[0].input)
+      .filter((input) => input.TableName === "test-accounts-table");
+    expect(usage).toHaveLength(2);
+    expect(usage[0].UpdateExpression).toContain("embedTokens");
+    expect(usage[0].ExpressionAttributeValues?.[":u"]).toBe(11);
+    expect(usage[1].UpdateExpression).toContain("queryOps");
+    expect(usage[1].ExpressionAttributeValues?.[":n"]).toBe(10);
+    expect(usage[1].ExpressionAttributeValues?.[":c"]).toBe(9_000);
     const invocation =
       bedrockMock.commandCalls(InvokeModelCommand)[0].args[0].input;
     expect(invocation.trace).toBe("ENABLED");
@@ -331,6 +335,11 @@ describe("query handler usage", () => {
     expect(response.statusCode).toBe(500);
     expect(billedAtSearch).toBe(false);
     expect(billed).toBe(true);
-    expect(recordUsage).not.toHaveBeenCalled();
+    const writes = dynamoMock.commandCalls(UpdateCommand);
+    expect(
+      writes.some((call) =>
+        call.args[0].input.UpdateExpression?.includes("queryOps"),
+      ),
+    ).toBe(false);
   });
 });
