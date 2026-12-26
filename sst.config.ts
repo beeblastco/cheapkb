@@ -929,8 +929,10 @@ export default $config({
         },
         {
           actions: [
+            "dynamodb:BatchGetItem",
             "dynamodb:BatchWriteItem",
             "dynamodb:Query",
+            "dynamodb:TransactWriteItems",
             "dynamodb:UpdateItem",
           ],
           resources: [table.arn],
@@ -949,9 +951,12 @@ export default $config({
           resources: [tagsTable.arn],
         },
         {
-          actions: ["s3:DeleteObject"],
+          // HeadObject reads an older document's size before its file is deleted.
+          actions: ["s3:DeleteObject", "s3:GetObject"],
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
+        // Without it, HeadObject on a missing file answers 403 instead of NotFound.
+        { actions: ["s3:ListBucket"], resources: [storage.arn] },
       ],
       transform: {
         function: (a) => {
@@ -974,6 +979,7 @@ export default $config({
             "dynamodb:GetItem",
             "dynamodb:PutItem",
             "dynamodb:Query",
+            "dynamodb:TransactWriteItems",
             "dynamodb:UpdateItem",
           ],
           resources: [table.arn, pulumi.interpolate`${table.arn}/index/*`],
@@ -994,8 +1000,17 @@ export default $config({
         // Without it, HeadObject on a missing file answers 403 instead of NotFound.
         { actions: ["s3:ListBucket"], resources: [storage.arn] },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
-        // Recent uploads name documents the index does not list yet.
-        { actions: ["dynamodb:GetItem"], resources: [accountsTable.arn] },
+        // Recent uploads name documents the index does not list yet; a folder delete refunds
+        // the account in the transaction that marks its documents.
+        {
+          actions: [
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:UpdateItem",
+          ],
+          resources: [accountsTable.arn],
+        },
       ],
       transform: {
         function: (a) => {

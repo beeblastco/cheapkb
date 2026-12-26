@@ -1060,64 +1060,20 @@ pub async fn update_storage_bytes(
             .map(row)
             .ok_or_else(|| anyhow!("Account profile not found"))?;
         let next = next_storage(&account, delta_bytes, cap_bytes, expected_bytes, now_ms());
-        let (bytes, cost, cycle_start_ms, clamped, now) = match next {
+        match next {
             Storage::Unchanged => return Ok(true),
             Storage::OverCap => return Ok(false),
-            Storage::Write {
-                bytes,
-                cost,
-                cycle_start_ms,
-                clamped,
-                now_ms,
-            } => (bytes, cost, cycle_start_ms, clamped, now_ms),
-        };
-        if clamped {
-            eprintln!("[storage] Clamped negative storage of {user_id} to 0");
+            Storage::Write { .. } => {}
         }
-
-        let mut values = json!({
-            ":cost": js::number(cost),
-            ":currentBytes": js::number(float(&account, "storageBytes")),
-            ":cycleStart": js::iso(cycle_start_ms),
-            ":nextBytes": js::number(bytes),
-            ":now": js::iso(now),
-        });
-        let previous_update = text(&account, "storageCostUpdatedAt");
-        if !previous_update.is_empty() {
-            values[":previousUpdate"] = previous_update.into();
-        }
-        let mut transact_items = vec![
-            TransactWriteItem::builder()
-                .update(
-                    Update::builder()
-                        .table_name(table_name)
-                        .set_key(item(profile_key.clone()))
-                        .update_expression("SET storageBytes = :nextBytes, storageCostNano = :cost, storageCostUpdatedAt = :now, storageCostCycleStart = :cycleStart, updatedAt = :now")
-                        .condition_expression(if previous_update.is_empty() {
-                            "storageBytes = :currentBytes AND attribute_not_exists(storageCostUpdatedAt)"
-                        } else {
-                            "storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate"
-                        })
-                        .set_expression_attribute_values(item(values))
-                        .build()?,
-                )
-                .build(),
-        ];
+        let mut transact_items = vec![storage_update(user_id, table_name, &account, &next)?];
         transact_items.extend(also_write.clone());
-        if let Some(operation_key) = &operation_key {
-            let mut operation = operation_key.clone();
-            operation["ttl"] = (now.div_euclid(1000) + 90 * DAY_SECONDS).into();
-            transact_items.push(
-                TransactWriteItem::builder()
-                    .put(
-                        Put::builder()
-                            .table_name(table_name)
-                            .set_item(item(operation))
-                            .condition_expression("attribute_not_exists(pk)")
-                            .build()?,
-                    )
-                    .build(),
-            );
+        if let Some(operation_id) = operation_id {
+            transact_items.push(storage_operation(
+                user_id,
+                table_name,
+                operation_id,
+                now_ms(),
+            )?);
         }
 
         let written = dynamo()
@@ -1412,6 +1368,73 @@ pub fn slice(text: &str, length: usize) -> String {
 /// A field that is neither missing nor null.
 pub fn some<'a>(row: &'a Row, key: &str) -> Option<&'a Value> {
     row.get(key).filter(|value| !value.is_null())
+}
+
+/// The row that marks a storage change as done, so whoever repeats its operation id does nothing.
+pub fn storage_operation(
+    user_id: &str,
+    table_name: &str,
+    operation_id: &str,
+    now_ms: i64,
+) -> Result<TransactWriteItem> {
+    let put = Put::builder()
+        .table_name(table_name)
+        .set_item(item(json!({
+            "pk": format!("ACCOUNT#{user_id}"),
+            "sk": format!("STORAGE#{operation_id}"),
+            "ttl": now_ms.div_euclid(1000) + 90 * DAY_SECONDS,
+        })))
+        .condition_expression("attribute_not_exists(pk)")
+        .build()?;
+
+    Ok(TransactWriteItem::builder().put(put).build())
+}
+
+/// The write that moves the account to its next total and accrued cost. It fails when anything
+/// else moved them since the account was read.
+pub fn storage_update(
+    user_id: &str,
+    table_name: &str,
+    account: &Row,
+    next: &Storage,
+) -> Result<TransactWriteItem> {
+    let Storage::Write {
+        bytes,
+        cost,
+        cycle_start_ms,
+        clamped,
+        now_ms,
+    } = next
+    else {
+        bail!("The storage change writes nothing");
+    };
+    if *clamped {
+        eprintln!("[storage] Clamped negative storage of {user_id} to 0");
+    }
+    let mut values = json!({
+        ":cost": js::number(*cost),
+        ":currentBytes": js::number(float(account, "storageBytes")),
+        ":cycleStart": js::iso(*cycle_start_ms),
+        ":nextBytes": js::number(*bytes),
+        ":now": js::iso(*now_ms),
+    });
+    let previous_update = text(account, "storageCostUpdatedAt");
+    if !previous_update.is_empty() {
+        values[":previousUpdate"] = previous_update.into();
+    }
+    let update = Update::builder()
+        .table_name(table_name)
+        .set_key(item(json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": "PROFILE" })))
+        .update_expression("SET storageBytes = :nextBytes, storageCostNano = :cost, storageCostUpdatedAt = :now, storageCostCycleStart = :cycleStart, updatedAt = :now")
+        .condition_expression(if previous_update.is_empty() {
+            "storageBytes = :currentBytes AND attribute_not_exists(storageCostUpdatedAt)"
+        } else {
+            "storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate"
+        })
+        .set_expression_attribute_values(item(values))
+        .build()?;
+
+    Ok(TransactWriteItem::builder().update(update).build())
 }
 
 /// A text field of a row, or "" when it is missing.

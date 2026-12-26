@@ -1203,7 +1203,7 @@ components:
         sizeBytes:
           type: integer
           nullable: true
-          description: GET /documents only. Size of the stored file in bytes; null until the upload lands.
+          description: GET /documents only. Size of the stored file in bytes; null until the upload lands, 0 once an account reset or folder delete refunded it.
         chunkCount:
           type: integer
           nullable: true

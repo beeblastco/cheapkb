@@ -1,25 +1,38 @@
 use crate::{
     admin::list::list_markers,
-    aws::{self, condition_failure, dynamo, item, names, row},
+    aws::{self, cancellation_reasons, condition_failure, dynamo, item, names, row},
     utils::{
-        check_rate_limit, create_dedupe_key, delete_request, doc_id, env, error_response,
-        extract_user_id, get_document, get_documents_by_id, into_row, json_response, now_ms, some,
-        text,
+        check_rate_limit, create_dedupe_key, delay_ms, delete_request, doc_id, env, error_response,
+        extract_user_id, float, get_document, get_documents_by_id, into_row, json_response, now_ms,
+        random, some, storage_operation, storage_update, text,
     },
 };
-use anyhow::{Result, anyhow, ensure};
-use aws_sdk_dynamodb::types::WriteRequest;
+use anyhow::{Result, anyhow, bail, ensure};
+use aws_sdk_dynamodb::types::{TransactWriteItem, Update, WriteRequest};
 use aws_sdk_s3::operation::head_object::HeadObjectError;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
-use cheapkb_logic::{Row, js, parse_folder};
+use cheapkb_logic::{Row, js, next_storage, parse_folder};
 use futures::future::{join_all, try_join, try_join_all};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+// A deleted document takes two writes of its batch's transaction, which holds at most 100.
 const BATCH_SIZE: usize = 25;
+// Documents still being embedded are written often, so a bulk delete keeps trying for a few seconds.
+const MARK_ATTEMPTS: u32 = 20;
+const MARK_BACKOFF_MS: f64 = 25.0;
 const MAX_DOCUMENTS: usize = 1000;
 // SQS sends at most 10 messages per batch.
 const SEND_BATCH: usize = 10;
+
+/// The rows one bulk delete batch marked, as they were read, and the account's stored bytes
+/// right before and after their refund.
+#[derive(Default)]
+pub struct Marked {
+    pub bytes_after: f64,
+    pub bytes_before: f64,
+    pub documents: Vec<Row>,
+}
 
 /// A document and the folder it moves to.
 struct Move {
@@ -67,6 +80,106 @@ pub async fn handler(event: Value) -> Result<Value> {
         eprintln!("[folders] {error:#}");
         error_response(500, "Folder change failed. Try again.")
     }))
+}
+
+/// Marks the documents still in the folder DELETING and refunds their counted bytes in one
+/// transaction, so each document is refunded exactly once or not at all. It writes the
+/// operation row the cleanup and a single delete check, and leaves countedBytes at 0. A document
+/// already DELETING keeps its bytes for whoever marked it. Folder "" covers the whole account.
+pub async fn mark_and_refund(
+    user_id: &str,
+    documents: &[Row],
+    scope: &str,
+    folder: &str,
+) -> Result<Marked> {
+    let (table_name, accounts_table_name) = (env("TABLE_NAME"), env("ACCOUNTS_TABLE_NAME"));
+    let account_key = json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": "PROFILE" });
+    let ids: Vec<String> = documents
+        .iter()
+        .map(|document| doc_id(text(document, "pk")))
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // Saved before the mark, so a request cut short still leaves the size to refund.
+    try_join_all(documents.iter().map(save_source_size)).await?;
+    for attempt in 0..MARK_ATTEMPTS {
+        if attempt > 0 {
+            let wait = f64::from(1 << attempt.min(3)) * MARK_BACKOFF_MS * (0.5 + random());
+            delay_ms(wait as u64).await;
+        }
+        // Read again on every attempt, since a cancelled write means one of the rows moved.
+        let mut rows = get_documents_by_id(&ids, &table_name).await?;
+        let documents: Vec<Row> = ids
+            .iter()
+            .filter_map(|id| rows.remove(*id))
+            .filter(|document| {
+                text(document, "userId") == user_id
+                    && placed_in(document).starts_with(folder)
+                    && is_in_scope(document, scope)
+            })
+            .collect();
+        if documents.is_empty() {
+            return Ok(Marked::default());
+        }
+        let account = dynamo()
+            .get_item()
+            .table_name(&accounts_table_name)
+            .set_key(item(account_key.clone()))
+            .consistent_read(true)
+            .send()
+            .await?
+            .item
+            .map(row)
+            .ok_or_else(|| anyhow!("Account profile not found"))?;
+        let refund: f64 = documents
+            .iter()
+            .filter(|document| text(document, "status") != "DELETING")
+            .map(|document| float(document, "countedBytes"))
+            .sum();
+        let now_ms = now_ms();
+
+        let mut writes = Vec::new();
+        if refund > 0.0 {
+            let next = next_storage(&account, -refund, None, None, now_ms);
+            writes.push(storage_update(
+                user_id,
+                &accounts_table_name,
+                &account,
+                &next,
+            )?);
+        }
+        for document in &documents {
+            writes.push(mark_deleting(document, scope, folder, now_ms)?);
+            if text(document, "status") != "DELETING" {
+                let operation_id = format!("delete:{}", doc_id(text(document, "pk")));
+                writes.push(storage_operation(
+                    user_id,
+                    &accounts_table_name,
+                    &operation_id,
+                    now_ms,
+                )?);
+            }
+        }
+        let written = dynamo()
+            .transact_write_items()
+            .set_transact_items(Some(writes))
+            .send()
+            .await
+            .map_err(anyhow::Error::from);
+        match written {
+            Ok(_) => {
+                let bytes_before = float(&account, "storageBytes");
+                return Ok(Marked {
+                    bytes_after: (bytes_before - refund).max(0.0),
+                    bytes_before,
+                    documents,
+                });
+            }
+            Err(error) if cancellation_reasons(&error).is_none() => return Err(error),
+            Err(_) => {}
+        }
+    }
+
+    bail!("Documents or storage usage kept changing concurrently")
 }
 
 /// Clears a move that was never queued, only while it still names this target.
@@ -136,9 +249,9 @@ async fn change_folder(
     }
 }
 
-/// Marks every document under the folder deleting and deletes its source, as an account reset
-/// does; the cleanup adapter then removes its data and subtracts its bytes. A document moving
-/// into the folder counts as in it, one moving out does not. A folder key cannot delete its own.
+/// Marks every document under the folder deleting, refunds its bytes and deletes its source, as
+/// an account reset does; the cleanup adapter then removes its data. A document moving into the
+/// folder counts as in it, one moving out does not. A folder key cannot delete its own.
 async fn delete_folder(user_id: &str, scope: &str, folder: &str) -> Result<Value> {
     if !folder.starts_with(scope) || folder == scope {
         return Ok(outside_scope(scope));
@@ -148,21 +261,13 @@ async fn delete_folder(user_id: &str, scope: &str, folder: &str) -> Result<Value
         .retain(|document| placed_in(document).starts_with(folder) && is_in_scope(document, scope));
     let mut deleting = 0;
     for batch in documents.chunks(BATCH_SIZE) {
-        // Saved before the mark, so a retry after a request cut short still refunds the size.
-        try_join_all(batch.iter().map(save_source_size)).await?;
-        let marked = try_join_all(
-            batch
-                .iter()
-                .map(|document| mark_deleting(document, scope, folder)),
-        )
-        .await?;
-        deleting += marked.iter().filter(|marked| **marked).count();
+        let marked = mark_and_refund(user_id, batch, scope, folder).await?;
+        deleting += marked.documents.len();
         // A missing file still gets a delete, whose delete marker starts the cleanup.
-        let markers = batch
+        let markers = marked
+            .documents
             .iter()
-            .zip(&marked)
-            .filter(|(_, marked)| **marked)
-            .map(|(document, _)| text(document, "sourceKey"))
+            .map(|document| text(document, "sourceKey"))
             .filter(|source_key| !source_key.is_empty())
             .map(|source_key| {
                 aws::s3()
@@ -264,39 +369,6 @@ async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
         .filter_map(|id| rows.remove(*id))
         .filter(|document| text(document, "userId") == user_id)
         .collect())
-}
-
-/// Returns false when the document is gone or no longer in or moving into the folder,
-/// since the index the list came from lags a move, or has left the key's folder.
-async fn mark_deleting(document: &Row, scope: &str, folder: &str) -> Result<bool> {
-    let mut values = json!({
-        ":folder": folder,
-        ":s": "DELETING",
-        ":t": js::iso(now_ms()),
-    });
-    let in_scope = if scope.is_empty() {
-        ""
-    } else {
-        values[":scope"] = scope.into();
-        " AND begins_with(folder, :scope)"
-    };
-    let marked = dynamo()
-        .update_item()
-        .table_name(env("TABLE_NAME"))
-        .set_key(item(json!({ "pk": document["pk"], "sk": "META" })))
-        .update_expression("SET #s = :s, updatedAt = :t REMOVE lastError")
-        .condition_expression(format!("attribute_exists(pk) AND ((attribute_not_exists(movingTo) AND begins_with(folder, :folder)) OR begins_with(movingTo, :folder)){in_scope}"))
-        .set_expression_attribute_names(names([("#s", "status")]))
-        .set_expression_attribute_values(item(values))
-        .send()
-        .await
-        .map_err(anyhow::Error::from);
-
-    match marked {
-        Ok(_) => Ok(true),
-        Err(error) if condition_failure(&error).is_some() => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 /// Moves the chosen documents into one folder, as a drag of selected rows does. A document
@@ -536,7 +608,7 @@ async fn record_move(user_id: &str, scope: &str, moved: &Move) -> Result<bool> {
     }
 }
 
-/// Saves an older document's size for the cleanup to refund, as a single delete does. Ingest
+/// Saves an older document's size for the mark to refund, as a single delete does. Ingest
 /// sets countedBytes before a document is EMBEDDED, so only an older one lacks it.
 async fn save_source_size(document: &Row) -> Result<()> {
     let source_key = text(document, "sourceKey");
@@ -640,6 +712,52 @@ async fn send_moves<'a>(user_id: &str, moves: Vec<&'a Move>) -> Result<Vec<&'a M
 /// inside the key's folder, so a queued move in from outside never hands it over early.
 fn is_in_scope(document: &Row, scope: &str) -> bool {
     text(document, "folder").starts_with(scope) && placed_in(document).starts_with(scope)
+}
+
+/// The transaction item that marks a document DELETING. A document not yet DELETING must still
+/// count the bytes that were read, and one in a folder must still be in it and in the key's.
+fn mark_deleting(
+    document: &Row,
+    scope: &str,
+    folder: &str,
+    now_ms: i64,
+) -> Result<TransactWriteItem> {
+    let mut values = json!({ ":deleting": "DELETING", ":t": js::iso(now_ms) });
+    let (update, condition) = if text(document, "status") == "DELETING" {
+        ("SET updatedAt = :t REMOVE lastError", "#s = :deleting")
+    } else {
+        values[":zero"] = 0.into();
+        (
+            "SET #s = :deleting, updatedAt = :t, countedBytes = :zero REMOVE lastError",
+            match document.get("countedBytes") {
+                Some(previous) => {
+                    values[":previous"] = previous.clone();
+                    "countedBytes = :previous AND #s <> :deleting"
+                }
+                None => "attribute_not_exists(countedBytes) AND #s <> :deleting",
+            },
+        )
+    };
+    let mut place = String::new();
+    // A top-level document has no folder attribute, so the whole account skips the check.
+    if !folder.is_empty() {
+        values[":folder"] = folder.into();
+        place.push_str(" AND ((attribute_not_exists(movingTo) AND begins_with(folder, :folder)) OR begins_with(movingTo, :folder))");
+    }
+    if !scope.is_empty() {
+        values[":scope"] = scope.into();
+        place.push_str(" AND begins_with(folder, :scope)");
+    }
+    let update = Update::builder()
+        .table_name(env("TABLE_NAME"))
+        .set_key(item(json!({ "pk": document["pk"], "sk": "META" })))
+        .update_expression(update)
+        .condition_expression(format!("{condition} AND attribute_exists(pk){place}"))
+        .set_expression_attribute_names(names([("#s", "status")]))
+        .set_expression_attribute_values(item(values))
+        .build()?;
+
+    Ok(TransactWriteItem::builder().update(update).build())
 }
 
 fn outside_scope(scope: &str) -> Value {

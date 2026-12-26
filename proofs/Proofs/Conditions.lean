@@ -351,8 +351,8 @@ def countedVals (previous : Nat) : String → Val := fun v =>
 def recountAgain : Cond := .eq "countedBytes" ":previous" AND .ne "#s" ":deleting"
 def recountFirst : Cond := .absent "countedBytes" AND .ne "#s" ":deleting"
 
-/-- `Step.charge`'s guard in StorageAccounting.lean: not DELETING, and countedBytes is still the
-value the charge subtracts, so storage moves by exactly the new size minus the counted one. -/
+/-- The guard of `Step.charge` and `Step.markAndRefund` in StorageAccounting.lean: not DELETING, and
+countedBytes is still the value the write subtracts from storage. -/
 theorem recount_iff (m deleting : Bool) (status : String) (hs : status ≠ "DELETING")
     (counted : Option Nat) (p : Nat) :
     (eval m (countedVals p) (countedItem deleting status counted) recountAgain = true ↔
@@ -398,6 +398,8 @@ def anchors : List (String × String) :=
    ("functions/s3/ingest_adapter.rs", quoted replacementHeld),
    ("functions/s3/ingest_adapter.rs", quoted recountAgain),
    ("functions/s3/ingest_adapter.rs", quoted recountFirst),
+   ("functions/admin/folders.rs", quoted recountAgain),
+   ("functions/admin/folders.rs", quoted recountFirst),
    ("functions/s3/ingest_adapter.rs", quoted stillQueued)]
 
 end Proofs.Conditions
