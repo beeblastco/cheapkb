@@ -24,6 +24,8 @@ required-features = ["harness"]
 harness = []
 
 [dependencies]
+cheapkb-documents = { path = "documents" }
+cheapkb-logic = { path = "logic" }
 anyhow = "1.0.105"
 aws-credential-types = { version = "1.4.0", features = ["hardcoded-credentials"] }
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
@@ -46,8 +48,9 @@ icu_locale_core = "2.4.0"
 lambda_runtime = { version = "1.5.1", default-features = false }
 regex = "1.13.2"
 ryu-js = "1.0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-tokio = { version = "1.55.0", features = ["macros", "rt", "time"] }
+tokio = { version = "1.55.0", features = ["io-std", "io-util", "macros", "rt", "sync", "time"] }
 unicode-normalization = "0.1.26"
 unicode-properties = "0.1.5"
 uuid = { version = "1.30.0", features = ["v4"] }
@@ -56,5 +59,4 @@ uuid = { version = "1.30.0", features = ["v4"] }
 codegen-units = 1
 lto = "fat"
 opt-level = 3
-panic = "abort"
 strip = true

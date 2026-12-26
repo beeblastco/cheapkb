@@ -637,6 +637,8 @@ dependencies = [
  "aws-smithy-types",
  "aws-types",
  "base64 0.23.1",
+ "cheapkb-documents",
+ "cheapkb-logic",
  "futures",
  "hex",
  "icu_collator",
