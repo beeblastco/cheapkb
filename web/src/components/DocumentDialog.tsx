@@ -226,7 +226,7 @@ function DocumentDetails({
     <>
       {fileUrl ? (
         // Beside the sheet on wider screens, above its details on phones. Clicks on the empty
-        // blur pass through to the backdrop, which closes the sheet as before.
+        // blur pass through to the backdrop, which closes the sheet.
         <div className="pointer-events-none flex min-h-0 justify-center p-6 max-sm:max-h-[45%] max-sm:shrink-0 sm:absolute sm:inset-y-0 sm:right-full sm:w-[calc(100vw-100%)]">
           <FilePreview
             failed={shown.status === "FAILED"}
@@ -301,7 +301,7 @@ function DocumentDetails({
                   render={
                     <Button
                       aria-label="Copy ID"
-                      className="-my-0.5 cursor-pointer"
+                      className="-my-0.5"
                       onClick={() => void copyId()}
                       size="icon-xs"
                       variant="ghost"
