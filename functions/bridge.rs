@@ -108,7 +108,7 @@ pub fn http_client() -> SharedHttpClient {
 }
 
 /// Writes one message to the test suite.
-pub fn send(message: &Value) {
+fn send(message: &Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{message}");
     let _ = out.flush();
