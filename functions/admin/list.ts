@@ -17,6 +17,9 @@ import {
 const TableName = process.env.TABLE_NAME!;
 // An account holds at most 1,000 documents, so one page never needs more.
 const MAX_PAGE = 1000;
+// Every row field this file and isDocumentInFlight read; a field left out here reads as missing.
+const ROW_FIELDS =
+  "pk, gsi2sk, userId, folder, movingTo, filename, title, #status, lastError, retryCount, failedStep, mimeType, tags, authors, #year, createdAt, updatedAt, replacementExpiresAt, countedBytes, chunkCount";
 
 /** GET /documents lists documents newest first (?folder=, ?limit= with ?cursor=, ?since= adding
  * folder counts); GET /folders gives the counts alone, so the tree draws before the list. */
@@ -128,7 +131,9 @@ async function listDocuments(
         TableName: TableName,
         IndexName: "GSI2",
         KeyConditionExpression: "gsi2pk = :pk",
+        ExpressionAttributeNames: { "#status": "status", "#year": "year" },
         ExpressionAttributeValues: { ":pk": `USER#${userId}` },
+        ProjectionExpression: ROW_FIELDS,
         ScanIndexForward: false,
         ExclusiveStartKey: lastKey,
       }),
@@ -194,7 +199,9 @@ async function pageDocuments(
         TableName: TableName,
         IndexName: "GSI2",
         KeyConditionExpression: "gsi2pk = :pk",
+        ExpressionAttributeNames: { "#status": "status", "#year": "year" },
         ExpressionAttributeValues: { ":pk": `USER#${userId}` },
+        ProjectionExpression: ROW_FIELDS,
         ScanIndexForward: false,
         ExclusiveStartKey: lastKey,
         Limit: folder ? undefined : limit - rows.length,
