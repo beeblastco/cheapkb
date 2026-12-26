@@ -1274,7 +1274,7 @@ components:
           description: Character offset this slice starts at
         returnedChars:
           type: integer
-          description: Characters in this slice
+          description: Characters in this slice. An emoji counts as 2 and is never split, so with limit=1 this can be 2.
         totalChars:
           type: integer
           description: Characters in the full text in this format

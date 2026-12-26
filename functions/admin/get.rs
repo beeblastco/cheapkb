@@ -316,7 +316,7 @@ fn parse_char_count(value: Option<&str>, fallback: usize) -> Option<usize> {
 }
 
 /// The slice of a text at a JavaScript character offset, that offset and the text's length.
-/// Slices end on character boundaries, never between the halves of a surrogate pair.
+/// Slices never split a surrogate pair, and always hold a character so that paging moves on.
 fn slice_text(text: &str, offset: usize, limit: usize) -> (&str, usize, usize) {
     let mut units = 0;
     let mut start = None;
@@ -328,7 +328,8 @@ fn slice_text(text: &str, offset: usize, limit: usize) -> (&str, usize, usize) {
         }
         units += char.len_utf16();
         if !is_full
-            && let Some((_, start_units)) = start
+            && let Some((start_at, start_units)) = start
+            && at > start_at
             && units > start_units + limit
         {
             end = at;
