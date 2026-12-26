@@ -3,6 +3,7 @@ import type {
   APIGatewayProxyEventV2WithLambdaAuthorizer,
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
+import { gzipSync } from "node:zlib";
 import type { Document, DocumentRow, FolderSummary } from "../types";
 import {
   docId,
@@ -17,6 +18,9 @@ import {
 const TableName = process.env.TABLE_NAME!;
 // An account holds at most 1,000 documents, so one page never needs more.
 const MAX_PAGE = 1000;
+const GZIP_MIN_BYTES = 2048;
+// MCP calls this handler as "ANY /mcp" and reads the body as JSON, so only these compress.
+const GZIP_ROUTES = ["GET /documents", "GET /folders"];
 
 /** GET /documents lists documents newest first (?folder=, ?limit= with ?cursor=, ?since= adding
  * folder counts); GET /folders gives the counts alone, so the tree draws before the list. */
@@ -48,7 +52,7 @@ export async function handler(
       listDocuments(userId, folder, scope),
       listMarkers(userId, folder),
     ]);
-    return ok({ folders: summarize(items, markers, folder) });
+    return ok(event, { folders: summarize(items, markers, folder) });
   }
 
   const limit = parseLimit(query.limit);
@@ -62,7 +66,7 @@ export async function handler(
   if (limit) {
     const page = await pageDocuments(userId, folder, scope, limit, cursor);
     const documents = page.items.map((doc) => toDocument(doc, nowMs));
-    return ok({
+    return ok(event, {
       count: documents.length,
       cursor: page.cursor,
       documents: documents,
@@ -78,7 +82,7 @@ export async function handler(
     const documents = items
       .filter((doc) => (doc.gsi2sk ?? doc.createdAt ?? "") >= since)
       .map((doc) => toDocument(doc, nowMs));
-    return ok({
+    return ok(event, {
       count: documents.length,
       documents: documents,
       folders: folders,
@@ -87,7 +91,7 @@ export async function handler(
   }
   const documents = items.map((doc) => toDocument(doc, nowMs));
 
-  return ok({
+  return ok(event, {
     count: documents.length,
     documents: documents,
     folders: folders,
@@ -223,6 +227,16 @@ async function pageDocuments(
   };
 }
 
+/** Whether the client takes gzip; gzip;q=0 refuses it. */
+function acceptsGzip(acceptEncoding = ""): boolean {
+  return acceptEncoding.split(",").some((coding) => {
+    const [name, quality = ""] = coding
+      .split(";")
+      .map((part) => part.trim().toLowerCase());
+    return name === "gzip" && !/^q=0(\.0*)?$/.test(quality);
+  });
+}
+
 function badRequest(error: string): APIGatewayProxyStructuredResultV2 {
   return {
     statusCode: 400,
@@ -231,11 +245,37 @@ function badRequest(error: string): APIGatewayProxyStructuredResultV2 {
   };
 }
 
-function ok(body: Record<string, unknown>): APIGatewayProxyStructuredResultV2 {
+/** A JSON response, gzipped when large because API Gateway HTTP APIs never compress. */
+function ok(
+  event: Pick<
+    APIGatewayProxyEventV2WithLambdaAuthorizer<unknown>,
+    "headers" | "routeKey"
+  >,
+  body: Record<string, unknown>,
+): APIGatewayProxyStructuredResultV2 {
+  const json = JSON.stringify(body);
+  if (
+    GZIP_ROUTES.includes(event.routeKey) &&
+    acceptsGzip(event.headers["accept-encoding"]) &&
+    Buffer.byteLength(json) > GZIP_MIN_BYTES
+  ) {
+    return {
+      statusCode: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Encoding": "gzip",
+        Vary: "Accept-Encoding",
+      },
+      // Level 1: higher levels cost more Lambda time than the smaller body saves.
+      body: gzipSync(json, { level: 1 }).toString("base64"),
+      isBase64Encoded: true,
+    };
+  }
+
   return {
     statusCode: 200,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: json,
   };
 }
 
