@@ -35,7 +35,7 @@ import type {
   APIGatewayProxyEventV2WithLambdaAuthorizer,
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
-import { createHash } from "node:crypto";
+import { pbkdf2Sync } from "node:crypto";
 import {
   MCP_PERMISSIONS,
   type Account,
@@ -1250,9 +1250,20 @@ export function fitFilterableMetadata<T extends Record<string, unknown>>(
   return fitted as T;
 }
 
-/** SHA-256 of an MCP API key; the key route stores it and the MCP route compares it. */
+const MCP_KEY_HASH_ITERATIONS = 210_000;
+const MCP_KEY_HASH_BYTES = 32;
+const MCP_KEY_HASH_DIGEST = "sha256";
+
+/** PBKDF2 of an MCP API key; the key route stores it and the MCP route compares it. */
 export function hashMcpKey(apiKey: string): string {
-  return createHash("sha256").update(apiKey).digest("hex");
+  const pepper = process.env.MCP_KEY_HASH_PEPPER || "mcp-key-hash-pepper";
+  return pbkdf2Sync(
+    apiKey,
+    pepper,
+    MCP_KEY_HASH_ITERATIONS,
+    MCP_KEY_HASH_BYTES,
+    MCP_KEY_HASH_DIGEST,
+  ).toString("hex");
 }
 
 /** True once the parse stage has written a document's text, so reindex can re-chunk it
