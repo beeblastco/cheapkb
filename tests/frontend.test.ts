@@ -53,14 +53,24 @@ const fakePostHog = vi.hoisted(() => {
   };
 });
 
+// The latest actions the app handed to its workspace.
+const workspace = vi.hoisted(() => ({
+  reindexDocument: async (_documentId: string): Promise<void> => {},
+}));
+
 vi.mock("../web/node_modules/posthog-js/dist/module.no-external.js", () => ({
   default: fakePostHog.client,
 }));
 
 // The app without its workspace UI: shows each document's status as plain text.
 vi.mock("../web/src/components/Workspace", () => ({
-  default: ({ documents }: { documents: Document[] }): string =>
-    documents.map((document) => document.status).join(),
+  default: (props: {
+    documents: Document[];
+    reindexDocument: (documentId: string) => Promise<void>;
+  }): string => {
+    workspace.reindexDocument = props.reindexDocument;
+    return props.documents.map((document) => document.status).join();
+  },
 }));
 
 describe("frontend", () => {
@@ -794,6 +804,82 @@ describe("frontend", () => {
 
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(documentRequests).toBe(5);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("document reindex", () => {
+    it("keeps rows that arrived while a refused reindex was pending", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      const documents = [
+        {
+          createdAt: "2026-10-01T00:00:00.000Z",
+          documentId: "doc-1",
+          status: "EMBEDDED",
+        },
+      ];
+      let refuse = (): void => {};
+      globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+        if (String(url).endsWith("/reindex")) {
+          await new Promise<void>((resolve) => {
+            refuse = resolve;
+          });
+          return new Response('{"error":"Try again"}', { status: 409 });
+        }
+        return jsonResponse(
+          String(url).startsWith(`${API_URL}/documents`)
+            ? { documents: documents }
+            : {},
+        );
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        let reindex = Promise.resolve();
+        await act(async () => {
+          reindex = workspace.reindexDocument("doc-1");
+        });
+        expect(table()).toBe("QUEUED");
+
+        documents.unshift({
+          createdAt: "2026-10-02T00:00:00.000Z",
+          documentId: "doc-2",
+          status: "PARSING",
+        });
+        documents[1] = { ...documents[1], status: "QUEUED" };
+        await act(async () => {
+          document.dispatchEvent(new window.Event("visibilitychange"));
+        });
+        await act(async () => {
+          refuse();
+          await reindex;
+        });
+
+        expect(table()).toBe("PARSING,QUEUED");
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
