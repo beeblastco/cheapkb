@@ -62,30 +62,36 @@ pub async fn handler(event: Value) -> Result<Value> {
         },
     };
 
-    let mut warnings = Vec::new();
-    let vector_bucket_name = env("VECTOR_BUCKET_NAME");
-    let vector_index_name = env("VECTOR_INDEX_NAME");
-    let vectors = delete_document_vectors(
-        document_id,
-        &table_name,
-        &vector_bucket_name,
-        &vector_index_name,
+    // The three share nothing, so one that fails leaves the others to finish.
+    let storage_bucket_name = env("STORAGE_BUCKET_NAME");
+    let (vector_bucket_name, vector_index_name) =
+        (env("VECTOR_BUCKET_NAME"), env("VECTOR_INDEX_NAME"));
+    let (vectors, derived_data, source) = futures::join!(
+        delete_document_vectors(
+            document_id,
+            &table_name,
+            &vector_bucket_name,
+            &vector_index_name,
+        ),
+        delete_document_s3_data(document_id, &storage_bucket_name),
+        async {
+            if source_key.is_empty() {
+                return Ok(0);
+            }
+            delete_s3_prefix(source_key, &storage_bucket_name).await
+        },
     );
-    let chunk_items = vectors.await.unwrap_or_else(|error| {
+    let mut warnings = Vec::new();
+    let chunk_items = vectors.unwrap_or_else(|error| {
         eprintln!("[delete] vectors: {error:#}");
         warnings.push("vectors");
         Vec::new()
     });
-
-    let storage_bucket_name = env("STORAGE_BUCKET_NAME");
-    if let Err(error) = delete_document_s3_data(document_id, &storage_bucket_name).await {
+    if let Err(error) = derived_data {
         eprintln!("[delete] derived data: {error:#}");
         warnings.push("derived data");
     }
-
-    if !source_key.is_empty()
-        && let Err(error) = delete_s3_prefix(source_key, &storage_bucket_name).await
-    {
+    if let Err(error) = source {
         eprintln!("[delete] source: {error:#}");
         warnings.push("source");
     }
