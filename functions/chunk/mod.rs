@@ -2,8 +2,8 @@ use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
     pipeline::{message_id, receive_count},
     utils::{
-        capture_event, delete_document_chunk_records, env, env_int, float, get_document, into_row,
-        now_ms, record_stage_error, set_document_status, start_stage, text, truthy,
+        capture_event, delete_document_chunk_records, env, env_int, float, into_row, now_ms,
+        record_stage_error, set_document_status, start_stage, text, truthy,
     },
 };
 use anyhow::{Result, ensure};
@@ -89,10 +89,7 @@ async fn chunk_document(
 ) -> Result<()> {
     let table_name = env("TABLE_NAME");
     let now = js::iso(now_ms());
-    start_stage(document_id, &table_name, "CHUNKING", &now).await?;
-    let document = get_document(document_id, &table_name, true)
-        .await?
-        .unwrap_or_default();
+    let document = start_stage(document_id, &table_name, "CHUNKING", &now).await?;
     let previous_count = float(&document, "chunkCount") as usize;
     // A re-parse after a reindex carries no reindexedAt, so META's is used when it has one.
     let reset_at = document

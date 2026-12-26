@@ -141,19 +141,21 @@ async fn parse_document(document_id: &str, source_key: &str, mime_type: &str) ->
         .send()
         .await?;
     let bytes = object.body.collect().await?.into_bytes();
+    let max_chunks = env_int("MAX_CHUNKS_PER_DOCUMENT", 1000);
+    let max_tokens = env_int("CHUNK_MAX_TOKENS", 700);
+    let max_length = (max_chunks * max_tokens * MAX_CHARS_PER_TOKEN) as usize;
     let pages = match mime_type {
-        "application/pdf" => pdf::extract_pages(&bytes)?,
+        "application/pdf" => pdf::extract_pages(&bytes, max_length)?,
         DOCX_MIME_TYPE => vec![whole_page(docx::to_markdown(&bytes)?)],
         "text/markdown" | "text/plain" | "text/html" => vec![whole_page(decode_text(&bytes))],
         // Documents stored before the MIME allow-list may be PDFs under another type.
-        _ => pdf::extract_pages(&bytes).unwrap_or_else(|_| vec![whole_page(decode_text(&bytes))]),
+        _ => pdf::extract_pages(&bytes, max_length)
+            .unwrap_or_else(|_| vec![whole_page(decode_text(&bytes))]),
     };
 
     if pages.iter().all(|page| js::trim(&page.text).is_empty()) {
         return Err(content_error("Document produced no extractable text"));
     }
-    let max_chunks = env_int("MAX_CHUNKS_PER_DOCUMENT", 1000);
-    let max_tokens = env_int("CHUNK_MAX_TOKENS", 700);
     let text_length: usize = pages.iter().map(|page| js::len(&page.text)).sum();
     if text_length as i64 > max_chunks * max_tokens * MAX_CHARS_PER_TOKEN {
         return Err(content_error(&format!(

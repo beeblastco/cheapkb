@@ -47,6 +47,7 @@ struct StoredPages {
 
 /// GET /documents/{id}: returns one owned document and its chunk statuses; with ?file=1,
 /// also a short-lived link to its stored file, and for a Word file to its Markdown, for the web preview.
+/// With ?chunks=0 it leaves the chunk rows unread and takes chunkCount from the document row.
 /// With ?text=formatted or ?text=raw (and ?offset= and ?limit= character counts), returns that slice
 /// of the text the parse stage stored instead: formatted keeps its Markdown and page breaks, raw is
 /// the file's own stored text exactly, except for a Word file, whose Markdown renders down to plain
@@ -159,9 +160,15 @@ pub async fn handler(event: Value) -> Result<Value> {
     // The preview shows a Word file as the Markdown the parse stage indexed, once it exists.
     let has_markdown = has_file && mime_type == DOCX_MIME_TYPE && is_parsed;
     let markdown_key = format!("parsed/{document_id}/v1/document.md");
+    let skip_chunks = query["chunks"] == "0";
     // A large document's chunk rows span several 1 MB query pages; signing does not wait on them.
     let (chunk_items, file_url, text_url) = try_join3(
-        list_document_chunk_items(document_id, &table_name),
+        async {
+            if skip_chunks {
+                return Ok(Vec::new());
+            }
+            list_document_chunk_items(document_id, &table_name).await
+        },
         sign_file_link(has_file.then_some(source_key), mime_type),
         sign_file_link(
             has_markdown.then_some(markdown_key.as_str()),
@@ -182,6 +189,11 @@ pub async fn handler(event: Value) -> Result<Value> {
         })
         .collect();
     let retry_count = some(&document, "retryCount").cloned();
+    let chunk_count = if skip_chunks {
+        some(&document, "chunkCount").cloned().unwrap_or(0.into())
+    } else {
+        chunks.len().into()
+    };
 
     Ok(json_response(
         200,
@@ -202,7 +214,7 @@ pub async fn handler(event: Value) -> Result<Value> {
                 ("updatedAt", document.get("updatedAt").cloned()),
             ]),
             "chunks": chunks,
-            "chunkCount": chunks.len(),
+            "chunkCount": chunk_count,
             "fileUrl": file_url,
             "textUrl": text_url,
         }),

@@ -3,7 +3,7 @@
 use anyhow::{Error, Result, bail};
 use cheapkb::{
     admin::update::{Edit, edit_document},
-    bridge::{answer, send, set_clock_offset_ms},
+    bridge::{answer, set_clock_offset_ms},
     chunk, dispatch, embed, move_document, parse, pipeline,
     utils::{
         check_rate_limit, embedding_model, get_or_create_account, get_usage_summary, into_row,
@@ -39,7 +39,8 @@ async fn read_calls() -> Result<()> {
                 Ok(Err(error)) => done["error"] = format!("{error:#}").into(),
                 Err(panic) => done["error"] = format!("panicked: {panic}").into(),
             }
-            send(&done);
+            // Sent after the call's own log lines on stderr, so a test sees those first.
+            eprintln!("{done}");
         });
     }
 

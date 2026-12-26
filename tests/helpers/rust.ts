@@ -584,8 +584,17 @@ function objectHeaders(output: any): Record<string, string> {
 
 function startHarness(): ChildProcess {
   harness = spawn(HARNESS, { stdio: ["pipe", "pipe", "pipe"] });
-  harness.stderr!.on("data", (data: Buffer) => {
-    console.error(data.toString().trimEnd());
+  // A call's result follows its log lines on stderr, so both have arrived when it resolves.
+  createInterface({ input: harness.stderr! }).on("line", (line) => {
+    if (!line.startsWith('{"done":')) {
+      console.error(line);
+      return;
+    }
+    const message = JSON.parse(line);
+    const call = calls.get(message.done);
+    calls.delete(message.done);
+    if (message.error === undefined) call?.resolve(message.result ?? undefined);
+    else call?.reject(new Error(message.error));
   });
   harness.on("exit", (code) => {
     for (const call of calls.values()) {
@@ -597,15 +606,7 @@ function startHarness(): ChildProcess {
   createInterface({ input: harness.stdout! }).on("line", (line) => {
     // The handlers log to stdout too, as they do on Lambda.
     if (!line.startsWith("{")) return;
-    const message = JSON.parse(line);
-    if (message.done === undefined) {
-      void answer(message);
-      return;
-    }
-    const call = calls.get(message.done);
-    calls.delete(message.done);
-    if (message.error === undefined) call?.resolve(message.result ?? undefined);
-    else call?.reject(new Error(message.error));
+    void answer(JSON.parse(line));
   });
   process.on("exit", () => harness?.kill());
 
