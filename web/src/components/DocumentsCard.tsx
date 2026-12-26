@@ -2034,7 +2034,12 @@ export function DocumentsCard({
                       </TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody className="[overflow-anchor:none]">
+                  <TableBody
+                    className="h-[calc(2.5rem*var(--rows))] [overflow-anchor:none]"
+                    // Rows are swapped while Safari measures, so the height of them all is held here.
+                    // Without it the list is briefly shorter and a jump to its end scrolls back up.
+                    style={{ "--rows": visible.length } as React.CSSProperties}
+                  >
                     {firstLoad ? (
                       <TableRow>
                         <TableCell colSpan={10}>
