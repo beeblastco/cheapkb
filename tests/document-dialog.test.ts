@@ -109,16 +109,6 @@ describe("document sheet", () => {
   });
 });
 
-/** Opens the tag list, clicks one tag and closes the list, which saves the pick. */
-async function toggleTag(name: string): Promise<void> {
-  await act(async () => tagsButton().click());
-  const option = [
-    ...document.querySelectorAll<HTMLElement>("[role=option]"),
-  ].find((row) => row.textContent === name);
-  await act(async () => option!.click());
-  await act(async () => tagsButton().click());
-}
-
 /** Presses a tag's delete button, which opens its confirm. Opens the tag list if it is closed. */
 async function askToDelete(name: string): Promise<void> {
   const button = (): HTMLElement | null =>
@@ -143,6 +133,16 @@ async function createTag(name: string): Promise<void> {
   await act(async () =>
     document.querySelector<HTMLElement>("[role=option]")!.click(),
   );
+  await act(async () => tagsButton().click());
+}
+
+/** Opens the tag list, clicks one tag and closes the list, which saves the pick. */
+async function toggleTag(name: string): Promise<void> {
+  await act(async () => tagsButton().click());
+  const option = [
+    ...document.querySelectorAll<HTMLElement>("[role=option]"),
+  ].find((row) => row.textContent === name);
+  await act(async () => option!.click());
   await act(async () => tagsButton().click());
 }
 
