@@ -661,6 +661,8 @@ export default $config({
             pulumi.interpolate`${storage.arn}/parsed/*/v1/pages.json`,
           ],
         },
+        // GetObject on a missing key returns 404 only with ListBucket; 403 otherwise.
+        { actions: ["s3:ListBucket"], resources: [storage.arn] },
       ],
       transform: {
         function: (a) => {
