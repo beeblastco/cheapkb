@@ -1,6 +1,6 @@
 # Backend benchmark and old-vs-new end-to-end tests
 
-Runs the TypeScript and the Rust backend side by side against local fakes. Nothing here reaches AWS.
+Runs the TypeScript and the Rust backend side by side against local fakes. Only the test stage at the end reaches AWS.
 
 ## Run it
 
@@ -31,3 +31,14 @@ Compare the two versions with these numbers. Do not read them as a promise of pr
 
 The fake AWS checks SigV4 on every request, presigned link and POST policy, and rejects an unknown filter operator or operation instead of guessing. DynamoDB is AWS's own DynamoDB Local.
 Ids, tokens, timestamps and the order of lists AWS leaves unordered differ between two correct runs, so `normalize.ts` evens them out before the comparison.
+
+## Rehearse on a real test stage
+
+```bash
+bash bench/stage.sh
+bash bench/stage.sh remove
+```
+
+A person runs this with their own AWS sign-in. It deploys a stage called `rusttest` with its own tables, files, vectors, queues and address, so production data is never touched. Lambda concurrency and the Bedrock quota are limits of the whole AWS account, so the stage shares those with production.
+
+It deploys the old backend, switches to Rust, back and forward again. After each switch `stage.ts` tests upload, search, tags, folders, reindexing, MCP, delete and that another customer sees nothing, and that files stored by the other backend still work. During each switch it keeps calling the API and counts every failed request. Signing in needs a person, so try that by hand at the web address it prints.
