@@ -107,37 +107,37 @@ export async function handler(
       }
     }
   }
-  const errors: string[] = [];
-  let chunkItems: ChunkItem[] = [];
-
-  try {
-    chunkItems = await deleteDocumentVectors(
+  // The three deletes are independent, so they run together and every failure is
+  // still reported. The chunk rows and META go only after all three succeed.
+  const [vectorResult, derivedResult, sourceResult] = await Promise.allSettled([
+    deleteDocumentVectors(
       documentId,
       dynamo,
       vectors,
       TableName,
       VectorBucketName,
       VectorIndexName,
-    );
-  } catch (err) {
-    console.error("[delete] vectors:", err);
+    ),
+    deleteDocumentS3Data(documentId, s3, StorageBucketName),
+    doc.sourceKey
+      ? deleteS3Prefix(doc.sourceKey, s3, StorageBucketName)
+      : undefined,
+  ]);
+  const errors: string[] = [];
+  let chunkItems: ChunkItem[] = [];
+  if (vectorResult.status === "fulfilled") {
+    chunkItems = vectorResult.value;
+  } else {
+    console.error("[delete] vectors:", vectorResult.reason);
     errors.push("vectors");
   }
-
-  try {
-    await deleteDocumentS3Data(documentId, s3, StorageBucketName);
-  } catch (err) {
-    console.error("[delete] derived data:", err);
+  if (derivedResult.status === "rejected") {
+    console.error("[delete] derived data:", derivedResult.reason);
     errors.push("derived data");
   }
-
-  if (doc.sourceKey) {
-    try {
-      await deleteS3Prefix(doc.sourceKey, s3, StorageBucketName);
-    } catch (err) {
-      console.error("[delete] source:", err);
-      errors.push("source");
-    }
+  if (sourceResult.status === "rejected") {
+    console.error("[delete] source:", sourceResult.reason);
+    errors.push("source");
   }
 
   if (errors.length > 0) {

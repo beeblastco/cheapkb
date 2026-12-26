@@ -206,7 +206,7 @@ export function TagPicker({
             {value.length > VISIBLE_TAGS ? (
               <Button
                 aria-expanded={expanded}
-                className="-my-0.5 cursor-pointer"
+                className="-my-0.5"
                 onClick={() => setExpanded(!expanded)}
                 size="xs"
                 variant="ghost"
@@ -216,7 +216,7 @@ export function TagPicker({
             ) : null}
             <ComboboxPrimitive.Trigger
               aria-label={value.length ? "Edit tags" : "Add tags"}
-              className="-my-0.5 cursor-pointer disabled:cursor-not-allowed"
+              className="-my-0.5 disabled:cursor-not-allowed"
               render={
                 <Button
                   size={value.length ? "icon-xs" : "xs"}

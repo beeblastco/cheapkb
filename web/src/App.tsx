@@ -42,6 +42,9 @@ const POLL_MS = 3000;
 // After QUIET_MS without a change, only every fifth tick polls, so every 15 seconds.
 const QUIET_MS = 120_000;
 const QUIET_TICKS = 5;
+// Every delete rewrites the account's stored size, and the server gives up on a write that
+// loses 3 races. Two at a time leaves room for an upload finishing at the same moment.
+const DELETE_CONCURRENCY = 2;
 
 /** Root component: signed-out screen, or the documents workspace with its settings. */
 export default function App(): React.JSX.Element {
@@ -445,23 +448,25 @@ export default function App(): React.JSX.Element {
         return true;
       } catch (error) {
         const { message } = error as Error;
-        const { current } = documentsRef;
-        let restored: Document[];
-        if (!deletedSnapshot) {
-          restored = current;
-        } else if (
-          current.some((document) => document.documentId === documentId)
-        ) {
-          restored = current.map((document) => {
-            return document.documentId === documentId
-              ? deletedSnapshot
-              : document;
-          });
-        } else {
-          restored = [deletedSnapshot, ...current];
-        }
-        setDocuments(restored);
-        writePendingDocuments(restored);
+        // Built from the newest rows, so deletes finishing together keep each other's changes.
+        setDocuments((current) => {
+          let restored = current;
+          if (
+            deletedSnapshot &&
+            current.some((document) => document.documentId === documentId)
+          ) {
+            restored = current.map((document) => {
+              return document.documentId === documentId
+                ? deletedSnapshot
+                : document;
+            });
+          } else if (deletedSnapshot) {
+            restored = [deletedSnapshot, ...current];
+          }
+          writePendingDocuments(restored);
+
+          return restored;
+        });
         notify("Delete failed", message);
         return false;
       }
@@ -469,14 +474,26 @@ export default function App(): React.JSX.Element {
     [loadDocuments, notify, refreshUsage, request],
   );
 
-  /** Deletes documents one at a time and returns the ids that failed. */
+  /** Deletes documents two at a time and returns the ids that failed, in the order given. */
   async function deleteDocuments(documentIds: string[]): Promise<string[]> {
-    const failedDocumentIds: string[] = [];
-    for (const documentId of documentIds) {
-      if (!(await deleteDocument(documentId, false))) {
-        failedDocumentIds.push(documentId);
-      }
-    }
+    const failed = new Set<string>();
+    let nextIndex = 0;
+    const workers = Array.from(
+      { length: Math.min(DELETE_CONCURRENCY, documentIds.length) },
+      async () => {
+        while (nextIndex < documentIds.length) {
+          const documentId = documentIds[nextIndex];
+          nextIndex += 1;
+          if (!(await deleteDocument(documentId, false))) {
+            failed.add(documentId);
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    const failedDocumentIds = documentIds.filter((documentId) =>
+      failed.has(documentId),
+    );
     await loadDocuments();
     if (failedDocumentIds.length < documentIds.length) {
       refreshUsage();
