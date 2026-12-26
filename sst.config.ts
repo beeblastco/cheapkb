@@ -1185,7 +1185,7 @@ export default $config({
     const cleanupAdapterFn = new sst.aws.Function("CleanupAdapter", {
       ...rustFunction,
       timeout: "300 seconds",
-      memory: "512 MB",
+      memory: "128 MB",
       description:
         "Delete all derived data when a source file is removed from S3",
       environment: { ...baseEnv, CHEAPKB_FUNCTION: "cleanup-adapter" },
