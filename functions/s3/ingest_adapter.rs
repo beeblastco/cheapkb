@@ -189,7 +189,7 @@ async fn finalize_replacement(upload: &Upload<'_>, document: &Row) -> Result<boo
         .update_item()
         .table_name(&table_name)
         .set_key(meta_key(upload.document_id))
-        .update_expression("SET #s = :uploaded, filename = :filename, title = :title, tags = :tags, authors = :authors, #year = :year, contentSha256 = :sha, updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount, lastError, retryCount, failedStep, replacementToken, replacementExpiresAt, replacementPreviousStatus, pendingFilename, pendingTitle, pendingTags, pendingAuthors, pendingYear, pendingContentSha256")
+        .update_expression("SET #s = :uploaded, filename = :filename, title = :title, tags = :tags, authors = :authors, #year = :year, contentSha256 = :sha, updatedAt = :now, reindexedAt = :reindexedAt REMOVE chunkCount, embeddedCount, lastError, retryCount, failedStep, replacementToken, replacementExpiresAt, replacementPreviousStatus, pendingFilename, pendingTitle, pendingTags, pendingAuthors, pendingYear, pendingContentSha256")
         .condition_expression("replacementToken = :token AND #s <> :deleting")
         .set_expression_attribute_names(names([("#s", "status"), ("#year", "year")]))
         .set_expression_attribute_values(item(json!({
@@ -201,6 +201,8 @@ async fn finalize_replacement(upload: &Upload<'_>, document: &Row) -> Result<boo
             ":year": document.get("pendingYear"),
             ":sha": or_null(document, "pendingContentSha256"),
             ":now": js::iso(upload.now_ms),
+            // Taken at the write, so it is later than any row an old chunk run wrote during the cleanup.
+            ":reindexedAt": js::iso(now_ms()),
             ":token": document.get("replacementToken"),
             ":deleting": "DELETING",
         })))

@@ -21,6 +21,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
+import { setTimeout as delay } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // sst.config.ts sets these limits for every function, clamping images to 5 MB.
@@ -523,7 +524,14 @@ describe("S3 ingest adapter", () => {
     dynamoMock.on(QueryCommand).resolves({
       Items: [{ pk: "DOC#doc-1", sk: "CHUNK#1", chunkId: "chunk-1" }],
     });
-    dynamoMock.on(BatchWriteCommand).resolves({});
+    // An old chunk run writes one more row 50 ms into the cleanup.
+    let lateRowAt = "";
+    dynamoMock.on(BatchWriteCommand).callsFake(async () => {
+      await delay(50);
+      lateRowAt = new Date().toISOString();
+      await delay(50);
+      return {};
+    });
     dynamoMock.on(UpdateCommand).resolves({});
     dynamoMock.on(DeleteCommand).resolves({});
     s3Mock.on(HeadObjectCommand).resolves({
@@ -549,18 +557,20 @@ describe("S3 ingest adapter", () => {
     expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(1);
     expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1);
-    // An older chunk run can still write rows after the delete; reindexedAt makes them stale.
+    // Only a reindexedAt later than that row makes the embed stage drop it.
     const promote = dynamoMock
       .commandCalls(UpdateCommand)
       .find((call) =>
         call.args[0].input.UpdateExpression?.includes("filename = :filename"),
       );
     expect(promote?.args[0].input.UpdateExpression).toContain(
-      "reindexedAt = :now",
+      "reindexedAt = :reindexedAt",
     );
-    expect(promote?.args[0].input.ExpressionAttributeValues).toMatchObject({
-      ":sha": "new-hash",
-    });
+    const values = promote?.args[0].input.ExpressionAttributeValues;
+    expect(values).toMatchObject({ ":sha": "new-hash" });
+    expect(Date.parse(values?.[":reindexedAt"])).toBeGreaterThan(
+      Date.parse(lateRowAt),
+    );
   });
 
   it("rolls back a replacement that lands after its window instead of wiping data", async () => {
