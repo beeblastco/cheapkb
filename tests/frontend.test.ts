@@ -61,6 +61,12 @@ vi.mock("../web/node_modules/posthog-js/dist/module.no-external.js", () => ({
   default: fakePostHog.client,
 }));
 
+// The app without its workspace UI: shows each document's status as plain text.
+vi.mock("../web/src/components/Workspace", () => ({
+  default: ({ documents }: { documents: Document[] }): string =>
+    documents.map((document) => document.status).join(),
+}));
+
 describe("frontend", () => {
   let originalWindow: any;
   let originalDocument: any;
@@ -710,6 +716,84 @@ describe("frontend", () => {
       expect(merged[0]).toMatchObject({ status: "CHUNKING" });
       // An open tag editor keys on this object, so an equal row must not replace it.
       expect(merged[1]).toBe(current[1]);
+    });
+  });
+
+  describe("document polling", () => {
+    it("waits for a slow poll, so its response shows, but never holds back a catch-up", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      // jsdom's page is hidden and its window keeps real timers; either would stop the poll.
+      Object.defineProperty(document, "hidden", { value: false });
+      Object.assign(window, {
+        clearInterval: clearInterval,
+        setInterval: setInterval,
+      });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      let documentRequests = 0;
+      let status = "QUEUED";
+      // Every response takes 4 seconds, longer than the 3 second poll interval.
+      globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+        const isList = String(url).startsWith(`${API_URL}/documents`);
+        if (isList) documentRequests += 1;
+        const body = isList
+          ? {
+              documents: [
+                {
+                  createdAt: "2026-10-01T00:00:00.000Z",
+                  documentId: "doc-1",
+                  inFlight: true,
+                  status: status,
+                },
+              ],
+            }
+          : {};
+        await new Promise((resolve) => {
+          setTimeout(resolve, 4000);
+        });
+        return jsonResponse(body);
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(document.body);
+      // Small steps, since React applies its updates only as each act ends.
+      const wait = async (seconds: number): Promise<void> => {
+        for (let step = 0; step < seconds * 10; step += 1) {
+          await act(() => vi.advanceTimersByTimeAsync(100));
+        }
+      };
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await wait(4.5);
+        expect(document.body.textContent).toBe("QUEUED");
+        expect(documentRequests).toBe(1);
+
+        status = "PARSING";
+        // Polls start 7, 13 and 19 seconds in; the ticks between them are skipped.
+        await wait(7);
+        expect(document.body.textContent).toBe("PARSING");
+        expect(documentRequests).toBe(2);
+        await wait(8);
+        expect(documentRequests).toBe(4);
+
+        document.dispatchEvent(new window.Event("visibilitychange"));
+        expect(documentRequests).toBe(5);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
     });
   });
 
