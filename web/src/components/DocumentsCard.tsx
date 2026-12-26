@@ -9,6 +9,7 @@ import {
   type TreeFile,
   type TreeTarget,
 } from "@/components/Folders";
+import { RowWindow } from "@/components/RowWindow";
 import { TagBadge } from "@/components/TagBadge";
 import { TagPicker } from "@/components/TagPicker";
 import {
@@ -166,7 +167,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-// Rows mount 50 at a time; scrolling near the end mounts the next 50.
+// Rows join the table 50 at a time; scrolling near the end adds the next 50.
 const PAGE_SIZE = 50;
 // The API's cap on a document title, as the details sheet keeps it.
 const MAX_TITLE_LENGTH = 200;
@@ -267,6 +268,7 @@ const DOCUMENT_COLUMNS: ColumnDef<typeof TABLE_FEATURES, DocumentTableRow>[] = [
 
 // Rows get stable props, so a poll or keystroke re-renders only the rows that changed.
 const MemoDocumentRow = memo(DocumentRow);
+const MemoPlainRow = memo(PlainRow);
 const MemoUploadRow = memo(UploadRow);
 // The folder views skip a render when only the search, selection or rows changed.
 const MemoDeleteFolderDialog = memo(DeleteFolderDialog);
@@ -2049,7 +2051,12 @@ export function DocumentsCard({
                       </TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody
+                    className="h-[calc(2.5rem*var(--rows))] [overflow-anchor:none]"
+                    // Rows are swapped while Safari measures, so the height of them all is held here.
+                    // Without it the list is briefly shorter and a jump to its end scrolls back up.
+                    style={{ "--rows": visible.length } as React.CSSProperties}
+                  >
                     {firstLoad ? (
                       <TableRow>
                         <TableCell colSpan={10}>
@@ -2059,44 +2066,63 @@ export function DocumentsCard({
                         </TableCell>
                       </TableRow>
                     ) : visible.length ? (
-                      visible.map((row) => {
-                        const { original } = row;
-                        return original.kind === "upload" ? (
-                          <MemoUploadRow
-                            actionsOpen={actionsRowId === row.id}
-                            colorOf={colorOf}
-                            item={original.item}
+                      <RowWindow
+                        rows={visible}
+                        renderPlain={(row) => (
+                          <MemoPlainRow
                             key={row.id}
-                            path={original.item.folder.slice(openFolder.length)}
-                            onEdit={setSelectedItemId}
-                            onRemove={removeItem}
-                            onCloseActions={closeActions}
-                            onSelectedChange={selectRow}
-                            onToggleActions={toggleActions}
-                            rowId={row.id}
-                            selected={row.getIsSelected() && row.getCanSelect()}
+                            path={(row.original.kind === "upload"
+                              ? row.original.item.folder
+                              : placedIn(row.original.document)
+                            ).slice(openFolder.length)}
+                            title={String(row.getValue("title"))}
                           />
-                        ) : (
-                          <MemoDocumentRow
-                            actionsOpen={actionsRowId === row.id}
-                            colorOf={colorOf}
-                            dimmed={dimmed.has(original.document.documentId)}
-                            document={original.document}
-                            key={row.id}
-                            onDragStart={beginRowDrag}
-                            path={placedIn(original.document).slice(
-                              openFolder.length,
-                            )}
-                            onReindex={onReindex}
-                            onCloseActions={closeActions}
-                            onSelectedChange={selectRow}
-                            onToggleActions={toggleActions}
-                            onView={onView}
-                            rowId={row.id}
-                            selected={row.getIsSelected() && row.getCanSelect()}
-                          />
-                        );
-                      })
+                        )}
+                        renderFull={(row) => {
+                          const { original } = row;
+                          return original.kind === "upload" ? (
+                            <MemoUploadRow
+                              actionsOpen={actionsRowId === row.id}
+                              colorOf={colorOf}
+                              item={original.item}
+                              key={row.id}
+                              path={original.item.folder.slice(
+                                openFolder.length,
+                              )}
+                              onEdit={setSelectedItemId}
+                              onRemove={removeItem}
+                              onCloseActions={closeActions}
+                              onSelectedChange={selectRow}
+                              onToggleActions={toggleActions}
+                              rowId={row.id}
+                              selected={
+                                row.getIsSelected() && row.getCanSelect()
+                              }
+                            />
+                          ) : (
+                            <MemoDocumentRow
+                              actionsOpen={actionsRowId === row.id}
+                              colorOf={colorOf}
+                              dimmed={dimmed.has(original.document.documentId)}
+                              document={original.document}
+                              key={row.id}
+                              onDragStart={beginRowDrag}
+                              path={placedIn(original.document).slice(
+                                openFolder.length,
+                              )}
+                              onReindex={onReindex}
+                              onCloseActions={closeActions}
+                              onSelectedChange={selectRow}
+                              onToggleActions={toggleActions}
+                              onView={onView}
+                              rowId={row.id}
+                              selected={
+                                row.getIsSelected() && row.getCanSelect()
+                              }
+                            />
+                          );
+                        }}
+                      />
                     ) : openComplete ? (
                       <TableRow>
                         <TableCell colSpan={10}>
@@ -2461,6 +2487,27 @@ function DocumentRow({
         title: title,
       })}
     </TableRow>
+  );
+}
+
+/** A row far from the view: just its title where the full row puts it, for 3 renders instead of 43. */
+function PlainRow({
+  path,
+  title,
+}: {
+  path: string;
+  title: string;
+}): React.JSX.Element {
+  return (
+    <tr className="h-10 border-b">
+      <TableCell className="max-w-0" data-pin="start">
+        <div className="ml-6 flex min-w-0 items-center gap-2">
+          {folderPath(path)}
+          <span className="truncate font-medium">{title}</span>
+        </div>
+      </TableCell>
+      <td colSpan={9} />
+    </tr>
   );
 }
 

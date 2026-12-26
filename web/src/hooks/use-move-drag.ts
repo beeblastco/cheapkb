@@ -52,10 +52,8 @@ export function startHold(event: React.PointerEvent, onHold: () => void): void {
   window.addEventListener("pointercancel", stop);
 }
 
-/** Drags rows or folders onto folders with a mouse or pen. Drop targets carry
- * data-drop-folder with their path. The element given chipRef follows the pointer without a
- * render; only a new target or the drag starting or ending renders. onEnd gets the folder it was
- * dropped on, or null when dropped elsewhere or cancelled. */
+/** Drags rows or folders with a mouse or pen onto elements whose data-drop-folder holds a path; the
+ * chipRef element follows without a render. onEnd gets that path, or null if it was not dropped on one. */
 export function useMoveDrag<Payload>(
   onEnd: (payload: Payload, folder: string | null) => void,
   onLift: (drag: MoveDrag<Payload>) => void,
