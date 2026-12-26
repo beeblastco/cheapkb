@@ -232,7 +232,10 @@ async function measureJourneys(
     );
     const heavy: Array<[string, string, Buffer[]]> = [
       ["PDF, 2,000 pages", "application/pdf", [pdf(2000, 6, 4)]],
+      ["PDF, 50 MB", "application/pdf", [pdf(100, 8, 12, 51_000_000)]],
       ["Word file, 9 MB of XML", DOCX, [docx(18_000, 7)]],
+      ["Word file, 50 MB", DOCX, [docx(18_000, 9, 50_000_000)]],
+      ["Text file, 50 MB", "text/plain", [text(6_000_000, 10)]],
       ["Ten 5 MB images at once", "image/png", images],
     ];
     const results = [];

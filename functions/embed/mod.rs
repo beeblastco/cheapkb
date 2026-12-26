@@ -11,12 +11,12 @@ use crate::{
 use anyhow::{Result, anyhow, bail, ensure};
 use aws_sdk_dynamodb::types::{ReturnValuesOnConditionCheckFailure, TransactWriteItem, Update};
 use aws_sdk_s3vectors::types::{PutInputVector, VectorData};
-use base64::{Engine, prelude::BASE64_STANDARD};
+use base64::{prelude::BASE64_STANDARD, write::EncoderStringWriter};
 use cheapkb_documents::tokenizer;
 use cheapkb_logic::{Row, fit_filterable_metadata, js, pack_embedding_batches, truncate_utf8};
 use futures::future::{BoxFuture, FutureExt, join, join_all, try_join_all};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, io::Write, sync::Arc};
 
 // Matches the pipeline Lambda timeout, so a crashed attempt's claim has expired
 // before SQS redelivers its message (visibility timeout 900 seconds).
@@ -420,7 +420,8 @@ async fn claim_and_build(chunk: &EmbeddingChunk, document: &Row) -> Result<Loade
     })))
 }
 
-/// Builds the Cohere input of an image: its description and the file as a data URI.
+/// Builds the Cohere input of an image: its description and the file as a data URI. The file
+/// is encoded as it arrives, so ten images at once stay in memory once, not three times.
 async fn image_input(metadata: &Row, description: &str) -> Result<String> {
     let source_key = text(metadata, "sourceKey");
     let mime_type = text(metadata, "mimeType");
@@ -428,17 +429,34 @@ async fn image_input(metadata: &Row, description: &str) -> Result<String> {
         !source_key.is_empty() && !mime_type.is_empty(),
         "Image chunk is missing its source key or MIME type"
     );
-    let image = aws::s3()
+    let mut image = aws::s3()
         .get_object()
         .bucket(env("STORAGE_BUCKET_NAME"))
         .key(source_key)
         .send()
         .await?;
-    let bytes = image.body.collect().await?.into_bytes();
-    ensure!(
-        bytes.len() as i64 <= max_image_upload_bytes(),
-        "Image exceeds the configured Cohere embedding limit"
-    );
+    let max_bytes = max_image_upload_bytes();
+    let length = image.content_length().unwrap_or(0).clamp(0, max_bytes);
+    let mut input = String::with_capacity(length as usize / 3 * 4 + 1024);
+    input.push_str(r#"{"content":["#);
+    if !description.is_empty() {
+        let part = json!({ "type": "text", "text": description });
+        input.push_str(&js::stringify(&part));
+        input.push(',');
+    }
+    input.push_str(r#"{"type":"image_url","image_url":{"url":"data:"#);
+    input.push_str(mime_type);
+    input.push_str(";base64,");
+    let mut encoder = EncoderStringWriter::from_consumer(input, &BASE64_STANDARD);
+    let mut bytes = 0;
+    while let Some(part) = image.body.try_next().await? {
+        bytes += part.len() as i64;
+        ensure!(
+            bytes <= max_bytes,
+            "Image exceeds the configured Cohere embedding limit"
+        );
+        encoder.write_all(&part)?;
+    }
     ensure!(
         matches!(
             mime_type,
@@ -446,19 +464,10 @@ async fn image_input(metadata: &Row, description: &str) -> Result<String> {
         ),
         "Unsupported image MIME type: {mime_type}"
     );
+    let mut input = encoder.into_inner();
+    input.push_str(r#""}}]}"#);
 
-    let mut content = Vec::new();
-    if !description.is_empty() {
-        content.push(json!({ "type": "text", "text": description }));
-    }
-    content.push(json!({
-        "type": "image_url",
-        "image_url": {
-            "url": format!("data:{mime_type};base64,{}", BASE64_STANDARD.encode(&bytes)),
-        },
-    }));
-
-    Ok(js::stringify(&json!({ "content": content })))
+    Ok(input)
 }
 
 /// Marks a chunk EMBEDDED and bumps the document count in one transaction. A chunk already
@@ -685,13 +694,21 @@ fn embedded_chunk_update(document_id: &str, chunk: &EmbeddingWork) -> Result<Tra
 
 /// Builds the Cohere Embed v4 search_document request body for text and image items.
 fn embedding_request(items: &[EmbeddingWork]) -> String {
-    let inputs: Vec<&str> = items.iter().map(|item| item.input.as_str()).collect();
-
-    format!(
-        r#"{{"input_type":"search_document","inputs":[{}],"embedding_types":["float"],"output_dimension":{},"max_tokens":128000,"truncate":"RIGHT"}}"#,
-        inputs.join(","),
+    let length: usize = items.iter().map(|item| item.input.len() + 1).sum();
+    let mut request = String::with_capacity(length + 256);
+    request.push_str(r#"{"input_type":"search_document","inputs":["#);
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            request.push(',');
+        }
+        request.push_str(&item.input);
+    }
+    request.push_str(&format!(
+        r#"],"embedding_types":["float"],"output_dimension":{},"max_tokens":128000,"truncate":"RIGHT"}}"#,
         embedding_dimension()
-    )
+    ));
+
+    request
 }
 
 fn failure(chunk: &EmbeddingChunk, error: &Arc<anyhow::Error>) -> Failure {

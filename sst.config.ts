@@ -508,8 +508,9 @@ export default $config({
       {
         ...rustFunction,
         timeout: "300 seconds",
-        // Measured peak: 214 MB embedding ten 5 MB images, so 512 MB keeps about 2.4x headroom.
-        memory: "512 MB",
+        // Measured peaks: 152 MB embedding ten 5 MB images, 117 MB parsing a 50 MB file, so
+        // 256 MB keeps about 1.7x headroom.
+        memory: "256 MB",
         description:
           "Route pipeline messages to the parse, chunk, embed and move stages",
         environment: {

@@ -134,13 +134,17 @@ async fn parse_document(document_id: &str, source_key: &str, mime_type: &str) ->
         return Ok(());
     }
 
-    let object = aws::s3()
+    let mut object = aws::s3()
         .get_object()
         .bucket(&storage_bucket_name)
         .key(source_key)
         .send()
         .await?;
-    let bytes = object.body.collect().await?.into_bytes();
+    // Read into one buffer, since collecting the parts first holds a large file twice.
+    let mut bytes = Vec::with_capacity(object.content_length().unwrap_or(0).max(0) as usize);
+    while let Some(part) = object.body.try_next().await? {
+        bytes.extend_from_slice(&part);
+    }
     let max_chunks = env_int("MAX_CHUNKS_PER_DOCUMENT", 1000);
     let max_tokens = env_int("CHUNK_MAX_TOKENS", 700);
     let max_length = (max_chunks * max_tokens * MAX_CHARS_PER_TOKEN) as usize;

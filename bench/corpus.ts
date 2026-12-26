@@ -13,7 +13,7 @@ const WORDS = ["README.md", "docs/ARCHITECTURE.md", "docs/DEPLOY.md"]
   .filter((word) => word !== null);
 
 /** A Word file with headings, paragraphs, lists, a table and one comment per 20 paragraphs. */
-export function docx(paragraphs: number, seed: number): Buffer {
+export function docx(paragraphs: number, seed: number, imageBytes = 0): Buffer {
   const random = seeded(seed);
   const body = Array.from({ length: paragraphs }, (_, i) => {
     const text = sentence(random, 60);
@@ -49,6 +49,7 @@ export function docx(paragraphs: number, seed: number): Buffer {
         "word/comments.xml": strToU8(
           `<?xml version="1.0" encoding="UTF-8"?><w:comments ${xmlns}>${comments}</w:comments>`,
         ),
+        "word/media/image1.png": [png(imageBytes, seed), { level: 0 }],
         "word/styles.xml": strToU8(
           `<?xml version="1.0" encoding="UTF-8"?><w:styles ${xmlns}><w:style w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>`,
         ),
@@ -58,8 +59,14 @@ export function docx(paragraphs: number, seed: number): Buffer {
   );
 }
 
-/** A PDF of compressed Helvetica text, 40 lines a page, like an exported report. */
-export function pdf(pages: number, seed: number, wordsPerLine = 12): Buffer {
+/** A PDF of compressed Helvetica text, 40 lines a page, like an exported report. imageBytes
+ * adds one image of that size, as a scan or a brochure carries. */
+export function pdf(
+  pages: number,
+  seed: number,
+  wordsPerLine = 12,
+  imageBytes = 0,
+): Buffer {
   const random = seeded(seed);
   const parts: Buffer[] = [];
   const offsets: number[] = [];
@@ -100,8 +107,13 @@ export function pdf(pages: number, seed: number, wordsPerLine = 12): Buffer {
       "\nendstream",
     ]);
   }
+  const count = 5 + pages * 2;
+  object(count - 1, [
+    `<< /Type /XObject /Subtype /Image /Filter /DCTDecode /Length ${imageBytes} >>\nstream\n`,
+    png(imageBytes, seed),
+    "\nendstream",
+  ]);
   const start = length;
-  const count = 4 + pages * 2;
   add(
     `xref\n0 ${count}\n0000000000 65535 f \n${offsets
       .slice(1)
