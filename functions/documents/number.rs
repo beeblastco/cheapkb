@@ -39,6 +39,44 @@ pub fn number(text: &str) -> f64 {
     }
 }
 
+/// JavaScript's `parseFloat(text)`: the longest leading number, or NaN when there is none.
+pub fn parse_float(text: &str) -> f64 {
+    let text = trim(text);
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.starts_with("Infinity") {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let digits = |from: usize| {
+        let rest = unsigned.as_bytes()[from..].iter();
+        from + rest.take_while(|byte| byte.is_ascii_digit()).count()
+    };
+    let mut end = digits(0);
+    if unsigned.as_bytes().get(end) == Some(&b'.') {
+        end = digits(end + 1);
+    }
+    let sign = text.len() - unsigned.len();
+    let mantissa = end;
+    if unsigned
+        .as_bytes()
+        .get(end)
+        .is_some_and(|byte| matches!(byte, b'e' | b'E'))
+    {
+        let signed = unsigned.as_bytes().get(end + 1);
+        let from = end + 1 + usize::from(signed.is_some_and(|byte| matches!(byte, b'+' | b'-')));
+        if from < unsigned.len() && digits(from) > from {
+            end = digits(from);
+        }
+    }
+    text[..sign + end]
+        .parse()
+        .or_else(|_| text[..sign + mantissa].parse())
+        .unwrap_or(f64::NAN)
+}
+
 /// JavaScript's `parseInt(text, radix)`: the leading digits, or None when there are none.
 pub fn parse_int(text: &str, radix: u32) -> Option<f64> {
     let text = trim(text);
