@@ -41,7 +41,6 @@ const dynamoMock = mockClient(DynamoDBDocumentClient);
 const bedrockMock = mockClient(BedrockRuntimeClient);
 
 describe("query tenant filter", () => {
-  // S3 Vectors answers "Invalid filter" to more than one top-level key.
   it("rejects non-finite numbers in every filter form", () => {
     for (const year of [Infinity, { $eq: Infinity }, { $in: [Infinity] }]) {
       expect(() => buildFilter({ year: year }, "owner")).toThrow();
