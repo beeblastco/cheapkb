@@ -3,7 +3,8 @@
   "workspaces": {
     ".": {
       "entry": ["functions/*/*.ts", "scripts/*.ts", "tests/**/*.test.ts"],
-      "project": ["functions/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+      "project": ["functions/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"],
+      "ignoreDependencies": ["react", "react-dom"]
     },
     "web": {
       "project": ["src/**/*.{ts,tsx,css}"],
