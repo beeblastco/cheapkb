@@ -39,6 +39,9 @@ const NOTICE_MS = 6000;
 const PAGE_SIZE = 100;
 const MAX_DOCUMENTS = 1000;
 const POLL_MS = 3000;
+// After QUIET_MS without a change, only every fifth tick polls, so every 15 seconds.
+const QUIET_MS = 120_000;
+const QUIET_TICKS = 5;
 
 /** Root component: signed-out screen, or the documents workspace with its settings. */
 export default function App(): React.JSX.Element {
@@ -67,6 +70,8 @@ export default function App(): React.JSX.Element {
   const [workspace, setWorkspace] = useState<
     typeof import("@/components/Workspace") | null
   >(null);
+  // When documents last changed or something other than a poll reloaded them.
+  const activeAt = useRef(0);
   const documentsRef = useRef(documents);
   const noticesRef = useRef(notices);
   const documentRequest = useRef(0);
@@ -88,6 +93,7 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     documentsRef.current = documents;
+    activeAt.current = Date.now();
   }, [documents]);
 
   useEffect(() => {
@@ -227,7 +233,8 @@ export default function App(): React.JSX.Element {
   // A refresh gets the folder counts with its documents. The first load asks for the tree and
   // the first page side by side, so each shows as soon as it lands.
   const loadDocuments = useCallback(
-    async (showLoading = false): Promise<void> => {
+    async (showLoading = false, polled = false): Promise<void> => {
+      if (!polled) activeAt.current = Date.now();
       if (oldestLoaded(documentsRef.current, pagesRef.current)) {
         await loadList(showLoading);
         return;
@@ -349,10 +356,15 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     if (!hasInflight) return;
     let running = false;
+    let ticks = 0;
     function poll(): void {
+      ticks += 1;
+      const quiet = Date.now() - activeAt.current >= QUIET_MS;
       if (running || window.document.hidden) return;
+      if (quiet && ticks < QUIET_TICKS) return;
+      ticks = 0;
       running = true;
-      loadDocuments(false).finally(() => {
+      loadDocuments(false, true).finally(() => {
         running = false;
       });
     }
