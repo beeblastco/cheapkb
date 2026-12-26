@@ -1,7 +1,7 @@
 /-!
 `normalize_tags` in functions/logic/tags.rs: trims each tag, drops blanks and drops later
 tags equal to an earlier one ignoring case, keeping the first spelling; no tags left is null.
-The theorems hold for any trim that is idempotent and any case key.
+The theorems hold for any trim and any case key.
 -/
 namespace Proofs.Tags
 

@@ -21,8 +21,8 @@ structure St where
   allowed : Nat := 0
   procs : Nat → Option (Bucket × Nat) := fun _ => none
 
-/-- After this change the write is conditioned on the whole row it read. Before, it was
-conditioned on lastRefill alone, which two writes in the same millisecond share. -/
+/-- With `wholeRow` the write is conditioned on the whole row it read. Without it, only on
+lastRefill, which two writes in the same millisecond share. -/
 structure Variant where
   wholeRow : Bool
 
@@ -107,7 +107,7 @@ theorem allowed_le_budget (max refill unit t0 : Nat) (s : St)
     s.allowed * unit ≤ max + (s.bucket.last - t0) * refill := by
   have := (inv_reachable max refill unit t0 s h).budget; omega
 
-/-- Before: two requests that read the row in the same millisecond as the last write could
+/-- Without it, two requests that read the row in the same millisecond as the last write can
 both pass the lastRefill check and spend the same token. -/
 theorem old_check_double_spends :
     ∃ s, Reachable ⟨false⟩ 1 0 1 0 s ∧ s.allowed = 2 := by

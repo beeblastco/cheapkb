@@ -377,13 +377,13 @@ def quoted (c : Cond) : String := "\"" ++ render c ++ "\""
 
 /-- Where the code uses each condition; the text is generated from the tree proved above. -/
 def anchors : List (String × String) :=
-  [("functions/utils.rs", quoted notDeleting),
+  [("functions/utils.rs", quoted notDeleting), ("functions/utils.rs", quoted notDeleting),
    ("functions/chunk/mod.rs", quoted notDeleting),
    ("functions/utils.rs", quoted startStage),
    ("functions/sweeper/mod.rs", quoted sweeperFail),
    ("functions/admin/update.rs", quoted leaseHeld),
    ("functions/embed/mod.rs", quoted markChunk),
-   ("functions/embed/mod.rs", quoted countChunk),
+   ("functions/embed/mod.rs", quoted countChunk), ("functions/embed/mod.rs", quoted countChunk),
    ("functions/chunk/mod.rs", quoted putChunkFirst),
    ("functions/chunk/mod.rs", quoted putChunkAfterReset),
    ("functions/embed/mod.rs", quoted finishEmbed),

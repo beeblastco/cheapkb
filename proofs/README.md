@@ -15,7 +15,7 @@ cargo kani -p cheapkb-logic -j 2 --output-format terse   # needs cargo install k
 Each file models one piece of the code with the same constants and branches. Two checks keep the model and the code from drifting apart:
 
 - **Test vectors.** `lake exe vectors` runs the proved models on fixed inputs, including exact boundary cases, and writes `vectors/*.json`. `functions/logic/tests/proofs.rs` and `functions/documents/tests/proofs.rs` run the Rust on the same inputs and expect the same outputs.
-- **Anchors.** Each model lists the exact source lines it stands for, such as a DynamoDB condition, a comparison or a limit. The tests fail when any of them changes, which flags the model for review. For `MAX_STORAGE_BYTES` and `MAX_UPLOAD_BYTES` the anchors pin the defaults in code; a deploy that sets them differently is outside the proved constants.
+- **Anchors.** Each model lists the exact source lines it stands for, such as a DynamoDB condition, a comparison or a limit. A line that occurs in several places is listed once per place. The tests fail when any of them changes, which flags the model for review. For `MAX_STORAGE_BYTES` and `MAX_UPLOAD_BYTES` the anchors pin the defaults in code; a deploy that sets them differently is outside the proved constants.
 
 The DynamoDB conditions are held more tightly. `Conditions.lean` gives each one the models rely on as a syntax tree, proves that the guard in the concurrency model holds whenever it passes, and generates the anchor text from that same tree.
 

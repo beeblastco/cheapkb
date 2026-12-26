@@ -21,9 +21,9 @@ structure St where
   storage : Nat := 0
   docs : List Doc := []
 
-/-- After this change (`true`), ingest charges storage and records countedBytes in one
-transaction, and delete refunds the countedBytes returned by its DELETING mark. Before it,
-ingest wrote them separately and delete refunded the value it read before marking. -/
+/-- With both set, ingest charges storage and records countedBytes in one
+transaction, and delete refunds the countedBytes returned by its DELETING mark. Without
+them, ingest writes them separately and delete refunds the value it read before marking. -/
 structure Variant where
   atomicCharge : Bool
   snapAtMark : Bool
@@ -183,8 +183,8 @@ and deleting every document brings it back to zero. -/
 theorem storage_exact (s : St) (h : Reachable fixed s) : s.storage = total s.docs :=
   (inv_reachable s h).storage
 
-/-- Before: an ingest whose second write failed, then a second POST to the same upload form,
-charged both files while the document counted one; after deleting it, 5 bytes remain. -/
+/-- Without it, an ingest whose second write failed, then a second POST to the same upload
+form, charge both files while the document counts one; after deleting it, 5 bytes remain. -/
 theorem drifts_without_atomicCharge :
     ∃ s, Reachable ⟨false, true⟩ s ∧ total s.docs = 0 ∧ s.storage = 5 := by
   let v : Variant := ⟨false, true⟩
@@ -202,8 +202,8 @@ theorem drifts_without_atomicCharge :
   have r5 : Reachable v s5 := .step _ _ r4 (.markDeleting s4 0 (by decide) rfl)
   exact .step _ _ r5 (.refund s5 0 7 (by decide) rfl rfl rfl)
 
-/-- Before: a delete that read countedBytes, then lost a race with a recount before its
-DELETING mark, refunded the old size; after deleting it, 2 bytes remain. -/
+/-- Without it, a delete that reads countedBytes, then loses a race with a recount before its
+DELETING mark, refunds the old size; after deleting it, 2 bytes remain. -/
 theorem drifts_without_snapAtMark :
     ∃ s, Reachable ⟨true, false⟩ s ∧ total s.docs = 0 ∧ s.storage = 2 := by
   let v : Variant := ⟨true, false⟩

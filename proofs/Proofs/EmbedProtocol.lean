@@ -114,9 +114,6 @@ theorem countP_update (n i : Nat) (hi : i < n) (f g : Nat → Bool)
       rw [countP_congr i g f fun j hj => (hsame j (by omega)).symm, hf, hg]; simp
     · rw [ih (by omega), hsame n (Ne.symm h)]; omega
 
-theorem put_rows (s : St) (i j : Nat) (x : Option Row) :
-    (s.put i x).rows j = if j = i then x else s.rows j := rfl
-
 theorem inv_step (s t : St) (hi : Inv s) (h : Step fixed s t) : Inv t := by
   obtain ⟨hc, ho⟩ := hi
   cases h with
@@ -273,6 +270,7 @@ def anchors : List (String × String) :=
   [("functions/chunk/mod.rs", "Some(reset_ms) if now.as_str() <= reset_at => js::iso(reset_ms + 1),"),
    ("functions/admin/reindex.rs", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
    ("functions/embed/mod.rs", "let oldest = group.iter().map(|chunk| &chunk.created_at).min();"),
+   ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {"),
    ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {"),
    ("functions/s3/ingest_adapter.rs", "updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount,")]
 
