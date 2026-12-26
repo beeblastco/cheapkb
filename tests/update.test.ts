@@ -431,7 +431,29 @@ describe("PATCH /documents/{id}", () => {
       expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(0);
     });
 
-    it("rate limits edits", async () => {
+    it("starts both limit checks before either answers", async () => {
+      const rate = Promise.withResolvers<object>();
+      const usageCheck = Promise.withResolvers<unknown>();
+      dynamoMock
+        .on(GetCommand)
+        .callsFake((input) =>
+          input.Key?.pk?.startsWith("RATE#")
+            ? rate.promise
+            : embeddedDocument(),
+        );
+      usage.checkUsageLimit.mockReturnValueOnce(usageCheck.promise);
+
+      const pending = update(patchEvent({ tags: ["research"] }));
+
+      expect(dynamoMock.commandCalls(GetCommand)).toHaveLength(1);
+      expect(usage.checkUsageLimit).toHaveBeenCalledTimes(1);
+      rate.resolve({});
+      usageCheck.resolve({ allowed: true });
+      expect((await pending).statusCode).toBe(200);
+    });
+
+    it("rate limits edits, even when the allowance is used up too", async () => {
+      usage.checkUsageLimit.mockResolvedValue({ allowed: false });
       dynamoMock.on(GetCommand).callsFake((input) => {
         if (input.Key?.pk?.startsWith("RATE#")) {
           return { Item: { tokens: 0, lastRefill: new Date().toISOString() } };
@@ -442,6 +464,9 @@ describe("PATCH /documents/{id}", () => {
       const response = await update(patchEvent({ tags: ["research"] }));
 
       expect(response.statusCode).toBe(429);
+      expect(JSON.parse(response.body!).error).toBe(
+        "Rate limit exceeded. Try again later.",
+      );
       expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(0);
     });
 

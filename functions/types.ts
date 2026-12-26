@@ -34,8 +34,7 @@ export type McpPermission = (typeof MCP_PERMISSIONS)[number];
 
 export type TagColor = (typeof TAG_COLORS)[number];
 
-export type UsageCategory =
-  "query" | "queryResult" | "upload" | "ingest" | "embed";
+export type UsageCategory = "upload" | "ingest" | "embed";
 
 export interface Account {
   planId: string;

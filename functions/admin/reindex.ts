@@ -45,14 +45,13 @@ export async function handler(
   const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
-  const { allowed, remaining } = await checkRateLimit(
-    userId,
-    RateLimitsTableName,
-    "REINDEX",
-    10,
-    10,
-  );
-  if (!allowed) {
+  // Both limits are read at once; the rate limit still answers first.
+  const [{ allowed: rateAllowed, remaining }, { allowed: usageAllowed }] =
+    await Promise.all([
+      checkRateLimit(userId, RateLimitsTableName, "REINDEX", 10, 10),
+      checkUsageLimit(userId, AccountsTableName),
+    ]);
+  if (!rateAllowed) {
     return {
       statusCode: 429,
       headers: {
@@ -64,11 +63,6 @@ export async function handler(
       }),
     };
   }
-
-  const { allowed: usageAllowed } = await checkUsageLimit(
-    userId,
-    AccountsTableName,
-  );
   if (!usageAllowed) {
     return {
       statusCode: 429,

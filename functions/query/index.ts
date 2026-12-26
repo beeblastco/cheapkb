@@ -20,7 +20,7 @@ import {
   invokeEmbeddingModel,
   isOwnedInScope,
   matchesImageSignature,
-  recordUsage,
+  recordQueryUsage,
 } from "../utils";
 
 const s3 = new S3Client({});
@@ -280,15 +280,7 @@ export async function handler(
       };
     });
 
-    await Promise.all([
-      recordUsage(userId, env("ACCOUNTS_TABLE_NAME"), "query", 1),
-      recordUsage(
-        userId,
-        env("ACCOUNTS_TABLE_NAME"),
-        "queryResult",
-        matches.length,
-      ),
-    ]);
+    await recordQueryUsage(userId, env("ACCOUNTS_TABLE_NAME"), matches.length);
 
     return {
       statusCode: 200,

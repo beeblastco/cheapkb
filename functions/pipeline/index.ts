@@ -41,10 +41,10 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
 
   for (const [stage, records] of byStage) {
     try {
-      const result = await STAGE_HANDLERS[stage]({
-        ...event,
-        Records: records,
-      });
+      const result = await STAGE_HANDLERS[stage](
+        { ...event, Records: records },
+        event.Records.length === 1,
+      );
       batchItemFailures.push(...result.batchItemFailures);
     } catch (err) {
       // A stage handler should never throw, but if it does only its own
