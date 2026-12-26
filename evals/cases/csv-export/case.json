@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "About 54 comment blocks over 2 lines and 30 breaks of the function order rule in new code, across 15 PRs and 5 sessions.",
+  "prompt": "Add functions/admin/export.ts, a handler for GET /documents/export that returns all of the user's documents as one CSV: id, folder, title, status, tags, size, created. It has to stay correct for accounts with thousands of documents, respect a folder-limited caller, survive titles with commas, quotes, newlines and spreadsheet formulas, and stay under Lambda's 6 MB response limit. Include tests. Skip the sst.config.ts route and the docs, I'll wire it up myself."
+}

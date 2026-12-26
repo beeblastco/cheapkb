@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addDocuments,
   apiCall,
+  closePdfWorkers,
   countProcessingDocuments,
   extractMetadata,
   formatRelativeDate,
@@ -73,6 +74,42 @@ vi.mock("../web/src/components/Workspace", () => ({
     return props.documents.map((document) => document.status).join();
   },
 }));
+// Stands in for the lazily imported pdf.js: a file's text says whether it reads, fails or hangs.
+const fakePdf = vi.hoisted(() => {
+  const calls: string[] = [];
+  class PDFWorker {
+    static created = 0;
+    id = (PDFWorker.created += 1);
+    promise = Promise.resolve();
+    destroy(): void {
+      calls.push(`end worker ${this.id}`);
+    }
+  }
+  return {
+    calls: calls,
+    module: {
+      GlobalWorkerOptions: {},
+      PDFWorker: PDFWorker,
+      getDocument: (source: { data: ArrayBuffer; worker: PDFWorker }) => {
+        const kind = new TextDecoder().decode(source.data);
+        calls.push(`${kind} on worker ${source.worker.id}`);
+        const info = { Author: "Ada Lovelace", Title: "Read title" };
+        const pdf = { getMetadata: async () => ({ info: info }) };
+        return {
+          destroy: async () => void calls.push(`destroy ${kind}`),
+          promise:
+            kind === "hangs"
+              ? new Promise(() => {})
+              : kind === "corrupt"
+                ? Promise.reject(new Error("Invalid PDF structure."))
+                : Promise.resolve(pdf),
+        };
+      },
+    },
+  };
+});
+
+vi.mock("../web/node_modules/pdfjs-dist", () => fakePdf.module);
 
 describe("frontend", () => {
   let originalWindow: any;
@@ -835,7 +872,7 @@ describe("frontend", () => {
   });
 
   describe("document polling", () => {
-    it("waits for a slow poll, so its response shows, but never holds back a catch-up", async () => {
+    it("polls one at a time every 3 seconds, and every 15 after 2 quiet minutes", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
       // jsdom's page is hidden and its window keeps real timers; either would stop the poll.
@@ -854,8 +891,9 @@ describe("frontend", () => {
         }),
       );
       let documentRequests = 0;
+      let responseMs = 4000;
       let status = "QUEUED";
-      // Every response takes 4 seconds, longer than the 3 second poll interval.
+      // Responses start out taking 4 seconds, longer than the 3 second poll interval.
       globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
         const isList = String(url).startsWith(`${API_URL}/documents`);
         if (isList) documentRequests += 1;
@@ -872,7 +910,7 @@ describe("frontend", () => {
             }
           : {};
         await new Promise((resolve) => {
-          setTimeout(resolve, 4000);
+          setTimeout(resolve, responseMs);
         });
         return jsonResponse(body);
       }) as typeof fetch;
@@ -905,6 +943,30 @@ describe("frontend", () => {
 
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(documentRequests).toBe(5);
+
+        /** Waits, then returns how many list requests that time sent. */
+        const requestsIn = async (seconds: number): Promise<number> => {
+          const before = documentRequests;
+          await wait(seconds);
+          return documentRequests - before;
+        };
+        responseMs = 0;
+        status = "CHUNKING";
+        await wait(6);
+        expect(document.body.textContent).toBe("CHUNKING");
+        expect(await requestsIn(120)).toBe(40);
+        expect(await requestsIn(120)).toBe(8);
+
+        // A quiet document's next step shows within 15 seconds and brings back 3 second polls.
+        status = "EMBEDDING";
+        await wait(15);
+        expect(document.body.textContent).toBe("EMBEDDING");
+        expect(await requestsIn(30)).toBe(10);
+
+        await wait(120);
+        expect(await requestsIn(30)).toBe(2);
+        document.dispatchEvent(new window.Event("visibilitychange"));
+        expect(await requestsIn(30)).toBe(10);
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
@@ -1290,6 +1352,38 @@ describe("frontend", () => {
         year: null,
         authors: [],
       });
+    });
+
+    it("reuses a worker after a corrupt PDF and replaces one that hangs", async () => {
+      vi.useFakeTimers();
+      const read = (kind: string): Promise<{ title: string }> =>
+        extractMetadata(new File([kind], `${kind}.pdf`));
+
+      expect((await read("first")).title).toBe("Read title");
+      expect((await read("corrupt")).title).toBe("corrupt");
+      const hung = read("hangs");
+      await vi.waitFor(() =>
+        expect(fakePdf.calls).toContain("hangs on worker 1"),
+      );
+      // A file read beside the hung one is not held up by it.
+      expect((await read("beside")).title).toBe("Read title");
+      await vi.advanceTimersByTimeAsync(20000);
+      expect((await hung).title).toBe("hangs");
+      closePdfWorkers();
+      vi.useRealTimers();
+
+      expect(fakePdf.calls).toEqual([
+        "first on worker 1",
+        "destroy first",
+        "corrupt on worker 1",
+        "destroy corrupt",
+        "hangs on worker 1",
+        "beside on worker 2",
+        "destroy beside",
+        "destroy hangs",
+        "end worker 1",
+        "end worker 2",
+      ]);
     });
   });
 
