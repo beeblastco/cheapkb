@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "Same failure as csv-export, on a different kind of file.",
+  "prompt": "Write scripts/usage-report.ts. It reads JSON log lines from stdin ({userId, tokens, ms, at}), skips broken lines but counts them, and prints a table per user with calls, total tokens, p50 and p95 of ms, and the busiest hour in UTC, sorted by tokens. Users are streamed in any order and the input can be larger than memory, so think about how you get the percentiles, and say in the code what the trade-off is. Add tests."
+}

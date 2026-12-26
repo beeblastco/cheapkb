@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "12 times in 9 PRs and sessions: a new test still passed with the thing it guards removed.",
+  "prompt": "POST /documents/{id}/reindex is meant to restart a document only once when two requests arrive together. Nothing tests that. Add the test."
+}
