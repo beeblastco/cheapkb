@@ -93,8 +93,26 @@ const fakePdf = vi.hoisted(() => {
       getDocument: (source: { data: ArrayBuffer; worker: PDFWorker }) => {
         const kind = new TextDecoder().decode(source.data);
         calls.push(`${kind} on worker ${source.worker.id}`);
-        const info = { Author: "Ada Lovelace", Title: "Read title" };
-        const pdf = { getMetadata: async () => ({ info: info }) };
+        const lines = kind.split("\n").slice(1);
+        const info = lines.length
+          ? {}
+          : { Author: "Ada Lovelace", Title: "Read title" };
+        // As pdf.js reports text: each word and space its own item, the last ending the line.
+        const items = lines.flatMap((line, row) =>
+          line.split(/( )/).map((str, index, words) => ({
+            hasEOL: index === words.length - 1,
+            str: str,
+            transform: [12, 0, 0, 12, 72 + index * 60, 700 - row * 20],
+            width: 50,
+          })),
+        );
+        const pdf = {
+          getMetadata: async () => ({ info: info }),
+          getPage: async () => ({
+            getTextContent: async () => ({ items: items }),
+          }),
+          numPages: 1,
+        };
         return {
           destroy: async () => void calls.push(`destroy ${kind}`),
           promise:
@@ -1194,6 +1212,24 @@ describe("frontend", () => {
         "end worker 1",
         "end worker 2",
       ]);
+    });
+
+    it("takes a PDF's authors from their own line, not from the text around it", async () => {
+      const read = (text: string): Promise<unknown> =>
+        extractMetadata(new File([`text\n${text}`], "report.pdf"));
+
+      expect(
+        await read(
+          "Title: Delta Report\nAuthors: Jane Doe and Omar Diaz\nSummary\nThis report covers water, soil, air",
+        ),
+      ).toEqual({
+        authors: ["Jane Doe", "Omar Diaz"],
+        title: "Delta Report",
+        year: null,
+      });
+      expect(
+        await read("Water levels rose\nby increasing the flow, as in 2019"),
+      ).toEqual({ authors: [], title: "report", year: 2019 });
     });
   });
 
