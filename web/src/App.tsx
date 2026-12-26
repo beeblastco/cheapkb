@@ -490,15 +490,22 @@ export default function App(): React.JSX.Element {
     return failedDocumentIds;
   }
 
-  /** Queues a document for reindexing and rolls the table back on failure. */
+  /** Queues a document for reindexing and restores its row on failure. */
   const reindexDocument = useCallback(
     async (documentId: string): Promise<void> => {
-      const previous = documentsRef.current;
+      const previous = documentsRef.current.find(
+        (document) => document.documentId === documentId,
+      );
+      const queued: Document = {
+        ...previous,
+        documentId: documentId,
+        inFlight: true,
+        lastError: null,
+        status: "QUEUED",
+      };
       setDocuments((current) =>
         current.map((document) => {
-          return document.documentId === documentId
-            ? { ...document, inFlight: true, lastError: null, status: "QUEUED" }
-            : document;
+          return document.documentId === documentId ? queued : document;
         }),
       );
       try {
@@ -509,7 +516,12 @@ export default function App(): React.JSX.Element {
         posthog.capture("document_reindexed");
         await loadDocuments();
       } catch (error) {
-        setDocuments(previous);
+        // A poll may have added rows or refreshed this one since; both are kept.
+        setDocuments((current) =>
+          current.map((document) => {
+            return document === queued && previous ? previous : document;
+          }),
+        );
         notify("Reindex failed", (error as Error).message);
       }
     },
