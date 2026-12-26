@@ -93,7 +93,13 @@ pub async fn handler(event: Value) -> Result<Value> {
 
     let mime_type = text(&document, "mimeType");
     let status = text(&document, "status");
-    let is_parsed = has_parsed_text(status, text(&document, "failedStep"));
+    // An edit holds the status for seconds and leaves the stored text alone.
+    let settled = if status == "UPDATING" {
+        text(&document, "previousStatus")
+    } else {
+        status
+    };
+    let is_parsed = has_parsed_text(settled, text(&document, "failedStep"));
 
     if let Some((format, offset, limit)) = text_request {
         let is_image = mime_type.starts_with("image/");
