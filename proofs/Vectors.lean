@@ -243,9 +243,7 @@ def inputBytes (text : String) : Nat :=
   ("{\"content\":[{\"type\":\"text\",\"text\":}]}").utf8ByteSize + jsonStringBytes text
 
 /-- A packing input: its owner, a text and how often the text repeats (to reach MBs). -/
-def packItem (lim : Proofs.Batching.Limits) (owner text : String) (rep : Nat) :
-    Json × Proofs.Batching.Item :=
-  let _ := lim
+def packItem (owner text : String) (rep : Nat) : Json × Proofs.Batching.Item :=
   (obj [("userId", .str owner), ("text", .str text), ("repeat", toJson rep)],
    { owner := owner.hash.toNat, bytes := inputBytes "" + rep * (jsonStringBytes text - 2) })
 
@@ -258,20 +256,20 @@ def packingCases (start : Nat) : List Json := Id.run do
       seed := lcg seed
       inputs := inputs ++ [(List.range n).map fun i =>
         let owner := if owners = 1 then 0 else (seed / (i / 40 + 1) + i / 37) % owners
-        packItem lim s!"user-{owner}" (word (seed + i) (1 + (seed + i) % 40)) 1]
+        packItem s!"user-{owner}" (word (seed + i) (1 + (seed + i) % 40)) 1]
   -- Inputs of several MB, so the 19 MB request limit decides the split, and one too large.
   for (count, text, mb) in [(6, "a", 4), (5, "€", 2), (9, "ab\"c", 1), (3, "x", 9), (2, "😀", 3)] do
     seed := lcg seed
     inputs := inputs ++ [(List.range count).map fun i =>
-      packItem lim s!"user-{(seed + i / 4) % 2}" text ((mb * 1048576 + (seed + i * 7919) % 900000) / text.length)]
-  inputs := inputs ++ [[packItem lim "user-0" "a" 100, packItem lim "user-0" "z" (19 * 1048576)]]
+      packItem s!"user-{(seed + i / 4) % 2}" text ((mb * 1048576 + (seed + i * 7919) % 900000) / text.length)]
+  inputs := inputs ++ [[packItem "user-0" "a" 100, packItem "user-0" "z" (19 * 1048576)]]
   -- Requests of exactly 19 MiB and one byte more, as two inputs and as one.
   let base := inputBytes ""
   let pair := lim.maxBytes - emptyRequestBytes - 2 * base - 1 - 1000
   let single := lim.maxBytes - emptyRequestBytes - base
-  inputs := inputs ++ [[packItem lim "user-0" "a" 1000, packItem lim "user-0" "b" pair],
-    [packItem lim "user-0" "a" 1000, packItem lim "user-0" "b" (pair + 1)],
-    [packItem lim "user-0" "c" single], [packItem lim "user-0" "c" (single + 1)]]
+  inputs := inputs ++ [[packItem "user-0" "a" 1000, packItem "user-0" "b" pair],
+    [packItem "user-0" "a" 1000, packItem "user-0" "b" (pair + 1)],
+    [packItem "user-0" "c" single], [packItem "user-0" "c" (single + 1)]]
   return inputs.map fun items =>
     let sizes := match Proofs.Batching.packAll lim (items.map Prod.snd) with
       | .ok bs => nats (bs.map List.length)

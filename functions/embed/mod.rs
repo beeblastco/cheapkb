@@ -463,7 +463,7 @@ async fn image_input(metadata: &Row, description: &str) -> Result<String> {
 
 /// Marks a chunk EMBEDDED and bumps the document count in one transaction. A chunk already
 /// embedded or older than the last reindex is left alone; one whose document or row is gone
-/// loses its vector. proofs/EmbedProtocol.lean shows the count then never drifts.
+/// loses its vector. proofs/Proofs/EmbedProtocol.lean shows the count then never drifts.
 async fn mark_chunk_embedded(document_id: &str, chunk: &EmbeddingWork) -> Result<()> {
     let table_name = env("TABLE_NAME");
     let marked = dynamo()

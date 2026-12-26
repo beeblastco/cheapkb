@@ -1,8 +1,7 @@
 /-!
 Billing in functions/logic/billing.rs: `current_cycle` picks the account's billing cycle,
 `update_storage_bytes` accrues storage cost piece by piece as the stored bytes change,
-`record_usage` adds an operation's cost once per operation id, and `get_usage_summary`
-pauses the account when the cycle's spend reaches its allowance.
+and `record_usage` adds an operation's cost once per operation id.
 -/
 namespace Proofs.Billing
 
@@ -46,10 +45,6 @@ theorem anchor_mono (c : Calendar) (day : Nat) (hd : 1 ≤ day) :
     rcases Nat.lt_succ_iff_lt_or_eq.1 h with h | rfl
     · exact Nat.lt_trans (anchor_mono c day hd j k h) (anchor_lt_succ c day k hd)
     · exact anchor_lt_succ c day j hd
-
-theorem anchor_ge (c : Calendar) (day : Nat) (hd : 1 ≤ day) : ∀ k, anchor c day 0 + k ≤ anchor c day k
-  | 0 => Nat.le_refl _
-  | k + 1 => by have := anchor_ge c day hd k; have := anchor_lt_succ c day k hd; omega
 
 /-- currentCycle's `while (monthAnchor(index + 1) <= now) index += 1`, with enough fuel. -/
 def cycleIndex (a : Nat → Nat) (now : Nat) : Nat → Nat → Nat

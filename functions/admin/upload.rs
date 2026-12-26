@@ -191,7 +191,7 @@ async fn check_account_limits(
 async fn commit_within_caps(upload: &Upload<'_>) -> Result<Option<Value>> {
     // A commit between the count and the write moves uploadSeq, so concurrent uploads cannot both
     // pass the caps. Each commit also lands in recentUploads, which covers GSI2 replication lag.
-    // Storage is read in the same consistent read, which bounds the overshoot (proofs/UploadCaps.lean).
+    // Storage is read in the same consistent read, which bounds the overshoot (proofs/Proofs/UploadCaps.lean).
     for attempt in 0..MAX_COMMIT_ATTEMPTS {
         let account = dynamo()
             .get_item()
