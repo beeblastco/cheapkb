@@ -23,3 +23,24 @@ fn take(tokens: f64, last_refill: i64, now_ms: i64, max: f64, refill_per_hour: f
 
     (refilled >= 1.0).then_some(refilled - 1.0)
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every stored bucket and clock, and the largest limit in use: a request that passes
+    /// leaves at least 0 and at most max - 1 tokens, and a bucket with a whole token passes.
+    #[kani::proof]
+    fn never_leaves_more_than_a_full_bucket() {
+        let max: f64 = 100.0;
+        let tokens: f64 = kani::any_where(|tokens| (0.0..=max).contains(tokens));
+        let date = |ms: &i64| (0..=8_640_000_000_000_000).contains(ms);
+        let last_refill: i64 = kani::any_where(date);
+        let now_ms: i64 = kani::any_where(date);
+
+        match take(tokens, last_refill, now_ms, max, 100.0) {
+            Some(left) => assert!((0.0..=max - 1.0).contains(&left)),
+            None => assert!(tokens < 1.0),
+        }
+    }
+}

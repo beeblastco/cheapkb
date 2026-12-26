@@ -1,7 +1,7 @@
 /-!
-Billing in functions/utils.ts: `currentCycle` picks the account's billing cycle,
-`updateStorageBytes` accrues storage cost piece by piece as the stored bytes change,
-`recordUsage` adds an operation's cost once per operation id, and `getUsageSummary`
+Billing in functions/logic/billing.rs: `current_cycle` picks the account's billing cycle,
+`update_storage_bytes` accrues storage cost piece by piece as the stored bytes change,
+`record_usage` adds an operation's cost once per operation id, and `get_usage_summary`
 pauses the account when the cycle's spend reaches its allowance.
 -/
 namespace Proofs.Billing
@@ -20,7 +20,7 @@ def monthDays (y m : Nat) : Nat :=
 theorem monthDays_pos (y m : Nat) : 0 < monthDays y m := by
   unfold monthDays; split <;> (try split) <;> decide
 
-/-- `monthAnchor`: the anchor day clamped to the month's last day, as a day number on any
+/-- `month_anchor`: the anchor day clamped to the month's last day, as a day number on any
 calendar where each month starts right after the previous one ends. -/
 structure Calendar where
   start : Nat → Nat
@@ -110,7 +110,7 @@ theorem accrued_close (den price : Nat) (hden : 0 < den) (pieces : List (Nat × 
 
 /-! ### One storage change -/
 
-/-- The account fields `updateStorageBytes` reads; costs in nano USD, times in milliseconds. -/
+/-- The account fields `update_storage_bytes` reads; costs in nano USD, times in milliseconds. -/
 structure Account where
   bytes : Nat
   cost : Nat
@@ -224,13 +224,13 @@ theorem billed_once (costOf : Nat → Nat) :
       · exact Or.inl (Or.inr h)
       · exact Or.inr h
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "while (monthAnchor(year, month + index + 1, anchorDay) <= nowMs) index += 1;"),
-   ("functions/utils.ts", "return Date.UTC(year, monthIndex, Math.min(day, lastDay));"),
-   ("functions/utils.ts", "return Math.round(prorated * PRICING.storagePerGbMonth);"),
-   ("functions/utils.ts", "Item: { pk: pk, sk: `USAGEEVENT#${operationId}`, ttl: ttl },"),
-   ("functions/utils.ts", "const nowMs = skewTolerantNow(previousUpdateMs);"),
-   ("functions/utils.ts", "const nowMs = skewTolerantNow(storageUpdatedAt);")]
+  [("functions/logic/billing.rs", "while month_anchor(year, month + index + 1, anchor_day) <= now_ms {"),
+   ("functions/logic/billing.rs", "round(prorated * STORAGE_PER_GB_MONTH)"),
+   ("functions/logic/billing.rs", "if cap.is_some_and(|bytes| delta > 0.0 && storage_bytes + delta > bytes) {"),
+   ("functions/logic/billing.rs", "let now_ms = skew_tolerant_now(previous_update, now_ms);"),
+   ("functions/utils.rs", "let event_key = json!({ \"pk\": pk, \"sk\": format!(\"USAGEEVENT#{operation_id}\") });"),
+   ("functions/utils.rs", "let next = next_storage(&account, delta_bytes, cap_bytes, expected_bytes, now_ms());")]
 
 end Proofs.Billing

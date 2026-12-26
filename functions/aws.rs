@@ -11,9 +11,8 @@ use aws_sdk_dynamodb::{
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_runtime_api::{
     client::{
-        http::{HttpClient, HttpConnector, HttpConnectorSettings, SharedHttpClient},
+        http::{HttpConnector, SharedHttpClient, SharedHttpConnector},
         orchestrator::HttpRequest,
-        runtime_components::RuntimeComponentsBuilder,
     },
     http::Headers,
 };
@@ -25,10 +24,19 @@ use std::{collections::HashMap, env, sync::LazyLock, time::Duration};
 
 static BEDROCK: LazyLock<aws_sdk_bedrockruntime::Client> =
     LazyLock::new(|| aws_sdk_bedrockruntime::Client::new(&CONFIG));
+// Requests to anything but AWS, over connections of their own.
+static CONNECTOR: LazyLock<SharedHttpConnector> = LazyLock::new(connector);
 // Built by hand, since the aws-config crate only adds credential sources Lambda never uses.
 static CONFIG: LazyLock<SdkConfig> = LazyLock::new(sdk_config);
-static DYNAMO: LazyLock<aws_sdk_dynamodb::Client> =
-    LazyLock::new(|| aws_sdk_dynamodb::Client::new(&CONFIG));
+static DYNAMO: LazyLock<aws_sdk_dynamodb::Client> = LazyLock::new(|| {
+    let mut config = aws_sdk_dynamodb::config::Builder::from(&*CONFIG);
+    // DynamoDB's own default of four attempts would win over the shared setting.
+    if cfg!(feature = "harness") {
+        config = config.retry_config(retry_config());
+    }
+
+    aws_sdk_dynamodb::Client::from_conf(config.build())
+});
 static HTTP: LazyLock<SharedHttpClient> = LazyLock::new(http_client);
 static LAMBDA: LazyLock<aws_sdk_lambda::Client> =
     LazyLock::new(|| aws_sdk_lambda::Client::new(&CONFIG));
@@ -44,7 +52,7 @@ static SQS: LazyLock<aws_sdk_sqs::Client> = LazyLock::new(|| aws_sdk_sqs::Client
 static VECTORS: LazyLock<aws_sdk_s3vectors::Client> =
     LazyLock::new(|| aws_sdk_s3vectors::Client::new(&CONFIG));
 
-/// Sends one HTTPS request over the SDK's connection pool and returns its status, headers and body.
+/// Sends one HTTPS request over a pooled connection and returns its status, headers and body.
 pub async fn fetch(
     method: &str,
     url: &str,
@@ -60,14 +68,9 @@ pub async fn fetch(
             .headers_mut()
             .insert((*name).to_owned(), (*value).to_owned());
     }
-    let components = RuntimeComponentsBuilder::new("fetch")
-        .with_sleep_impl(Some(TokioSleep::new()))
-        .with_time_source(Some(aws_smithy_async::time::SystemTimeSource::new()))
-        .build()?;
-    let connector = HTTP.http_connector(&HttpConnectorSettings::default(), &components);
 
     tokio::time::timeout(timeout, async {
-        let response = connector
+        let response = CONNECTOR
             .call(request)
             .await
             .map_err(|error| anyhow!(error).context(format!("{method} {url} failed")))?;
@@ -241,6 +244,25 @@ fn attribute_json(value: AttributeValue) -> Value {
         // cheapkb stores no sets or binary attributes.
         _ => Value::Null,
     }
+}
+
+#[cfg(feature = "harness")]
+fn connector() -> SharedHttpConnector {
+    crate::bridge::connector()
+}
+
+#[cfg(not(feature = "harness"))]
+fn connector() -> SharedHttpConnector {
+    use aws_smithy_http_client::{
+        Connector,
+        tls::{Provider, rustls_provider::CryptoMode},
+    };
+
+    SharedHttpConnector::new(
+        Connector::builder()
+            .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
+            .build(),
+    )
 }
 
 #[cfg(feature = "harness")]

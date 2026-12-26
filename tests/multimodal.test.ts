@@ -22,9 +22,11 @@ import {
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
-import { handler as embed } from "../functions/embed/index";
-import { handler as parse } from "../functions/parse/index";
 import { bedrockEmbeddings, sqsEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const embed = rustHandler("embed");
+const parse = rustHandler("parse");
 
 const bedrockMock = mockClient(BedrockRuntimeClient);
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -374,11 +376,12 @@ describe("multimodal pipeline", () => {
       }
       return {};
     });
-    let metadataReads = 0;
-    dynamoMock.on(GetCommand).callsFake(() => {
-      metadataReads += 1;
+    let settles = 0;
+    dynamoMock.on(GetCommand).callsFake((input) => {
+      const isSettle = input.Key?.sk === "META" && input.ConsistentRead;
+      if (isSettle) settles += 1;
       // The read that settles the document fails after the chunk was embedded.
-      if (metadataReads === 2) throw new Error("metadata unavailable");
+      if (isSettle && settles === 1) throw new Error("metadata unavailable");
       return { Item: { userId: "user-1", chunkCount: 1, embeddedCount: 1 } };
     });
     const body = embedMessage("doc-1", "chunk-1");
@@ -570,6 +573,7 @@ describe("multimodal pipeline", () => {
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.sk !== "META") return {};
       metadataReads += 1;
+      console.log("READ", metadataReads);
       // The delete lands between loading the chunk and marking it embedded.
       return metadataReads === 1 ? { Item: { userId: "user-1" } } : {};
     });

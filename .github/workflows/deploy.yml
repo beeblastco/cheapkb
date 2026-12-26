@@ -20,6 +20,7 @@ env:
   EMBEDDING_INPUT_PRICE_PER_1M_TOKENS: "0.12"
   VECTOR_BATCH: "500"
   EMBED_BATCH: "10"
+  RUST_VERSION: 1.100.1
 
 jobs:
   check:
@@ -40,6 +41,17 @@ jobs:
       - run: bun run knip
       - run: bun run format:check
       - run: bun run build
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt && rustup default "$RUST_VERSION"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            functions/target
+          key: rust-check-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('functions/Cargo.lock') }}
+          restore-keys: rust-check-${{ runner.os }}-${{ env.RUST_VERSION }}-
+      - run: bun run rust:check
+      # The backend tests call the Rust functions through this harness.
+      - run: bun run rust:harness
       - run: bun run test
       # Built with a placeholder PostHog key, like production, so the gates see the analytics chunk.
       - run: bun run web:build
@@ -160,13 +172,39 @@ jobs:
           set -o pipefail
           lake build 2>&1 | tee /tmp/lake.log
       - run: '! grep -E "warning|declaration uses ''sorry''" /tmp/lake.log'
-      # The TypeScript is tested against these vectors, so they must match the models.
+      # The Rust is tested against these vectors, so they must match the models.
       - run: lake exe vectors && test -z "$(git status --porcelain -- vectors)"
+
+  kani:
+    name: Kani
+    runs-on: ubuntu-latest
+    env:
+      KANI_VERSION: 0.69.0
+    defaults:
+      run:
+        working-directory: functions
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: kani-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/nightly-*
+          key: kani-${{ runner.os }}-${{ env.KANI_VERSION }}
+      - if: steps.kani-cache.outputs.cache-hit != 'true'
+        run: cargo install kani-verifier --version "$KANI_VERSION" --locked && cargo kani setup
+      # Proves the bounded properties in functions/logic on the compiled Rust itself.
+      - run: cargo kani -p cheapkb-logic -j 2 --output-format terse
 
   deploy:
     name: Deploy to Production
     if: github.event_name == 'push'
-    needs: [check, secrets-scan, proofs]
+    needs: [check, secrets-scan, proofs, kani]
     runs-on: ubuntu-latest
     environment: production
     # id-token lets the job trade GitHub's OIDC token for short-lived AWS keys.
@@ -188,6 +226,22 @@ jobs:
       # Narrow guard: this job can mint an AWS OIDC token, so install hooks are skipped.
       # sst deploy still runs dependency code; the lockfile and Dependabot cooldown cover that.
       - run: bun install --frozen-lockfile --ignore-scripts
+      # cargo-lambda cross-compiles the backend for Lambda's arm64 CPUs, with zig as the linker.
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-unknown-linux-gnu && rustup default "$RUST_VERSION"
+          python3 -m venv "$RUNNER_TEMP/cargo-lambda"
+          "$RUNNER_TEMP/cargo-lambda/bin/pip" install --no-deps --only-binary :all: --require-hashes -r scripts/cargo-lambda.txt
+          echo "$RUNNER_TEMP/cargo-lambda/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            functions/target
+          key: rust-deploy-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('functions/Cargo.lock') }}
+          restore-keys: rust-deploy-${{ runner.os }}-${{ env.RUST_VERSION }}-
+      # Built before AWS keys exist, so build scripts never run beside them; sst deploy reuses it.
+      - run: cargo lambda build --release --arm64 --locked
+        working-directory: functions
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}

@@ -1,5 +1,5 @@
 /-!
-The upload caps in functions/admin/upload.ts under any interleaving of concurrent
+The upload caps in functions/admin/upload.rs under any interleaving of concurrent
 uploads. Each upload reads the account's `uploadSeq` and storage, counts the account's
 documents (GSI2 plus `recentUploads`), and commits only while `uploadSeq` still holds the
 value it read, moving it on. Pipeline progress, deletes, expiry, reindex and overwrites
@@ -9,7 +9,7 @@ Assumptions, each a DynamoDB or timing fact rather than code:
 * the commit transaction is atomic and its `uploadSeq = :seen` condition linearizable;
 * the count sees every committed document (GSI2 lag stays under RECENT_UPLOAD_WINDOW_MS),
   so a count may only over-count, which is the 30 s deleted-document gap;
-* a committed upload's file is charged without the cap only while `isDocumentInFlight`
+* a committed upload's file is charged without the cap only while `is_document_in_flight`
   still counts it for this invocation's full 60 s; the ingest adapter holds a later one to
   the cap. A replacement counts until its late grace ends and is reverted a minute before.
 -/
@@ -21,8 +21,8 @@ structure Caps where
   maxStorage : Nat
   maxUpload : Nat
 
-/-- The constants in functions/admin/upload.ts and functions/utils.ts. -/
-def tsCaps : Caps :=
+/-- The constants in functions/admin/upload.rs and functions/utils.rs. -/
+def codeCaps : Caps :=
   { maxDocs := 1000, maxInFlight := 10, maxStorage := 1073741824, maxUpload := 52428800 }
 
 /-- An upload request: idle, or holding the uploadSeq, counts and storage it read,
@@ -266,15 +266,15 @@ theorem storage_overshoot (c : Caps) (s : St) (h : Reachable c fixed s) :
   have := (inv_reachable c s h).storage; omega
 
 /-- With the shipped constants: at most 1,000 documents, and storage at most 1.5 GiB. -/
-theorem ts_caps (s : St) (h : Reachable tsCaps fixed s) :
+theorem ts_caps (s : St) (h : Reachable codeCaps fixed s) :
     s.docs ≤ 1000 ∧ s.inFlight ≤ 10 + s.reindexes ∧ s.storage ≤ 1073741824 + 524288000 :=
-  ⟨docs_le_cap tsCaps s h, inFlight_le_cap tsCaps s h, storage_overshoot tsCaps s h⟩
+  ⟨docs_le_cap codeCaps s h, inFlight_le_cap codeCaps s h, storage_overshoot codeCaps s h⟩
 
 /-- Without the uploadSeq condition two uploads that counted the same state both commit,
 so the cap breaks: the condition is necessary, not defensive. -/
 theorem without_seq_cap_breaks :
-    ∃ s, Reachable { tsCaps with maxDocs := 1 } ⟨false, true⟩ s ∧ s.docs = 2 := by
-  let c : Caps := { tsCaps with maxDocs := 1 }
+    ∃ s, Reachable { codeCaps with maxDocs := 1 } ⟨false, true⟩ s ∧ s.docs = 2 := by
+  let c : Caps := { codeCaps with maxDocs := 1 }
   let s0 : St := {}
   let s1 := s0.set 0 (.counted 0 0 0 0 0 0)
   let s2 := s1.set 1 (.counted 0 0 0 0 0 0)
@@ -296,23 +296,23 @@ theorem uncapped_overwrite_breaks :
     ∃ s, Reachable ⟨1, 1, 1, 1⟩ ⟨true, false⟩ s ∧ 1 + 1 * 1 < s.storage :=
   ⟨_, .step _ _ .init (.overwrite {} 3 (fun h => nomatch h)), by decide⟩
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/admin/upload.ts", "const MAX_DOCUMENTS = 1000;"),
-   ("functions/admin/upload.ts", "const MAX_IN_FLIGHT_DOCUMENTS = 10;"),
-   ("functions/utils.ts", "process.env.MAX_STORAGE_BYTES ?? \"1073741824\","),
-   ("functions/admin/upload.ts", "if (storageBytes >= MAX_STORAGE_BYTES) {"),
-   ("functions/s3/ingest-adapter.ts", "capped ? MAX_STORAGE_BYTES : undefined,"),
-   ("functions/s3/ingest-adapter.ts", "late ? MAX_STORAGE_BYTES : undefined,"),
-   ("functions/s3/ingest-adapter.ts", "const late = !isDocumentInFlight(doc, Date.parse(now) + INVOCATION_MS);"),
-   ("functions/s3/ingest-adapter.ts", "const INVOCATION_MS = 60 * 1000;"),
-   ("functions/s3/ingest-adapter.ts", "if (expiresAt + LATE_REPLACEMENT_GRACE_MS < Date.parse(now) + INVOCATION_MS) {"),
-   ("functions/utils.ts", "LATE_REPLACEMENT_GRACE_MS;\n  if (replacementEnd > nowMs) return true;"),
-   ("functions/s3/ingest-adapter.ts", "await recountStorage(documentId, doc, key, eventId, true);"),
-   ("functions/utils.ts", "storageBytes + deltaBytes > capBytes"),
-   ("functions/admin/upload.ts", "Math.floor((Date.parse(now) + REPLACEMENT_TTL_MS - Date.now()) / 1000)"),
-   ("functions/utils.ts", "process.env.MAX_UPLOAD_BYTES ?? \"52428800\","),
-   ("functions/admin/upload.ts", "ProjectionExpression: \"uploadSeq, recentUploads, storageBytes\",")]
+  [("functions/admin/upload.rs", "const MAX_DOCUMENTS: usize = 1000;"),
+   ("functions/admin/upload.rs", "const MAX_IN_FLIGHT_DOCUMENTS: usize = 10;"),
+   ("functions/utils.rs", "env_int(\"MAX_STORAGE_BYTES\", 1_073_741_824)"),
+   ("functions/utils.rs", "env_int(\"MAX_UPLOAD_BYTES\", 52_428_800)"),
+   ("functions/admin/upload.rs", "if storage_bytes >= max_storage_bytes() as f64 {"),
+   ("functions/admin/upload.rs", "if upload.document.is_none() && document_ids.len() >= MAX_DOCUMENTS {"),
+   ("functions/admin/upload.rs", "if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS {"),
+   ("functions/admin/upload.rs", "((upload.now_ms + REPLACEMENT_TTL_MS - now).div_euclid(1000) - 1).max(1);"),
+   ("functions/admin/upload.rs", ".projection_expression(\"uploadSeq, recentUploads, storageBytes\")"),
+   ("functions/s3/ingest_adapter.rs", "capped.then(|| max_storage_bytes() as f64),"),
+   ("functions/s3/ingest_adapter.rs", "upload.late.then(|| max_storage_bytes() as f64),"),
+   ("functions/s3/ingest_adapter.rs", "late: !is_document_in_flight(&document, now_ms + INVOCATION_MS),"),
+   ("functions/s3/ingest_adapter.rs", "const INVOCATION_MS: i64 = 60 * 1000;"),
+   ("functions/s3/ingest_adapter.rs", "expires_at + LATE_REPLACEMENT_GRACE_MS < upload.now_ms + INVOCATION_MS"),
+   ("functions/s3/ingest_adapter.rs", "recount_storage(&upload, &document, true).await?;")]
 
 end Proofs.UploadCaps

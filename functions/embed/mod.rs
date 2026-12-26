@@ -42,7 +42,7 @@ enum Loaded {
     Dropped,
     /// An earlier delivery embedded it, so only the document's status is checked again.
     Embedded,
-    Work(EmbeddingWork),
+    Work(Box<EmbeddingWork>),
 }
 
 struct EmbeddingChunk {
@@ -171,7 +171,7 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
         match loaded {
             Ok(Loaded::Dropped) => {}
             Ok(Loaded::Embedded) => push_new(&mut written_documents, &chunk.document_id),
-            Ok(Loaded::Work(item)) => work.push(item),
+            Ok(Loaded::Work(item)) => work.push(*item),
             Err(error) => failures.push(failure(chunk, &error)),
         }
     }
@@ -406,7 +406,7 @@ async fn claim_and_build(chunk: &EmbeddingChunk, document: &Row) -> Result<Loade
         (js::stringify(&input), chunk.text.clone())
     };
 
-    Ok(Loaded::Work(EmbeddingWork {
+    Ok(Loaded::Work(Box::new(EmbeddingWork {
         attempt: chunk.attempt,
         chunk_id: chunk.chunk_id.clone(),
         created_at: chunk.created_at.clone(),
@@ -417,7 +417,7 @@ async fn claim_and_build(chunk: &EmbeddingChunk, document: &Row) -> Result<Loade
         metadata,
         text,
         user_id: user_id.to_owned(),
-    }))
+    })))
 }
 
 /// Builds the Cohere input of an image: its description and the file as a data URI.

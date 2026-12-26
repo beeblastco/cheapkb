@@ -10,4 +10,5 @@
  {"tags": ["\u000cform\u000c", "FORM", " nbsp　", "NBSP"], "expected": ["form", "nbsp"]},
  {"tags": ["Ñandú", "ñANDÚ", "Ωmega", "ωMEGA"], "expected": ["Ñandú", "Ωmega"]},
  {"tags": ["Привет", "пРИВЕТ", "Ёлка", "ёлка", "日本", " 日本 "], "expected": ["Привет", "Ёлка", "日本"]},
- {"tags": ["\u000c 　"], "expected": null}]
+ {"tags": ["\u000c 　"], "expected": null},
+ {"tags": ["﻿a", "a", "a", "﻿"], "expected": ["a", "a"]}]

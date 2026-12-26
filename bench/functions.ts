@@ -1,0 +1,68 @@
+// The deployed functions, as named in sst.config.ts. The handler is the Node.js entry of the
+// version before the port; the Rust binary picks its function by CHEAPKB_FUNCTION.
+export const FUNCTIONS: Record<
+  string,
+  { handler: string; memory: number; timeout: number }
+> = {
+  "account-reset": {
+    handler: "admin/reset",
+    memory: 256,
+    timeout: 30,
+  },
+  "admin-delete": { handler: "admin/delete", memory: 128, timeout: 30 },
+  "admin-folders": { handler: "admin/folders", memory: 256, timeout: 30 },
+  "admin-get": { handler: "admin/get", memory: 128, timeout: 10 },
+  "admin-list": { handler: "admin/list", memory: 128, timeout: 10 },
+  "admin-reindex": { handler: "admin/reindex", memory: 128, timeout: 30 },
+  "admin-update": { handler: "admin/update", memory: 256, timeout: 60 },
+  authorizer: { handler: "authorizer/index", memory: 128, timeout: 10 },
+  billing: { handler: "admin/usage", memory: 128, timeout: 10 },
+  "billing-account": { handler: "admin/account", memory: 128, timeout: 10 },
+  "cleanup-adapter": {
+    handler: "s3/cleanup-adapter",
+    memory: 512,
+    timeout: 300,
+  },
+  ingest: { handler: "admin/ingest", memory: 128, timeout: 10 },
+  "ingest-adapter": { handler: "s3/ingest-adapter", memory: 256, timeout: 60 },
+  mcp: { handler: "mcp/index", memory: 256, timeout: 60 },
+  "mcp-key": { handler: "mcp/key", memory: 128, timeout: 10 },
+  pipeline: { handler: "pipeline/index", memory: 1024, timeout: 300 },
+  query: { handler: "query/index", memory: 256, timeout: 30 },
+  session: { handler: "admin/session", memory: 128, timeout: 10 },
+  sweeper: { handler: "sweeper/index", memory: 128, timeout: 300 },
+  "tags-create": { handler: "tags/create", memory: 128, timeout: 10 },
+  "tags-delete": { handler: "tags/delete", memory: 128, timeout: 10 },
+  "tags-list": { handler: "tags/list", memory: 128, timeout: 10 },
+  "tags-update": { handler: "tags/update", memory: 128, timeout: 10 },
+  upload: { handler: "admin/upload", memory: 128, timeout: 10 },
+};
+
+// The API Gateway routes of sst.config.ts, and the function behind each.
+export const ROUTES: Record<string, string> = {
+  "POST /upload": "upload",
+  "POST /ingest": "ingest",
+  "POST /query": "query",
+  "GET /documents": "admin-list",
+  "GET /documents/{id}": "admin-get",
+  "POST /documents/{id}/reindex": "admin-reindex",
+  "PATCH /documents/{id}": "admin-update",
+  "DELETE /documents/{id}": "admin-delete",
+  "GET /folders": "admin-list",
+  "POST /folders": "admin-folders",
+  "PATCH /folders": "admin-folders",
+  "DELETE /folders": "admin-folders",
+  "GET /tags": "tags-list",
+  "POST /tags": "tags-create",
+  "PATCH /tags/{name}": "tags-update",
+  "DELETE /tags/{name}": "tags-delete",
+  "GET /account/usage": "billing",
+  "GET /account": "billing-account",
+  "DELETE /account/data": "account-reset",
+  "GET /account/mcp-keys": "mcp-key",
+  "POST /account/mcp-keys": "mcp-key",
+  "DELETE /account/mcp-keys/{id}": "mcp-key",
+  "POST /session": "session",
+  "DELETE /session": "session",
+  "DELETE /sessions": "session",
+};

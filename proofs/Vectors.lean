@@ -3,9 +3,9 @@ import Proofs
 
 /-!
 `lake exe vectors` writes the test vectors in proofs/vectors/. Each one runs a proved
-model on a deterministic input; tests/proofs.test.ts runs the TypeScript on the same input
-and expects the same output, and checks the source still contains every anchored snippet.
-functions/logic/tests/proofs.rs does the same for the Rust.
+model on a deterministic input. functions/logic/tests/proofs.rs and
+functions/documents/tests/proofs.rs run the Rust on the same input and expect the same output,
+and the first also checks the source still contains every anchored snippet.
 
 `lake exe vectors <dir> <seed> <rounds>` writes other random cases to another folder.
 -/
@@ -129,6 +129,11 @@ def metadataCases (start : Nat) : List Json := Id.run do
   for n in [2048 - base, 2049 - base] do
     let m : Proofs.Metadata.Meta := { title := some (String.ofList (List.replicate n 'x')), tags := some tags }
     out := out ++ [obj [("input", metaJson m []), ("expected", metaJson (Proofs.Metadata.fit fits m) [])]]
+  -- Over the cap by its tags alone, with a title that fills it to the byte or is one too long.
+  let titled := metaBytes { title := some "" }
+  for n in [2048 - titled, 2049 - titled] do
+    let m : Proofs.Metadata.Meta := { title := some (String.ofList (List.replicate n 'x')), tags := some tags }
+    out := out ++ [obj [("input", metaJson m []), ("expected", metaJson (Proofs.Metadata.fit fits m) [])]]
   return out
 
 /-! ### splitIntoChunks with a one-token-per-character tokenizer -/
@@ -223,7 +228,8 @@ def storageCost (bytes ms : Nat) : Nat :=
 
 def storageCostCases : List Json := Id.run do
   let mut out := []
-  for bytes in [0, 1, 1000, 52428800, 1073741824, 1610612736, 123456789012] do
+  -- 2^23 bytes for a month cost exactly half a nano USD more than a whole number.
+  for bytes in [0, 1, 1000, 8388608, 52428800, 1073741824, 1610612736, 123456789012] do
     for ms in [0, 1, 999, 1000, 60000, 3600000, 86400000, 2592000000, 2678400000] do
       out := out ++ [obj [("bytes", toJson bytes), ("milliseconds", toJson ms), ("expected", toJson (storageCost bytes ms))]]
   return out
@@ -469,12 +475,13 @@ def storageStepCases (start : Nat) : List Json := Id.run do
       for age in [0, 1, 86400000, 1296000000, 5184000000] do
         seed := lcg seed
         let clock := anchorMs 13 + (if start = 0 then 1209600000 else seed % 2400000000)
-        for updatedAt in [some (clock - age), some (clock + age % 86399000), none] do
+        for updatedAt in [some (clock - age), some (clock + age % 86399000), some (anchorMs 13), none] do
           let now := Proofs.InFlight.skewNow updatedAt clock
           let cycle := anchorMs (Proofs.Billing.cycleIndex anchorMs now 0 (now + 1))
           -- One stored cycle start is the creation time of day, which still counts as that cycle.
           for stored in [some cycle, some (cycle + 3600000 * 13), some (cycle - 1), none] do
-            if start = 0 && seed % 5 != 0 then continue
+            let atCap := cap.any fun limit => decide (bytes + delta = limit)
+            if start = 0 && seed % 5 != 0 && !atCap then continue
             let a : Proofs.Billing.Account := { bytes := bytes, cost := seed % 100000, updatedAt := updatedAt, cycleDay := stored.map (· / dayMs) }
             let next := Proofs.Billing.nextStorage (1000 * 2592000 * gib) 23000000 dayMs cycle now a delta cap expected
             let result := match next with
@@ -494,7 +501,7 @@ def tagCases (start : Nat) : List Json :=
     [[], ["  "], ["a"], ["Alpha", "alpha", "ALPHA"], [" x ", "X", "y", "\ty\t"], ["b", "", "  ", "B ", "c"],
      ["Report 2024", "report 2024", "Report-2024"], ["one", "two", "One", "three", "TWO"],
      ["\x0cform\x0c", "FORM", "\u00a0nbsp\u3000", "NBSP"], ["Ñandú", "ñANDÚ", "Ωmega", "ωMEGA"],
-     ["Привет", "пРИВЕТ", "Ёлка", "ёлка", "日本", " 日本 "], ["\x0c\u00a0\u3000"]]
+     ["Привет", "пРИВЕТ", "Ёлка", "ёлка", "日本", " 日本 "], ["\x0c\u00a0\u3000"], ["\ufeffa", "\u0085a", "a", "\ufeff"]]
   let vocab := ["a", "A", " a ", "b", "", "  ", "\t", "Ñu", "ñU", "Привет", "привет", "\ufeffx", "X", "日本", "\u0085", "Report 1", "report 1"]
   let cases := if start = 0 then fixed else (List.range 40).map fun i =>
     (List.range ((start + i) % 12)).map fun j => pick (lcg (lcg (start + 37 * i + j)) / 5) vocab "a"

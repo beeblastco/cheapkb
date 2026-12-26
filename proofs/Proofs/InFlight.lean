@@ -1,5 +1,5 @@
 /-!
-`isDocumentInFlight` and `skewTolerantNow` in functions/utils.ts, in milliseconds. A date that
+`is_document_in_flight` and `skew_tolerant_now` in functions/logic/lifecycle.rs, in milliseconds. A date that
 is missing or does not parse is `none`, as JavaScript's NaN fails every comparison.
 -/
 namespace Proofs.InFlight
@@ -73,10 +73,14 @@ theorem skewNow_ignores_bad_clock (last now : Nat) (h : now + skewMs < last) :
     skewNow (some last) now = now := by
   unfold skewNow; dsimp only; split <;> omega
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "const IN_FLIGHT_WINDOW_MS = 60 * 60 * 1000;"),
-   ("functions/utils.ts", "export const REPLACEMENT_TTL_MS = 15 * 60 * 1000;"),
-   ("functions/utils.ts", "export const LATE_REPLACEMENT_GRACE_MS = 15 * 60 * 1000;")]
+  [("functions/logic/lifecycle.rs", "const IN_FLIGHT_WINDOW_MS: i64 = 60 * 60 * 1000;"),
+   ("functions/logic/lifecycle.rs", "const LATE_REPLACEMENT_GRACE_MS: i64 = 15 * 60 * 1000;"),
+   ("functions/logic/lifecycle.rs", "pub(crate) const MAX_CLOCK_SKEW_MS: i64 = 60 * 1000;"),
+   ("functions/logic/lifecycle.rs", "const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;"),
+   ("functions/admin/upload.rs", "if is_document_in_flight(&document, now) {"),
+   ("functions/utils.rs", "pub const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;"),
+   ("functions/utils.rs", "pub const LATE_REPLACEMENT_GRACE_MS: i64 = 15 * 60 * 1000;")]
 
 end Proofs.InFlight

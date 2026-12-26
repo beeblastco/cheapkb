@@ -1,5 +1,5 @@
 /-!
-`normalizeTags` in functions/admin/update.ts: trims each tag, drops blanks and drops later
+`normalize_tags` in functions/logic/tags.rs: trims each tag, drops blanks and drops later
 tags equal to an earlier one ignoring case, keeping the first spelling; no tags left is null.
 The theorems hold for any trim that is idempotent and any case key.
 -/
@@ -71,11 +71,11 @@ theorem first_spelling_wins (trim key : String → String) (t : String) (ts : Li
   obtain ⟨rest, hr⟩ := go_keeps trim key ts [trim t]
   exact ⟨rest, by rw [← hr]; rfl⟩
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "const key = trimmed.toLowerCase();"),
-   ("functions/utils.ts", "if (!deduped.has(key)) deduped.set(key, trimmed);"),
-   ("functions/admin/upload.ts", "tags: normalizeTags(body.tags),"),
-   ("functions/admin/upload.ts", "\":tags\": normalizeTags(body.tags),")]
+  [("functions/logic/tags.rs", "if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {"),
+   ("functions/admin/upload.rs", "\"tags\": normalize_tags(upload.body.get(\"tags\")),"),
+   ("functions/admin/upload.rs", "\":tags\": normalize_tags(upload.body.get(\"tags\")),"),
+   ("functions/admin/update.rs", "edit.tags = json!(normalize_tags(Some(tags)));")]
 
 end Proofs.Tags

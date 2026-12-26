@@ -99,10 +99,12 @@ pub fn clock_offset_ms() -> i64 {
     CLOCK_OFFSET_MS.load(Ordering::Relaxed)
 }
 
+pub fn connector() -> SharedHttpConnector {
+    SharedHttpConnector::new(Bridge)
+}
+
 pub fn http_client() -> SharedHttpClient {
-    http_client_fn(|_: &HttpConnectorSettings, _: &RuntimeComponents| {
-        SharedHttpConnector::new(Bridge)
-    })
+    http_client_fn(|_: &HttpConnectorSettings, _: &RuntimeComponents| connector())
 }
 
 /// Writes one message to the test suite.

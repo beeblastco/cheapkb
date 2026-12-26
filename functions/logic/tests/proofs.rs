@@ -54,6 +54,19 @@ fn isolates_every_query_to_its_caller_like_the_model() {
 }
 
 #[test]
+fn keeps_every_source_snippet_a_model_stands_for() {
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    for case in vectors("anchors") {
+        let (file, snippet) = (text(&case["file"]), text(&case["text"]));
+        let source = std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(
+            source.contains(snippet),
+            "{file} no longer contains: {snippet}"
+        );
+    }
+}
+
+#[test]
 fn limits_a_folder_keys_search_like_the_model() {
     for case in vectors("scope-filter") {
         let scope = text(&case["scope"]);

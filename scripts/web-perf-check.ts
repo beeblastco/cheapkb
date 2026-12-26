@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { chromium, type Browser, type Page, type Route } from "playwright-core";
-import type { Document, Tag, UsageSummary } from "../functions/types.ts";
+import type { Document, Tag, UsageSummary } from "../web/src/lib/types.ts";
 
 const DIST_DIR = resolve("web/dist");
 const BUDGETS_PATH = "scripts/render-budgets.json";

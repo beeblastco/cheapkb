@@ -114,8 +114,10 @@ describe("infrastructure hardening", () => {
   });
 
   it("gives the ingest adapter the timeout its late-upload margin assumes", () => {
-    const adapter = fs.readFileSync("functions/s3/ingest-adapter.ts", "utf8");
-    const margin = /const INVOCATION_MS = (\d+) \* 1000;/.exec(adapter)?.[1];
+    const adapter = fs.readFileSync("functions/s3/ingest_adapter.rs", "utf8");
+    const margin = /const INVOCATION_MS: i64 = (\d+) \* 1000;/.exec(
+      adapter,
+    )?.[1];
     const ingest = config.slice(
       config.indexOf('new sst.aws.Function("IngestAdapter"'),
     );
