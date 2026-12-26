@@ -835,7 +835,7 @@ describe("frontend", () => {
   });
 
   describe("document polling", () => {
-    it("waits for a slow poll, so its response shows, but never holds back a catch-up", async () => {
+    it("polls one at a time every 3 seconds, and every 15 after 2 quiet minutes", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
       // jsdom's page is hidden and its window keeps real timers; either would stop the poll.
@@ -854,8 +854,9 @@ describe("frontend", () => {
         }),
       );
       let documentRequests = 0;
+      let responseMs = 4000;
       let status = "QUEUED";
-      // Every response takes 4 seconds, longer than the 3 second poll interval.
+      // Responses start out taking 4 seconds, longer than the 3 second poll interval.
       globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
         const isList = String(url).startsWith(`${API_URL}/documents`);
         if (isList) documentRequests += 1;
@@ -872,7 +873,7 @@ describe("frontend", () => {
             }
           : {};
         await new Promise((resolve) => {
-          setTimeout(resolve, 4000);
+          setTimeout(resolve, responseMs);
         });
         return jsonResponse(body);
       }) as typeof fetch;
@@ -905,6 +906,30 @@ describe("frontend", () => {
 
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(documentRequests).toBe(5);
+
+        /** Waits, then returns how many list requests that time sent. */
+        const requestsIn = async (seconds: number): Promise<number> => {
+          const before = documentRequests;
+          await wait(seconds);
+          return documentRequests - before;
+        };
+        responseMs = 0;
+        status = "CHUNKING";
+        await wait(6);
+        expect(document.body.textContent).toBe("CHUNKING");
+        expect(await requestsIn(120)).toBe(40);
+        expect(await requestsIn(120)).toBe(8);
+
+        // A quiet document's next step shows within 15 seconds and brings back 3 second polls.
+        status = "EMBEDDING";
+        await wait(15);
+        expect(document.body.textContent).toBe("EMBEDDING");
+        expect(await requestsIn(30)).toBe(10);
+
+        await wait(120);
+        expect(await requestsIn(30)).toBe(2);
+        document.dispatchEvent(new window.Event("visibilitychange"));
+        expect(await requestsIn(30)).toBe(10);
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
