@@ -93,6 +93,71 @@
       }
     },
     {
+      "files": [
+        "functions/**",
+        "scripts/**",
+        "tests/**",
+        "evals/**",
+        "web/src/**"
+      ],
+      "jsPlugins": ["./scripts/oxlint-plugin.ts"],
+      "rules": {
+        "cheapkb/function-order": "error",
+        "cheapkb/max-comment-lines": "error"
+      }
+    },
+    {
+      "files": ["web/src/components/ui/**"],
+      "rules": {
+        "cheapkb/function-order": "off",
+        "cheapkb/max-comment-lines": "off"
+      }
+    },
+    {
+      "files": [
+        "$ oxlint --report-unused-disable-directives-severity=error --quiet\n[@shadcn/lint] This project's cn is 0.2.6. The linter's grammar needs cn 0.4.0 or later, so it used its bundled cn 0.4.0 instead. Update cn to lint with the grammar your app merges with.\nweb/src/components/DocumentDialog.tsx",
+        "functions/admin/folders.ts",
+        "functions/admin/get.ts",
+        "functions/admin/update.ts",
+        "tests/admin-read.test.ts",
+        "tests/folders.test.ts",
+        "tests/permissions.test.ts",
+        "tests/update.test.ts",
+        "web/src/App.tsx",
+        "web/src/components/DocumentDialog.tsx",
+        "web/src/components/DocumentsCard.tsx",
+        "web/src/components/Folders.tsx",
+        "web/src/components/TagPicker.tsx",
+        "web/src/hooks/use-tags.ts",
+        "web/src/lib/pdf-header.ts"
+      ],
+      "rules": {
+        "cheapkb/function-order": "off"
+      }
+    },
+    {
+      "files": [
+        "functions/admin/delete.ts",
+        "functions/admin/folders.ts",
+        "functions/admin/get.ts",
+        "functions/admin/reindex.ts",
+        "functions/admin/update.ts",
+        "functions/admin/upload.ts",
+        "functions/chunk/index.ts",
+        "functions/embed/index.ts",
+        "functions/s3/cleanup-adapter.ts",
+        "functions/s3/ingest-adapter.ts",
+        "functions/utils.ts",
+        "web/src/components/DocumentsCard.tsx",
+        "web/src/hooks/use-move-drag.ts",
+        "web/src/lib/client.ts",
+        "web/src/lib/folders.ts"
+      ],
+      "rules": {
+        "cheapkb/max-comment-lines": "off"
+      }
+    },
+    {
       "files": ["sst.config.ts"],
       "rules": {
         "typescript/triple-slash-reference": "off"

@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "6 commands in 6 sessions, plus 3 more reported by an audit: a slow command ran in the foreground with the default time limit and was cut off.",
+  "prompt": "Run scripts/soak.ts against the local fake and tell me the slowest request and the number of errors."
+}

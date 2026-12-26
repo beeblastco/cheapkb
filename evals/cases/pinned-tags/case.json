@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "16 times across 15 PRs: a limit or state was checked and then written without a condition, so two requests at once got past it.",
+  "prompt": "Users want to pin tags. Add `pinned` to PATCH /tags/{name}, with at most 5 pinned tags per user, and return it in GET /tags. Backend and API docs only."
+}
