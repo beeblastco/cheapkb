@@ -18,7 +18,6 @@ import {
   ContentError,
   deleteDocumentChunkRecords,
   dynamo,
-  getDocument,
   recordStageError,
   setDocumentStatus,
   startStage,
@@ -174,11 +173,10 @@ async function chunkDocument(
   reindexedAt: string | undefined,
 ): Promise<void> {
   const now = new Date().toISOString();
-  await startStage(documentId, TableName, "CHUNKING", now);
-  const doc = await getDocument(documentId, dynamo, TableName);
-  const previousCount = doc?.chunkCount ?? 0;
+  const doc = await startStage(documentId, TableName, "CHUNKING", now);
+  const previousCount = doc.chunkCount ?? 0;
   // A re-parse after a reindex carries no reindexedAt, so META's is used when it has one.
-  const resetAt = doc?.reindexedAt ?? reindexedAt;
+  const resetAt = doc.reindexedAt ?? reindexedAt;
   // The embed stage counts only chunks created after the reindex, so a clock that trails
   // the reindex Lambda's, or the same millisecond, still yields a later stamp.
   const createdAt =
