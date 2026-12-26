@@ -17,6 +17,7 @@ mod unicode;
 mod xref;
 
 use crate::{ContentError, Page};
+use cheapkb_logic::js;
 use document::Document;
 use object::Error;
 use text::Extractor;
@@ -26,12 +27,13 @@ const MAX_PAGES: f64 = 2000.0;
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// The text of every page that has some, laid out the way pdf.js 6.5.438 does.
+/// Reading stops once the text passes `max_length` UTF-16 units, so the result is longer than that.
 /// This folder is ported from pdf.js, copyright Mozilla Foundation, under the Apache License 2.0.
-pub fn extract_pages(bytes: &[u8]) -> Result<Vec<Page>, ContentError> {
+pub fn extract_pages(bytes: &[u8], max_length: usize) -> Result<Vec<Page>, ContentError> {
     let result = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, || read_pages(bytes))
+            .spawn_scoped(scope, || read_pages(bytes, max_length))
             .map(|thread| thread.join())
     });
     match result {
@@ -42,7 +44,7 @@ pub fn extract_pages(bytes: &[u8]) -> Result<Vec<Page>, ContentError> {
     }
 }
 
-fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, ContentError> {
+fn read_pages(bytes: &[u8], max_length: usize) -> Result<Vec<Page>, ContentError> {
     let fail = |error: Error| ContentError(format!("Could not read PDF: {}", error.message));
     let document = Document::open(bytes).map_err(fail)?;
     if document.page_count > MAX_PAGES {
@@ -50,18 +52,24 @@ fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, ContentError> {
             "PDF exceeds the {MAX_PAGES} page limit"
         )));
     }
-    let mut extractor = Extractor::new(&document.xref);
+    let mut extractor = Extractor::new(&document.xref, max_length);
     let mut pages = Vec::new();
+    let mut length = 0;
     for index in 0..document.page_count.max(0.0) as usize {
         let page = document.page(index).map_err(fail)?;
         let units = extractor.page_text(&page).map_err(fail)?;
         let text = String::from_utf16_lossy(&units);
-        let text = cheapkb_logic::js::trim(&text);
+        let is_cut = units.len() > max_length;
+        let text = if is_cut { &text } else { js::trim(&text) };
+        length += js::len(text);
         if !text.is_empty() {
             pages.push(Page {
                 page_number: index as u32 + 1,
                 text: text.to_owned(),
             });
+        }
+        if length > max_length {
+            break;
         }
     }
     Ok(pages)

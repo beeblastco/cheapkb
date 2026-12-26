@@ -2,6 +2,7 @@ use cheapkb_documents::pdf::extract_pages;
 use cheapkb_documents::{ContentError, Page};
 
 const FONT: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+const MAX_LENGTH: usize = 1000;
 /// A subset font whose codes 1 to 3 spell "ﬁ", "é" and "n" through its ToUnicode map.
 const UNICODE_FONT: &str = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test \
     /FirstChar 1 /LastChar 3 /Widths [500 500 500] /ToUnicode 5 0 R >>";
@@ -27,11 +28,11 @@ fn keeps_lines_and_spaces_and_drops_empty_pages() {
         page(3, "third column"),
     ];
 
-    assert_eq!(extract_pages(&file), Ok(pages.clone()));
+    assert_eq!(extract_pages(&file, MAX_LENGTH), Ok(pages.clone()));
     let damaged = String::from_utf8(file)
         .unwrap()
         .replace("startxref\n", "startxref\n9");
-    assert_eq!(extract_pages(damaged.as_bytes()), Ok(pages));
+    assert_eq!(extract_pages(damaged.as_bytes(), MAX_LENGTH), Ok(pages));
 }
 
 #[test]
@@ -45,7 +46,7 @@ fn reads_text_through_the_font_map() {
         &stream("BT /F1 12 Tf 50 700 Td <010302> Tj ET"),
     ]);
 
-    assert_eq!(extract_pages(&file), Ok(vec![page(1, "finé")]));
+    assert_eq!(extract_pages(&file, MAX_LENGTH), Ok(vec![page(1, "finé")]));
 }
 
 #[test]
@@ -59,13 +60,31 @@ fn refuses_damaged_and_oversized_files() {
     ]);
 
     assert_eq!(
-        extract_pages(&oversized),
+        extract_pages(&oversized, MAX_LENGTH),
         error("PDF exceeds the 2000 page limit")
     );
     assert_eq!(
-        extract_pages(b"plain text"),
+        extract_pages(b"plain text", MAX_LENGTH),
         error("Could not read PDF: Invalid PDF structure.")
     );
+}
+
+#[test]
+fn stops_reading_once_the_text_is_too_long() {
+    let file = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R] /Count 3 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+        FONT,
+        &stream("BT /F1 12 Tf 50 700 Td (first) Tj 0 -20 Td (second) Tj 0 -20 Td (third) Tj ET"),
+    ]);
+    let whole = "first\nsecond\nthird";
+
+    assert_eq!(
+        extract_pages(&file, 20),
+        Ok(vec![page(1, whole), page(2, whole)])
+    );
+    assert_eq!(extract_pages(&file, 5), Ok(vec![page(1, "first\nsecond")]));
 }
 
 fn page(page_number: u32, text: &str) -> Page {

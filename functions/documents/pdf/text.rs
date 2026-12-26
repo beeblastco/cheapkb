@@ -28,6 +28,7 @@ const VERTICAL_SHIFT: f64 = 0.25;
 /// Reads the text of pages, keeping each font for the pages after it.
 pub struct Extractor<'a> {
     xref: &'a Xref,
+    max_length: usize,
     fonts: HashMap<FontKey, Rc<LoadedFont>>,
     dicts: Vec<Rc<Dict>>,
 }
@@ -105,9 +106,10 @@ struct State {
 type Matrix = [f64; 6];
 
 impl<'a> Extractor<'a> {
-    pub fn new(xref: &'a Xref) -> Self {
+    pub fn new(xref: &'a Xref, max_length: usize) -> Self {
         Self {
             xref,
+            max_length,
             fonts: HashMap::new(),
             dicts: Vec::new(),
         }
@@ -299,6 +301,9 @@ impl<'a> Extractor<'a> {
         let mut plain_states: HashSet<Rc<str>> = HashSet::new();
         let mut args = Vec::new();
         while let Some(operator) = operators.next(&mut args)? {
+            if layout.output.len() > self.max_length {
+                return Ok(());
+            }
             let state = &mut operators.state;
             if layout.current.is_none() {
                 layout.current = Some(state.clone());
