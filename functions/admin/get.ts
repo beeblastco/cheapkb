@@ -41,6 +41,7 @@ const MAX_TEXT_LIMIT_CHARS = 1_000_000;
 
 /** GET /documents/{id}: returns one owned document and its chunk statuses; with ?file=1,
  * also a short-lived link to its stored file, and for a Word file to its Markdown, for the web preview.
+ * With ?chunks=0 it leaves the chunk rows unread and takes chunkCount from the document row.
  * With ?text=formatted or ?text=raw (and ?offset= and ?limit= character counts), returns that slice
  * of the text the parse stage stored instead: formatted keeps its Markdown and page breaks, raw is
  * the file's own stored text exactly, except for a Word file, whose Markdown renders down to plain
@@ -187,9 +188,10 @@ export async function handler(
     !NO_FILE_STATUSES.has(doc.status)
       ? doc.sourceKey
       : undefined;
+  const skipChunks = query.chunks === "0";
   // A large document's chunk rows span several 1 MB query pages; signing does not wait on them.
   const [chunkItems, fileUrl, textUrl] = await Promise.all([
-    listDocumentChunkItems(documentId, dynamo, TableName),
+    skipChunks ? [] : listDocumentChunkItems(documentId, dynamo, TableName),
     fileKey ? signFileLink(fileKey, mimeType) : null,
     // The preview shows a Word file as the Markdown the parse stage indexed, once it exists.
     fileKey &&
@@ -228,7 +230,7 @@ export async function handler(
         tokenCount: c.tokenCount,
         status: c.status,
       })),
-      chunkCount: chunkItems.length,
+      chunkCount: skipChunks ? (doc.chunkCount ?? 0) : chunkItems.length,
       fileUrl: fileUrl,
       textUrl: textUrl,
     }),
