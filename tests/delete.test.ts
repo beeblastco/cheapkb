@@ -47,12 +47,22 @@ describe("document deletion", () => {
           dedupeKey: "dedupe-1",
           contentSha256: "hash-1",
           sourceKey: "raw/doc-1/file.pdf",
+          status: "EMBEDDED",
         },
       };
     });
   });
 
   it("keeps a failed delete DELETING so the pipeline still cannot write to it", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        pk: "DOC#doc-1",
+        userId: "owner",
+        sourceKey: "raw/doc-1/file.pdf",
+        status: "EMBEDDED",
+        countedBytes: 400,
+      },
+    });
     dynamoMock
       .on(UpdateCommand)
       .resolves({ Attributes: { countedBytes: 400 } });
@@ -173,6 +183,8 @@ describe("document deletion", () => {
     );
 
     expect(response.statusCode).toBe(500);
+    // Marking it would make the retry refund nothing.
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(0);
     expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
@@ -223,7 +235,54 @@ describe("document deletion", () => {
     ).toBe(0);
   });
 
+  it("refunds nothing for a file that landed but was never charged", async () => {
+    const now = new Date().toISOString();
+    dynamoMock.on(GetCommand).callsFake((input) => {
+      if (input.Key?.sk === "PROFILE") {
+        return {
+          Item: {
+            storageBytes: 1000,
+            storageCostCycleStart: now,
+            storageCostNano: 0,
+            storageCostUpdatedAt: now,
+            createdAt: now,
+          },
+        };
+      }
+      if (input.Key?.pk === "ACCOUNT#owner") return {};
+      return {
+        Item: {
+          pk: "DOC#doc-1",
+          userId: "owner",
+          dedupeKey: "dedupe-1",
+          sourceKey: "raw/doc-1/file.pdf",
+          status: "UPLOADED",
+        },
+      };
+    });
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(DeleteCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 600 });
+    s3Mock.on(ListObjectVersionsCommand).resolves({});
+
+    const response = await handler(
+      apiEvent({ pathParameters: { id: "doc-1" } }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
   it("refuses while an edit holds the document's lease", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        pk: "DOC#doc-1",
+        userId: "owner",
+        sourceKey: "raw/doc-1/file.pdf",
+        status: "UPDATING",
+      },
+    });
     dynamoMock.on(UpdateCommand).rejects(
       new ConditionalCheckFailedException({
         message: "lease is live",

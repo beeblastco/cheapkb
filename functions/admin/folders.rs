@@ -536,9 +536,9 @@ async fn record_move(user_id: &str, scope: &str, moved: &Move) -> Result<bool> {
     }
 }
 
-/// Saves an older document's size for the cleanup to refund, as a single delete does. Ingest
+/// Saves an older document's size before its DELETING mark, for the delete to refund. Ingest
 /// sets countedBytes before a document is EMBEDDED, so only an older one lacks it.
-async fn save_source_size(document: &Row) -> Result<()> {
+pub async fn save_source_size(document: &Row) -> Result<()> {
     let source_key = text(document, "sourceKey");
     if text(document, "status") != "EMBEDDED"
         || some(document, "countedBytes").is_some()
