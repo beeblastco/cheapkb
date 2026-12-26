@@ -41,17 +41,20 @@ export function docx(paragraphs: number, seed: number): Buffer {
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 
   return Buffer.from(
-    zipSync({
-      "word/document.xml": strToU8(
-        `<?xml version="1.0" encoding="UTF-8"?><w:document ${xmlns}><w:body>${body}</w:body></w:document>`,
-      ),
-      "word/comments.xml": strToU8(
-        `<?xml version="1.0" encoding="UTF-8"?><w:comments ${xmlns}>${comments}</w:comments>`,
-      ),
-      "word/styles.xml": strToU8(
-        `<?xml version="1.0" encoding="UTF-8"?><w:styles ${xmlns}><w:style w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>`,
-      ),
-    }),
+    zipSync(
+      {
+        "word/document.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><w:document ${xmlns}><w:body>${body}</w:body></w:document>`,
+        ),
+        "word/comments.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><w:comments ${xmlns}>${comments}</w:comments>`,
+        ),
+        "word/styles.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><w:styles ${xmlns}><w:style w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>`,
+        ),
+      },
+      { mtime: new Date(2026, 0, 1) },
+    ),
   );
 }
 

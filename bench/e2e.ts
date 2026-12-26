@@ -30,6 +30,11 @@ const only = process.env.BENCH_FLOWS?.split(",");
 const names = Object.keys(allFlows()).filter(
   (name) => !only || only.includes(name),
 );
+const unknown = only?.filter((name) => !names.includes(name)) ?? [];
+if (unknown.length > 0) {
+  console.error(`Unknown flows: ${unknown.join(", ")}`);
+  process.exit(1);
+}
 // Two halves per version run side by side, each with its own services.
 const halves = [0, 1]
   .map((half) => names.filter((_, i) => i % 2 === half))
