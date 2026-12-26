@@ -82,6 +82,63 @@ pub async fn handler(event: Value) -> Result<Value> {
     }))
 }
 
+/// Every document the user owns, read strongly: the index lags a move and a new upload, and a
+/// rename, delete or reset must see where each document is right now. The account's recent uploads
+/// name the documents the index does not list yet.
+pub async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
+    let table_name = env("TABLE_NAME");
+    let account = dynamo()
+        .get_item()
+        .table_name(env("ACCOUNTS_TABLE_NAME"))
+        .set_key(item(
+            json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": "PROFILE" }),
+        ))
+        .projection_expression("recentUploads")
+        .consistent_read(true)
+        .send()
+        .await?
+        .item
+        .map(row)
+        .unwrap_or_default();
+    let mut document_ids: Vec<String> = account
+        .get("recentUploads")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|recent| recent.keys().cloned())
+        .collect();
+    let mut last_key = None;
+    loop {
+        let page = dynamo()
+            .query()
+            .table_name(&table_name)
+            .index_name("GSI2")
+            .key_condition_expression("gsi2pk = :pk")
+            .set_expression_attribute_values(item(json!({ ":pk": format!("USER#{user_id}") })))
+            .set_exclusive_start_key(last_key)
+            .send()
+            .await?;
+        document_ids.extend(
+            page.items
+                .into_iter()
+                .flatten()
+                .map(row)
+                .map(|document| doc_id(text(&document, "pk"))),
+        );
+        last_key = page.last_evaluated_key;
+        if last_key.is_none() {
+            break;
+        }
+    }
+    let ids: Vec<&str> = document_ids.iter().map(String::as_str).collect();
+    let mut rows = get_documents_by_id(&ids, &table_name).await?;
+
+    Ok(ids
+        .iter()
+        .filter_map(|id| rows.remove(*id))
+        .filter(|document| text(document, "userId") == user_id)
+        .collect())
+}
+
 /// Marks the documents still in the folder DELETING and refunds their counted bytes in one
 /// transaction, so each document is refunded exactly once or not at all. It writes the
 /// operation row the cleanup and a single delete check, and leaves countedBytes at 0. A document
@@ -312,63 +369,6 @@ async fn delete_markers(user_id: &str, markers: &[String]) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// Every document the user owns, read strongly: the index lags a move and a new upload, and a
-/// rename or delete must see where each document is right now. The account's recent uploads
-/// name the documents the index does not list yet.
-async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
-    let table_name = env("TABLE_NAME");
-    let account = dynamo()
-        .get_item()
-        .table_name(env("ACCOUNTS_TABLE_NAME"))
-        .set_key(item(
-            json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": "PROFILE" }),
-        ))
-        .projection_expression("recentUploads")
-        .consistent_read(true)
-        .send()
-        .await?
-        .item
-        .map(row)
-        .unwrap_or_default();
-    let mut document_ids: Vec<String> = account
-        .get("recentUploads")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|recent| recent.keys().cloned())
-        .collect();
-    let mut last_key = None;
-    loop {
-        let page = dynamo()
-            .query()
-            .table_name(&table_name)
-            .index_name("GSI2")
-            .key_condition_expression("gsi2pk = :pk")
-            .set_expression_attribute_values(item(json!({ ":pk": format!("USER#{user_id}") })))
-            .set_exclusive_start_key(last_key)
-            .send()
-            .await?;
-        document_ids.extend(
-            page.items
-                .into_iter()
-                .flatten()
-                .map(row)
-                .map(|document| doc_id(text(&document, "pk"))),
-        );
-        last_key = page.last_evaluated_key;
-        if last_key.is_none() {
-            break;
-        }
-    }
-    let ids: Vec<&str> = document_ids.iter().map(String::as_str).collect();
-    let mut rows = get_documents_by_id(&ids, &table_name).await?;
-
-    Ok(ids
-        .iter()
-        .filter_map(|id| rows.remove(*id))
-        .filter(|document| text(document, "userId") == user_id)
-        .collect())
 }
 
 /// Moves the chosen documents into one folder, as a drag of selected rows does. A document

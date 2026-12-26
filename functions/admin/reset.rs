@@ -1,5 +1,5 @@
 use crate::{
-    admin::folders::mark_and_refund,
+    admin::folders::{list_documents, mark_and_refund},
     aws::{self, dynamo, item, row},
     utils::{
         check_rate_limit, delay_ms, delete_request, env, error_response, extract_user_id, float,
@@ -94,27 +94,6 @@ async fn delete_rows(table_name: &str, user_id: &str, prefix: &str) -> Result<us
         last_key = page.last_evaluated_key;
         if last_key.is_none() {
             return Ok(deleted);
-        }
-    }
-}
-
-async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
-    let mut documents = Vec::new();
-    let mut last_key = None;
-    loop {
-        let page = dynamo()
-            .query()
-            .table_name(env("TABLE_NAME"))
-            .index_name("GSI2")
-            .key_condition_expression("gsi2pk = :pk")
-            .set_expression_attribute_values(item(json!({ ":pk": format!("USER#{user_id}") })))
-            .set_exclusive_start_key(last_key)
-            .send()
-            .await?;
-        documents.extend(page.items.into_iter().flatten().map(row));
-        last_key = page.last_evaluated_key;
-        if last_key.is_none() {
-            return Ok(documents);
         }
     }
 }

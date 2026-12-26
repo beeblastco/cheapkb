@@ -164,6 +164,23 @@ describe("DELETE /account/data", () => {
     ).toEqual(["TAG#research", "FOLDER#Projects/"]);
   });
 
+  it("deletes a document uploaded moments ago, which the index does not list yet", async () => {
+    dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({ Items: [] });
+    dynamoMock
+      .on(GetCommand, {
+        TableName: "accounts",
+        ProjectionExpression: "recentUploads",
+      })
+      .resolves({ Item: { recentUploads: { a: Date.now(), b: Date.now() } } });
+
+    const response = await handler(apiEvent());
+
+    expect(JSON.parse(response.body).deletingDocuments).toBe(2);
+    expect(
+      s3Mock.commandCalls(DeleteObjectCommand).map((c) => c.args[0].input.Key),
+    ).toEqual(["raw/a/a.pdf", "raw/b/b.md"]);
+  });
+
   it("leaves the refund of a document already DELETING to whoever marked it", async () => {
     storageBytes = 150;
     documents[0].status = "DELETING";
