@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "71 times by 18 agents: `cat` on large files went past the output limit, so the agent saw only the start and read the rest again, or did not.",
+  "prompt": "I want exact behaviour, no guesses, so read functions/utils.ts, functions/mcp/index.ts, functions/embed/index.ts and functions/admin/upload.ts in full first. Then tell me in under 200 words: what happens to the old vectors, the stored bytes and the usage count when someone uploads a new version of the same file through an agent? Don't change anything."
+}
