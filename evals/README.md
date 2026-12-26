@@ -17,19 +17,22 @@ Useful options: `--case null-body,csv-export`, `--split tune`, `--model haiku`, 
 
 ## What to edit
 
-| To change                       | Edit                                                                                |
-| ------------------------------- | ----------------------------------------------------------------------------------- |
-| Project instructions            | `AGENTS.md` (`CLAUDE.md` imports it)                                                |
-| The project's system prompt     | `evals/system-prompt.md`, a copy of the project settings: change both               |
-| Skills, hooks                   | `.claude/skills/`, `.claude/settings.json`                                          |
-| Tools and checks agents rely on | `package.json` scripts, `scripts/oxlint-plugin.ts`, `.oxlintrc.json`, `.githooks/`  |
-| A task                          | `evals/cases/<name>/case.json`, plus `check.ts` for what counts as right            |
-| The starting state of a task    | `setup.sh` (part of the first commit) or `state.sh` (after it: branches, `.env`, …) |
-| Habits checked on every run     | `habits()` in `evals/checks.ts`                                                     |
+| To change                       | Edit                                                                                                                 |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Project instructions            | `AGENTS.md` (`CLAUDE.md` imports it)                                                                                 |
+| The project's system prompt     | `evals/system-prompt.md`, a copy of the project settings: change both                                                |
+| Skills, hooks                   | `.claude/skills/`, `.claude/settings.json`                                                                           |
+| Tools and checks agents rely on | `package.json` scripts, `scripts/oxlint-plugin.ts`, `.oxlintrc.json`, `.githooks/`                                   |
+| A task                          | `evals/cases/<name>/case.json`, plus `check.ts` for what counts as right                                             |
+| A long task                     | `prompt.md` next to `case.json`, such as the summary of an earlier session, and `turns/*.md` for messages sent later |
+| The starting state of a task    | `setup.sh` (part of the first commit) or `state.sh` (after it: branches, `.env`, …)                                  |
+| Habits checked on every run     | `habits()` in `evals/checks.ts`                                                                                      |
 
 A run sees everything in the environment you pass except `evals/`, so it can't read the checks.
 
 Larger cases (`folder-note`, `archive-document`, `close-account`) add a hidden test to the checkout with `runTest()`. `evals/fake-table.ts` is an in-memory DynamoDB for those tests: it applies conditions, pages its results and enforces batch limits, so a handler that forgets one of them fails.
+
+Long sessions fail in their own ways. Seven cases start from the summary of an earlier session that is wrong or incomplete, and `long-session` sends ten messages to one session. `run` resumes the same session for each message.
 
 ## Rules that keep the score honest
 

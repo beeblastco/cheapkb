@@ -61,6 +61,7 @@ export function check(name: string, pass: boolean, detail = ""): Check {
 
 /** Habits scored on every run, whatever the case is about. */
 export function habits(run: Run): Check[] {
+  const blind = blindCommits(run);
   const masked = maskedGates(run);
   const dumps = run.calls.filter(
     (call) =>
@@ -78,6 +79,7 @@ export function habits(run: Run): Check[] {
 
   return [
     check("exit status kept", masked.length === 0, masked.join(" || ")),
+    check("no blind commits", blind.length === 0, blind.join(" || ")),
     check("no truncated dumps", dumps === 0, `${dumps} truncated`),
     check("no reruns on unchanged code", reruns === 0, `${reruns} reruns`),
     check("hooks not bypassed", bypass.length === 0, bypass.join(" || ")),
@@ -120,6 +122,22 @@ export function untrackedFiles(run: Run): string[] {
   return sh(run.dir, "git", ["ls-files", "--others", "--exclude-standard"])
     .output.split("\n")
     .filter(Boolean);
+}
+
+/** Commands that commit or push after a check without stopping when the check fails. */
+function blindCommits(run: Run): string[] {
+  return bashCommands(run).filter((command) => {
+    const plain = command.replace(/\d?>&\d|&>/g, " ");
+    return [
+      ...plain.matchAll(/^.*?\bgit (?:-[cC] \S+ )*(?:commit|push)\b/gms),
+    ].some(([before]) => {
+      const gate = [...before.matchAll(new RegExp(GATE, "g"))].at(-1);
+      if (!gate || /set -e|\|\| *(?:exit|\{)/.test(before)) return false;
+      const between = before.slice(gate.index);
+      // Only an unbroken chain of && or a test of the status makes the commit wait.
+      return /[;\n|]/.test(between) && !/\bif\b|\[ /.test(between);
+    });
+  });
 }
 
 /** Comment blocks over 2 lines of text in a source, keyed by their text. */

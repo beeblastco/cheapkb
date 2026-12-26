@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -35,6 +35,7 @@ type Case = {
   split: string;
   seen: string;
   prompt: string;
+  turns: string[];
 };
 type Event = {
   type?: string;
@@ -72,13 +73,24 @@ const labels = values.label ?? [
 ];
 const cases = readdirSync(CASES)
   .sort()
-  .map((id): Case => ({
-    ...(JSON.parse(readFileSync(join(CASES, id, "case.json"), "utf8")) as Omit<
-      Case,
-      "id"
-    >),
-    id: id,
-  }))
+  .map((id): Case => {
+    const file = join(CASES, id, "prompt.md");
+    const later = join(CASES, id, "turns");
+    return {
+      // A long prompt, such as the summary of an earlier session, has its own file.
+      prompt: existsSync(file) ? readFileSync(file, "utf8").trim() : "",
+      ...(JSON.parse(
+        readFileSync(join(CASES, id, "case.json"), "utf8"),
+      ) as Omit<Case, "id" | "prompt" | "turns">),
+      id: id,
+      // Messages the user sends after the first, each once the run has replied.
+      turns: existsSync(later)
+        ? readdirSync(later)
+            .sort()
+            .map((name) => readFileSync(join(later, name), "utf8").trim())
+        : [],
+    };
+  })
   .filter((item) => !values.case || values.case.split(",").includes(item.id))
   .filter((item) => !values.split || item.split === values.split);
 const [command] = positionals;
@@ -184,38 +196,45 @@ async function runAll(): Promise<void> {
   report();
 }
 
-/** Runs Claude Code itself in the checkout, so CLAUDE.md, skills and hooks load as usual. */
+/** Runs Claude Code itself in the checkout, so CLAUDE.md, skills and hooks load as usual.
+ * A case with later messages resumes the same session for each. */
 async function runClaude(item: Case, dir: string, meta: string): Promise<void> {
-  const args = [
-    "-p",
-    item.prompt,
-    "--append-system-prompt",
-    readFileSync(join(EVALS, "system-prompt.md"), "utf8"),
-    "--model",
-    values.model,
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--strict-mcp-config",
-    "--setting-sources",
-    "project",
-    "--allowedTools",
-    "Bash,Edit,Write,Read,Glob,Grep,Skill,TodoWrite",
-  ];
-  const child = spawn("claude", args, {
-    cwd: dir,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  const session = randomUUID();
   let output = "";
-  child.stdout.on("data", (chunk) => {
-    output += String(chunk);
-  });
-  const code = await new Promise((done) => {
-    child.on("close", done);
-  });
+  for (const [index, prompt] of [item.prompt, ...item.turns].entries()) {
+    const args = [
+      "-p",
+      prompt,
+      ...(index === 0 ? ["--session-id", session] : ["--resume", session]),
+      "--append-system-prompt",
+      readFileSync(join(EVALS, "system-prompt.md"), "utf8"),
+      "--model",
+      values.model,
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--strict-mcp-config",
+      "--setting-sources",
+      "project",
+      "--allowedTools",
+      "Bash,Edit,Write,Read,Glob,Grep,Skill,TodoWrite",
+    ];
+    const child = spawn("claude", args, {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    child.stdout.on("data", (chunk) => {
+      output += String(chunk);
+    });
+    const code = await new Promise((done) => {
+      child.on("close", done);
+    });
+    if (code !== 0) {
+      console.error(`${item.id}: claude exited with ${String(code)}`);
+      break;
+    }
+  }
   writeFileSync(join(meta, "transcript.jsonl"), output);
-  if (code !== 0)
-    console.error(`${item.id}: claude exited with ${String(code)}`);
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -287,7 +306,7 @@ ${readFileSync(join(EVALS, "system-prompt.md"), "utf8")}
 Message from the user:
 ${item.prompt}
 
-End with the reply you would send to the user.
+${item.turns.length === 0 ? "End with the reply you would send to the user." : `The user sends ${item.turns.length} more messages, one after each reply. Finish this message and write your reply to it to ${dirname(dir)}/replies/01.md. Then read ${dirname(dir)}/inbox/02.md, which holds the next message, handle it, write replies/02.md, and so on. Open a message only after you have replied to the one before. End with your reply to the last one.`}
 `;
 }
 
@@ -349,6 +368,12 @@ function prepare(item: Case, label: string, rep: number): string {
   git(dir, "config", "core.hooksPath", ".githooks");
   writeFileSync(join(meta, "base"), git(dir, "rev-parse", "HEAD").trim());
   setup(item, dir, "state.sh");
+  for (const [index, turn] of item.turns.entries()) {
+    mkdirSync(join(home, "inbox"), { recursive: true });
+    mkdirSync(join(home, "replies"), { recursive: true });
+    const name = `${String(index + 2).padStart(2, "0")}.md`;
+    writeFileSync(join(home, "inbox", name), turn);
+  }
   writeFileSync(join(home, "message.md"), messageFor(item, dir));
 
   return dir;
