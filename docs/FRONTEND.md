@@ -28,7 +28,7 @@ While any document is processing, the list refreshes every 3 seconds with one re
 
 ## Search
 
-The web app has no semantic search panel. Search your content from Claude Code, Broods or another MCP 2026-07-28 client, or call `POST /query` with text, one supported image up to 5 MiB, or both.
+The web app has no semantic search panel. Search your content from Claude Code, Broods or another MCP 2026-07-28 client, or call `POST /query` with text, one supported image up to about 4.4 MiB, or both.
 
 ## Analytics
 
