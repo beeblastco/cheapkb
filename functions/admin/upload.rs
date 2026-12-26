@@ -12,7 +12,9 @@ use anyhow::Result;
 use aws_lc_rs::hmac::{self, HMAC_SHA256};
 use aws_sdk_dynamodb::types::{Put, TransactWriteItem, Update};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use cheapkb_logic::{Row, is_document_in_flight, js, normalize_tags, parse_folder};
+use cheapkb_logic::{
+    Row, is_document_in_flight, is_owned_in_scope, js, normalize_tags, parse_folder,
+};
 use futures::future::try_join;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -61,6 +63,8 @@ struct Upload<'a> {
     mime_type: &'a str,
     now_ms: i64,
     replacement_token: String,
+    /// The folder the caller's key is limited to, or "".
+    scope: &'a str,
     source_key: String,
     user_id: &'a str,
 }
@@ -111,7 +115,7 @@ pub async fn handler(event: Value) -> Result<Value> {
         ));
     }
 
-    let mut response = reserve_upload(&user_id, body, folder)
+    let mut response = reserve_upload(&user_id, &scope, body, folder)
         .await
         .unwrap_or_else(|error| {
             eprintln!("Upload handler error: {error:#}");
@@ -355,30 +359,37 @@ async fn reserve_replacement(
     document: &Row,
     account_update: TransactWriteItem,
 ) -> Result<Commit> {
+    let mut values = json!({
+        ":token": upload.replacement_token,
+        ":expires": js::iso(upload.now_ms + REPLACEMENT_TTL_MS),
+        ":previous": document["status"],
+        ":filename": upload.filename,
+        ":title": title(upload),
+        ":tags": normalize_tags(upload.body.get("tags")),
+        ":authors": upload.body.get("authors"),
+        ":year": upload.body.get("year"),
+        ":sha": upload.body.get("contentSha256"),
+        ":now": js::iso(upload.now_ms),
+        ":userId": document["userId"],
+        ":expected": document["status"],
+        // A move since the name row was read gave the document another name.
+        ":dedupeKey": upload.dedupe_key,
+    });
+    let in_scope = if upload.scope.is_empty() {
+        ""
+    } else {
+        values[":scope"] = upload.scope.into();
+        " AND (attribute_not_exists(movingTo) OR begins_with(movingTo, :scope))"
+    };
     let reservation = TransactWriteItem::builder()
         .update(
             Update::builder()
                 .table_name(env("TABLE_NAME"))
                 .set_key(item(json!({ "pk": document["pk"], "sk": document["sk"] })))
                 .update_expression("SET replacementToken = :token, replacementExpiresAt = :expires, replacementPreviousStatus = :previous, pendingFilename = :filename, pendingTitle = :title, pendingTags = :tags, pendingAuthors = :authors, pendingYear = :year, pendingContentSha256 = :sha, updatedAt = :now")
-                .condition_expression("userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now) AND (attribute_not_exists(dedupeKey) OR dedupeKey = :dedupeKey)")
+                .condition_expression(["userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now) AND (attribute_not_exists(dedupeKey) OR dedupeKey = :dedupeKey)", in_scope].concat())
                 .set_expression_attribute_names(names([("#s", "status")]))
-                .set_expression_attribute_values(item(json!({
-                    ":token": upload.replacement_token,
-                    ":expires": js::iso(upload.now_ms + REPLACEMENT_TTL_MS),
-                    ":previous": document["status"],
-                    ":filename": upload.filename,
-                    ":title": title(upload),
-                    ":tags": normalize_tags(upload.body.get("tags")),
-                    ":authors": upload.body.get("authors"),
-                    ":year": upload.body.get("year"),
-                    ":sha": upload.body.get("contentSha256"),
-                    ":now": js::iso(upload.now_ms),
-                    ":userId": document["userId"],
-                    ":expected": document["status"],
-                    // A move since the name row was read gave the document another name.
-                    ":dedupeKey": upload.dedupe_key,
-                })))
+                .set_expression_attribute_values(item(values))
                 .build()?,
         )
         .build();
@@ -390,7 +401,7 @@ async fn reserve_replacement(
 }
 
 /// Commits the upload within the account's caps and signs the form that sends its file.
-async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Value> {
+async fn reserve_upload(user_id: &str, scope: &str, body: &Row, folder: String) -> Result<Value> {
     let table_name = env("TABLE_NAME");
     let mime_type = text(body, "mimeType");
     let max_upload_bytes = if mime_type.starts_with("image/") {
@@ -430,6 +441,13 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         };
         if !matches!(text(document, "status"), "EMBEDDED" | "FAILED") {
             return Ok(error_response(409, "Document is being processed"));
+        }
+        // The new file would land where the document is going, which this key cannot reach.
+        if !is_owned_in_scope(Some(document), user_id, scope) {
+            return Ok(error_response(
+                409,
+                "Document is moving out of this key's folder",
+            ));
         }
     }
     let document_id = match &mapping {
@@ -487,6 +505,7 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         mime_type,
         now_ms,
         replacement_token: Uuid::new_v4().to_string(),
+        scope,
         source_key,
         user_id,
     };
