@@ -1,20 +1,29 @@
 use crate::{
-    aws::{dynamo, item, row},
+    aws::{dynamo, item, names, row},
     utils::{
         doc_id, env, error_response, extract_user_id, get_documents_by_id, json_response, now_ms,
         object, or_null, some, text,
     },
 };
 use anyhow::{Result, anyhow};
-use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
+};
 use cheapkb_logic::{Row, is_document_in_flight, is_owned_in_scope, js, parse_folder};
+use flate2::{Compression, write::GzEncoder};
 use futures::future::try_join;
 use icu_collator::{Collator, options::CollatorOptions};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, io::Write};
 
 // An account holds at most 1,000 documents, so one page never needs more.
 const MAX_PAGE: usize = 1000;
+const GZIP_MIN_BYTES: usize = 2048;
+// MCP calls this handler as "ANY /mcp" and reads the body as JSON, so only these compress.
+const GZIP_ROUTES: [&str; 2] = ["GET /documents", "GET /folders"];
+// Every row field this file and is_document_in_flight read; a field left out here reads as missing.
+const ROW_FIELDS: &str = "pk, gsi2sk, userId, folder, movingTo, filename, title, #status, lastError, retryCount, failedStep, mimeType, tags, authors, #year, createdAt, updatedAt, replacementExpiresAt, countedBytes, chunkCount";
 
 #[derive(Default)]
 struct FolderCounts {
@@ -60,7 +69,7 @@ pub async fn handler(event: Value) -> Result<Value> {
         let (documents, markers) =
             try_join(list_documents(&listing), list_markers(&user_id, &folder)).await?;
         let summaries = summarize(&documents, &markers, &folder)?;
-        return Ok(json_response(200, json!({ "folders": summaries })));
+        return list_response(&event, json!({ "folders": summaries }));
     }
 
     let limit = match query["limit"].as_str().map(parse_limit) {
@@ -84,14 +93,14 @@ pub async fn handler(event: Value) -> Result<Value> {
     let now = now_ms();
     if let Some(limit) = limit {
         let (documents, cursor) = page_documents(&listing, limit, cursor).await?;
-        return Ok(json_response(
-            200,
+        return list_response(
+            &event,
             json!({
                 "count": documents.len(),
                 "cursor": cursor,
                 "documents": to_documents(documents.iter(), now),
             }),
-        ));
+        );
     }
 
     let (documents, markers) =
@@ -102,25 +111,25 @@ pub async fn handler(event: Value) -> Result<Value> {
             .iter()
             .filter(|document| uploaded_at(document) >= since)
             .collect();
-        return Ok(json_response(
-            200,
+        return list_response(
+            &event,
             json!({
                 "count": changed.len(),
                 "documents": to_documents(changed.iter().copied(), now),
                 "folders": markers,
                 "summaries": summarize(&documents, &markers, &folder)?,
             }),
-        ));
+        );
     }
 
-    Ok(json_response(
-        200,
+    list_response(
+        &event,
         json!({
             "count": documents.len(),
             "documents": to_documents(documents.iter(), now),
             "folders": markers,
         }),
-    ))
+    )
 }
 
 /// Keeps rows a folder key may see, rechecked against the table in the index's order.
@@ -154,9 +163,11 @@ async fn list_documents(listing: &Listing<'_>) -> Result<Vec<Row>> {
             .table_name(env("TABLE_NAME"))
             .index_name("GSI2")
             .key_condition_expression("gsi2pk = :pk")
+            .set_expression_attribute_names(names([("#status", "status"), ("#year", "year")]))
             .set_expression_attribute_values(item(
                 json!({ ":pk": format!("USER#{}", listing.user_id) }),
             ))
+            .projection_expression(ROW_FIELDS)
             .scan_index_forward(false)
             .set_exclusive_start_key(last_key)
             .send()
@@ -233,9 +244,11 @@ async fn page_documents(
             .table_name(env("TABLE_NAME"))
             .index_name("GSI2")
             .key_condition_expression("gsi2pk = :pk")
+            .set_expression_attribute_names(names([("#status", "status"), ("#year", "year")]))
             .set_expression_attribute_values(item(
                 json!({ ":pk": format!("USER#{}", listing.user_id) }),
             ))
+            .projection_expression(ROW_FIELDS)
             .scan_index_forward(false)
             .set_exclusive_start_key(last_key)
             .set_limit(page_limit)
@@ -260,6 +273,52 @@ async fn page_documents(
     });
 
     Ok((check_scope(rows, listing).await?, next))
+}
+
+/// Whether the client takes gzip; gzip;q=0 refuses it.
+fn accepts_gzip(accept_encoding: &str) -> bool {
+    accept_encoding.split(',').any(|coding| {
+        let mut parts = coding.split(';').map(|part| js::trim(part).to_lowercase());
+        let name = parts.next().unwrap_or_default();
+        let quality = parts.next().unwrap_or_default();
+        let is_refused = quality.strip_prefix("q=0").is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('.')
+                    .is_some_and(|digits| digits.bytes().all(|digit| digit == b'0'))
+        });
+
+        name == "gzip" && !is_refused
+    })
+}
+
+/// A JSON response, gzipped when large because API Gateway HTTP APIs never compress.
+fn list_response(event: &Value, body: Value) -> Result<Value> {
+    let response = json_response(200, body);
+    let body = response["body"].as_str().unwrap_or("");
+    let route = event["routeKey"].as_str().unwrap_or("");
+    let accept_encoding = event["headers"]["accept-encoding"].as_str().unwrap_or("");
+    if !GZIP_ROUTES.contains(&route)
+        || !accepts_gzip(accept_encoding)
+        || body.len() <= GZIP_MIN_BYTES
+    {
+        return Ok(response);
+    }
+
+    // Level 1: higher levels cost more Lambda time than the smaller body saves.
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(1));
+    encoder.write_all(body.as_bytes())?;
+
+    Ok(json!({
+        "statusCode": 200,
+        "headers": {
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+            "Vary": "Accept-Encoding",
+        },
+        "body": BASE64_STANDARD.encode(encoder.finish()?),
+        "isBase64Encoded": true,
+    }))
 }
 
 /// The time and document id of a cursor a page returned, or None when it is not one.

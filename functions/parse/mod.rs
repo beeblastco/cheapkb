@@ -1,5 +1,6 @@
 use crate::{
     aws::{self, condition_failure},
+    chunk,
     pipeline::{message_id, receive_count},
     utils::{
         decode_text, env, env_int, matches_image_signature, now_ms, record_stage_error,
@@ -16,6 +17,10 @@ use serde_json::{Value, json};
 // No real text averages 16 characters per token, so longer text cannot fit the chunk cap.
 // Rejecting it here keeps a 50 MB text file from exhausting the chunk stage's memory.
 const MAX_CHARS_PER_TOKEN: i64 = 16;
+// A larger document chunks in its own invocation, with a full timeout to itself.
+const INLINE_CHUNK_LIMIT: i64 = 100;
+// The longest delay SQS allows, equal to the queue's visibility timeout.
+const CHUNK_RETRY_DELAY_SECONDS: i32 = 900;
 const DOCX_MIME_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -29,8 +34,9 @@ struct ParsedDocument<'a> {
     pages: &'a [Page],
 }
 
-/// Parse stage entry, called by the pipeline router with parse records.
-pub async fn handler(records: &[Value]) -> Vec<String> {
+/// Parse stage entry, called by the pipeline router with parse records. A record that is
+/// alone in its invocation also chunks a small document, which saves one queue wait.
+pub async fn handler(records: &[Value], is_only_record: bool) -> Vec<String> {
     let mut failures = Vec::new();
 
     for record in records {
@@ -47,7 +53,9 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
             continue;
         }
         let mime_type = body["mimeType"].as_str().unwrap_or("");
-        let Err(error) = parse_document(document_id, source_key, mime_type).await else {
+        let inline_record = is_only_record.then_some(record);
+        let Err(error) = parse_document(document_id, source_key, mime_type, inline_record).await
+        else {
             continue;
         };
         if condition_failure(&error).is_some() {
@@ -77,26 +85,51 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
     failures
 }
 
-/// Marks the document PARSED and queues its chunk stage message.
-async fn finish_parsing(document_id: &str, parsed_key: &str, now: &str) -> Result<()> {
+/// Marks the document PARSED, then chunks it here when given the record to run the chunk
+/// stage with, or queues its chunk stage message.
+async fn finish_parsing(
+    document_id: &str,
+    parsed_key: &str,
+    now: &str,
+    inline_record: Option<&Value>,
+) -> Result<()> {
     set_document_status(document_id, &env("TABLE_NAME"), "PARSED", now, true).await?;
+    let body = js::stringify(&json!({
+        "stage": "chunk",
+        "documentId": document_id,
+        "parsedKey": parsed_key,
+    }));
+    if let Some(record) = inline_record {
+        // Parse retries do not count against the chunk stage, which starts at its first attempt.
+        let mut record = record.clone();
+        record["attributes"]["ApproximateReceiveCount"] = "1".into();
+        record["body"] = body.as_str().into();
+        if chunk::handler(&[record]).await.is_empty() {
+            return Ok(());
+        }
+    }
+
+    // After a failed inline run some embeds may be working on their rows. An early retry would
+    // overwrite those rows and bill them twice, so it waits as long as a redelivery does.
     aws::sqs()
         .send_message()
         .queue_url(env("PIPELINE_QUEUE_URL"))
-        .message_body(js::stringify(&json!({
-            "stage": "chunk",
-            "documentId": document_id,
-            "parsedKey": parsed_key,
-        })))
+        .message_body(body)
+        .set_delay_seconds(inline_record.map(|_| CHUNK_RETRY_DELAY_SECONDS))
         .send()
         .await?;
 
     Ok(())
 }
 
-/// Extracts pages or image metadata from the raw upload and queues chunking.
+/// Extracts pages or image metadata from the raw upload and hands it to chunking.
 /// Uploads are limited to PDF, Word, Markdown, plain text and the image types.
-async fn parse_document(document_id: &str, source_key: &str, mime_type: &str) -> Result<()> {
+async fn parse_document(
+    document_id: &str,
+    source_key: &str,
+    mime_type: &str,
+    record: Option<&Value>,
+) -> Result<()> {
     let now = js::iso(now_ms());
     let storage_bucket_name = env("STORAGE_BUCKET_NAME");
     start_stage(document_id, &env("TABLE_NAME"), "PARSING", &now).await?;
@@ -129,7 +162,7 @@ async fn parse_document(document_id: &str, source_key: &str, mime_type: &str) ->
             "pageCount": 1,
         }));
         put_object(&parsed_key, image.into_bytes(), "application/json").await?;
-        finish_parsing(document_id, &parsed_key, &now).await?;
+        finish_parsing(document_id, &parsed_key, &now, None).await?;
         println!("[parse] OK: {document_id} - image -> {parsed_key}");
         return Ok(());
     }
@@ -190,7 +223,10 @@ async fn parse_document(document_id: &str, source_key: &str, mime_type: &str) ->
         write_pages.await?;
     }
 
-    finish_parsing(document_id, &parsed_key, &now).await?;
+    // One token per character overestimates nearly all text, so this keeps to small documents.
+    let overlap_tokens = env_int("CHUNK_OVERLAP_TOKENS", 100);
+    let is_small = text_length as i64 <= INLINE_CHUNK_LIMIT * (max_tokens - overlap_tokens);
+    finish_parsing(document_id, &parsed_key, &now, record.filter(|_| is_small)).await?;
 
     println!(
         "[parse] OK: {document_id} - {} pages -> {parsed_key}",

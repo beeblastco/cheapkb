@@ -9,6 +9,9 @@ const STAGES: [&str; 4] = ["chunk", "embed", "move", "parse"];
 /// a single event source, which saves the SQS free tier.
 pub async fn handler(event: Value) -> Result<Value> {
     let mut failures = Vec::new();
+    let is_only_record = event["Records"]
+        .as_array()
+        .is_some_and(|all| all.len() == 1);
     let mut by_stage: Vec<(&str, Vec<Value>)> = Vec::new();
 
     for record in event["Records"].as_array().into_iter().flatten() {
@@ -28,7 +31,7 @@ pub async fn handler(event: Value) -> Result<Value> {
             "chunk" => chunk::handler(&records).await,
             "embed" => embed::handler(&records).await,
             "move" => move_document::handler(&records).await,
-            _ => parse::handler(&records).await,
+            _ => parse::handler(&records, is_only_record).await,
         });
     }
 

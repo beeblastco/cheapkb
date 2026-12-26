@@ -7,7 +7,7 @@ use cheapkb::{
     chunk, dispatch, embed, move_document, parse, pipeline,
     utils::{
         check_rate_limit, embedding_model, get_or_create_account, get_usage_summary, into_row,
-        now_ms, record_usage, update_storage_bytes,
+        now_ms, record_query_usage, record_usage, update_storage_bytes,
     },
 };
 use cheapkb_logic::build_filter;
@@ -86,7 +86,11 @@ async fn call(message: Value) -> Result<Value> {
         "getOrCreateAccount" => get_or_create_account(text(0), text(1)).await?.into(),
         "getUsageSummary" => get_usage_summary(text(0), text(1)).await?,
         "move" => pipeline::batch_response(move_document::handler(&records()).await),
-        "parse" => pipeline::batch_response(parse::handler(&records()).await),
+        "parse" => pipeline::batch_response(parse::handler(&records(), false).await),
+        "recordQueryUsage" => {
+            record_query_usage(text(0), text(1), float(2) as usize).await?;
+            Value::Null
+        }
         "recordUsage" => {
             record_usage(text(0), text(1), text(2), float(3), args[4].as_str()).await?;
             Value::Null

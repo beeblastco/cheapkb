@@ -684,6 +684,44 @@ pub async fn record_embed_usage(
     .await
 }
 
+/// Adds one search and the results it returned to the user's daily usage row in one write.
+/// Called by the query function; a search without results leaves queryResults untouched.
+pub async fn record_query_usage(
+    user_id: &str,
+    table_name: &str,
+    result_count: usize,
+) -> Result<()> {
+    let now = now_ms();
+    let day = day_key(now);
+    let cost_nano = QUERY_PER_REQUEST + result_count as f64 * QUERY_PER_RESULT;
+    let mut results = "";
+    let mut values = json!({
+        ":one": 1,
+        ":c": js::number(cost_nano),
+        ":zero": 0,
+        ":day": day,
+        ":t": js::iso(now),
+        ":ttl": now.div_euclid(1000) + 90 * DAY_SECONDS,
+    });
+    if result_count > 0 {
+        results = "queryResults = if_not_exists(queryResults, :zero) + :n, ";
+        values[":n"] = result_count.into();
+    }
+    dynamo()
+        .update_item()
+        .table_name(table_name)
+        .set_key(item(
+            json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": format!("USAGE#{day}") }),
+        ))
+        .update_expression(format!("SET queryOps = if_not_exists(queryOps, :zero) + :one, {results}costNano = if_not_exists(costNano, :zero) + :c, #day = :day, updatedAt = :t, #ttl = :ttl"))
+        .set_expression_attribute_names(names([("#day", "day"), ("#ttl", "ttl")]))
+        .set_expression_attribute_values(item(values))
+        .send()
+        .await?;
+
+    Ok(())
+}
+
 /// Records a pipeline stage failure on its document, marking it FAILED on the third
 /// attempt. A deleted document has nothing left to record the error on.
 pub async fn record_stage_error(
@@ -757,7 +795,7 @@ pub async fn record_stage_error(
 }
 
 /// Adds billable units to the user's daily usage row, once per operation_id.
-/// Called by the upload, query, ingest and embed functions.
+/// Called by the upload, ingest and embed functions.
 pub async fn record_usage(
     user_id: &str,
     table_name: &str,
@@ -772,8 +810,6 @@ pub async fn record_usage(
     // embedTokens tracks input tokens (not chunk count) so cost is based on
     // the configured embedding model price per 1M input tokens.
     let (field, cost_nano) = match category {
-        "query" => ("queryOps", units * QUERY_PER_REQUEST),
-        "queryResult" => ("queryResults", units * QUERY_PER_RESULT),
         "upload" => ("uploadOps", units * UPLOAD_PER_REQUEST),
         "ingest" => ("ingestOps", units * INGEST_PER_DOCUMENT),
         _ => (

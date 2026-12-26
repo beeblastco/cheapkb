@@ -4,7 +4,7 @@ use crate::{
         check_rate_limit, check_usage_limit, embedding_dimension, embedding_model, env,
         error_response, extract_user_id, get_documents_by_id, into_row, invoke_embedding_model,
         json_response, matches_image_signature, object, parse_body, record_embed_usage,
-        record_usage, some, text,
+        record_query_usage, some, text,
     },
 };
 use anyhow::Result;
@@ -193,17 +193,7 @@ async fn search(request: &Search<'_>, user_id: &str, scope: &str) -> Result<Valu
         })
         .collect();
 
-    try_join(
-        record_usage(user_id, &accounts_table_name, "query", 1.0, None),
-        record_usage(
-            user_id,
-            &accounts_table_name,
-            "queryResult",
-            results.len() as f64,
-            None,
-        ),
-    )
-    .await?;
+    record_query_usage(user_id, &accounts_table_name, results.len()).await?;
 
     Ok(json!({
         "query": request.query,
