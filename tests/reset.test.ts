@@ -111,8 +111,11 @@ describe("DELETE /account/data", () => {
 
   it("skips the drift correction when storage changed while it marked", async () => {
     // Another request's 500 bytes land after this request first read the total.
+    // The first batch read lists the documents, before the total; the second marks them.
+    let reads = 0;
     dynamoMock.on(BatchGetCommand).callsFake(() => {
-      storageBytes = 900;
+      reads += 1;
+      if (reads === 2) storageBytes = 900;
       return { Responses: { meta: documents } };
     });
 
