@@ -316,9 +316,16 @@ def rateItem (b : RateLimit.Bucket) : Item := fun a =>
 def rateVals (seen : RateLimit.Bucket) : String → Val := fun v =>
   if v = ":oldLr" then .num seen.last else if v = ":oldTokens" then .num seen.tokens else .str v
 
+def tokenLeft : Cond := .ge "tokens" ":one"
+
+/-- `Step.subtract`'s guard on the row as it is at the write. -/
+theorem tokenLeft_iff (m : Bool) (unit : Nat) (cur : RateLimit.Bucket) :
+    eval m (fun _ => .num unit) (rateItem cur) tokenLeft = true ↔ unit ≤ cur.tokens := by
+  simp [eval, tokenLeft, rateItem, numCmp]
+
 def bucketUnchanged : Cond := .eq "lastRefill" ":oldLr" AND .eq "tokens" ":oldTokens"
 
-/-- `Step.spend`'s guard, `rowMatches` on the whole row. -/
+/-- `Step.refill`'s guard, `rowMatches` on the whole row. -/
 theorem bucketUnchanged_iff (m : Bool) (cur seen : RateLimit.Bucket) :
     eval m (rateVals seen) (rateItem cur) bucketUnchanged = RateLimit.rowMatches ⟨true⟩ cur seen := by
   obtain ⟨t, l⟩ := cur; obtain ⟨t', l'⟩ := seen
@@ -388,7 +395,7 @@ def anchors : List (String × String) :=
    ("functions/chunk/mod.rs", quoted putChunkAfterReset),
    ("functions/embed/mod.rs", quoted finishEmbed),
    ("functions/chunk/mod.rs", quoted finishChunk),
-   ("functions/utils.rs", quoted bucketUnchanged),
+   ("functions/utils.rs", quoted tokenLeft), ("functions/utils.rs", quoted bucketUnchanged),
    ("functions/admin/upload.rs", quoted (seqUnchanged "uploadSeq")),
    ("functions/tags/create.rs", quoted (seqUnchanged "seq")),
    ("functions/admin/upload.rs", quoted reserveSettled),

@@ -210,18 +210,18 @@ fn spends_rate_limit_tokens_like_the_model() {
         ]);
         let now = skew_tolerant_now(case["lastRefillMs"].as_i64(), int(&case["clockMs"]));
         assert_eq!(now, int(&case["nowMs"]), "{case}");
-        let left = take_token(
+        let taken = take_token(
             &row,
             now,
             float(&case["max"]),
             float(&case["refillPerHour"]),
         );
         assert_eq!(
-            left.is_some(),
-            case["expectedUnits"].is_number(),
-            "{case} {left:?}"
+            taken.map(|(_, last_refill)| last_refill),
+            case["expectedLastMs"].as_i64(),
+            "{case} {taken:?}"
         );
-        if let Some(left) = left {
+        if let Some((left, _)) = taken {
             assert!(
                 (left * TOKEN_UNITS - float(&case["expectedUnits"])).abs() < 0.005,
                 "{case} {left}"

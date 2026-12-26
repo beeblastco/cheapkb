@@ -148,11 +148,13 @@ pub async fn check_rate_limit(
 ) -> Result<Option<f64>> {
     let key = json!({ "pk": format!("RATE#{user_id}"), "sk": format!("LIMIT#{operation}") });
 
-    for _ in 0..3 {
+    for attempt in 0..3 {
+        // Another request won the last attempt, so the row it wrote must be seen.
         let result = dynamo()
             .get_item()
             .table_name(table_name)
             .set_key(item(key.clone()))
+            .consistent_read(attempt > 0)
             .send()
             .await?;
         let Some(bucket) = result.item.map(row) else {
@@ -175,28 +177,40 @@ pub async fn check_rate_limit(
         };
 
         // Within the skew allowance lastRefill never moves back (proofs/Proofs/RateLimit.lean).
-        let now = skew_tolerant_now(js::parse_date(text(&bucket, "lastRefill")), now_ms());
-        let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {
+        let stored_refill = js::parse_date(text(&bucket, "lastRefill"));
+        let now = skew_tolerant_now(stored_refill, now_ms());
+        let Some((tokens, last_refill)) = take_token(&bucket, now, max_tokens, refill_per_hour)
+        else {
             return Ok(None);
         };
-        let written = dynamo()
+        let update = dynamo()
             .update_item()
             .table_name(table_name)
             .set_key(item(key.clone()))
-            .update_expression("SET tokens = :t, lastRefill = :lr")
-            // Two writes in one millisecond share lastRefill, so the tokens read are checked too.
-            .condition_expression("lastRefill = :oldLr AND tokens = :oldTokens")
-            .set_expression_attribute_values(item(json!({
-                ":t": js::number(tokens),
-                ":lr": js::iso(now),
-                ":oldLr": bucket["lastRefill"],
-                ":oldTokens": bucket["tokens"],
-            })))
-            .send()
-            .await
-            .map_err(anyhow::Error::from);
-        match written {
-            Ok(_) => return Ok(Some(tokens.floor())),
+            .return_values(ReturnValue::UpdatedNew);
+        // Parallel requests each subtract their own token. A refill replaces the row, so it is
+        // checked against the whole row it read, or it would undo a parallel subtraction.
+        let update = if stored_refill == Some(last_refill) {
+            update
+                .update_expression("SET tokens = tokens - :one")
+                .condition_expression("tokens >= :one")
+                .set_expression_attribute_values(item(json!({ ":one": 1 })))
+        } else {
+            update
+                .update_expression("SET tokens = :t, lastRefill = :lr")
+                .condition_expression("lastRefill = :oldLr AND tokens = :oldTokens")
+                .set_expression_attribute_values(item(json!({
+                    ":t": js::number(tokens),
+                    ":lr": js::iso(last_refill),
+                    ":oldLr": bucket["lastRefill"],
+                    ":oldTokens": bucket["tokens"],
+                })))
+        };
+        match update.send().await.map_err(anyhow::Error::from) {
+            Ok(output) => {
+                let written = output.attributes.map(row).unwrap_or_default();
+                return Ok(Some(float(&written, "tokens").floor()));
+            }
             Err(error) if condition_failure(&error).is_some() => {}
             Err(error) => return Err(error),
         }
