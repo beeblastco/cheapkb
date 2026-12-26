@@ -429,13 +429,17 @@ describe("MCP", () => {
     });
     await client.close();
 
-    expect(JSON.parse(checked.content[0].text)).toMatchObject({
+    const answer = JSON.parse(checked.content[0].text);
+    expect(answer).toMatchObject({
       document: { documentId: "doc_1", status: "EMBEDDED" },
-      chunks: [],
       chunkCount: 2,
+      chunksOmitted: "Set includeChunks to true to list the chunks",
     });
+    expect(answer).not.toHaveProperty("chunks");
     expect(readsWhenChecked).toBe(0);
-    expect(JSON.parse(detailed.content[0].text)).toMatchObject({
+    const details = JSON.parse(detailed.content[0].text);
+    expect(details).not.toHaveProperty("chunksOmitted");
+    expect(details).toMatchObject({
       chunks: [{ chunkId: "chunk_1" }, { chunkId: "chunk_2" }],
       chunkCount: 2,
     });
