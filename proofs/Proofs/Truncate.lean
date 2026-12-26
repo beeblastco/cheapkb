@@ -1,5 +1,5 @@
 /-!
-`truncateUtf8` in functions/embed/index.ts cuts a chunk's text to the S3 Vectors
+`truncate_utf8` in functions/logic/truncate.rs cuts a chunk's text to the S3 Vectors
 metadata budget, backing off continuation bytes so the cut lands on a character start.
 -/
 namespace Proofs.Truncate
@@ -95,9 +95,7 @@ theorem truncate_loses_at_most_three (bs : List UInt8) (maxBytes : Nat)
 
 /-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/embed/index.ts", "while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;"),
-   ("functions/embed/index.ts", "const MAX_VECTOR_TEXT_BYTES = 32 * 1024;"),
-   ("functions/logic/truncate.rs", "while end > 0 && (bytes[end] & 0xc0) == 0x80 {"),
+  [("functions/logic/truncate.rs", "while end > 0 && (bytes[end] & 0xc0) == 0x80 {"),
    ("functions/embed/mod.rs", "const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;"),
    ("functions/embed/mod.rs", "truncate_utf8(&item.text, MAX_VECTOR_TEXT_BYTES).into(),")]
 

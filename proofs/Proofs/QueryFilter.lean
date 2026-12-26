@@ -1,5 +1,5 @@
 /-!
-`buildFilter` in functions/query/index.ts turns a caller's filters into the S3 Vectors
+`build_filter` in functions/logic/query_filter.rs turns a caller's filters into the S3 Vectors
 filter. Tenant isolation rests on it: every query is ANDed with the caller's own userId,
 and no caller-supplied condition can name userId.
 Assumption: S3 Vectors applies `$and` as a conjunction.
@@ -84,7 +84,7 @@ theorem caller_isolated (valid : String → Entry V → Bool) (model user : V)
 
 /-! ### Folder keys
 
-`scopeFilters` runs before `buildFilter` for a key limited to a folder. `scope` is that folder and
+`scope_filters` runs before `build_filter` for a key limited to a folder. `scope` is that folder and
 `isPath` reads a string value; paths are lists of characters. -/
 
 /-- The operators already on `folder`; a scalar is an equality. -/
@@ -197,14 +197,7 @@ theorem folder_key_isolated (valid : String → Entry V → Bool) (toPath : V �
 
 /-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/query/index.ts", "if (!scope) return filters;"),
-   ("functions/query/index.ts", "!prefix.startsWith(scope) &&\n    !scope.startsWith(prefix)"),
-   ("functions/query/index.ts", "typeof prefix === \"string\" && prefix.startsWith(scope) ? prefix : scope;"),
-   ("functions/query/index.ts", "return { ...filters, folder: conditions };"),
-   ("functions/query/index.ts", "if (key === \"userId\") continue;"),
-   ("functions/query/index.ts", "{ userId: { $eq: userId } },"),
-   ("functions/query/index.ts", "return { $and: conditions };"),
-   ("functions/logic/query_filter.rs", "if key == \"userId\" {\n            continue;"),
+  [("functions/logic/query_filter.rs", "if key == \"userId\" {\n            continue;"),
    ("functions/logic/query_filter.rs", "json!({ \"userId\": { \"$eq\": user_id } }),"),
    ("functions/logic/query_filter.rs", "Ok(json!({ \"$and\": conditions }))"),
    ("functions/logic/query_filter.rs", "scoped.insert(\"folder\".to_string(), Value::Object(conditions));"),

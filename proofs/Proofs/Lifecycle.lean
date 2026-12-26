@@ -1,6 +1,6 @@
 /-!
 A document's META row across every writer: the pipeline stages and sweeper, the ingest
-adapter, edits (functions/admin/update.ts), delete, reset and the cleanup adapter,
+adapter, edits (functions/admin/update.rs), delete, reset and the cleanup adapter,
 re-uploads and reindex. Each step is one conditional write, taken in any order.
 
 Assumptions: DynamoDB conditional writes are atomic; `clock` never runs backwards; a
@@ -47,7 +47,7 @@ def pendingReplacement (p : Params) (d : Doc) (now : Nat) : Bool :=
   | none => false
   | some e => decide (now ≤ e + p.grace)
 
-/-- PROCESSING_STATUSES in functions/admin/reindex.ts. -/
+/-- The processing statuses in functions/admin/reindex.rs. -/
 def processing : Status → Bool
   | .queued | .parsing | .parsed | .chunking | .chunked | .embedding => true
   | _ => false
@@ -180,7 +180,6 @@ theorem no_finalize_during_edit (p : Params) (s : St) (h : Reachable ⟨true⟩ 
 /-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&"),
-   ("functions/admin/reindex.rs", "\"QUEUED\" | \"PARSING\" | \"PARSED\" | \"CHUNKING\" | \"CHUNKED\" | \"EMBEDDING\"")]
+  [("functions/admin/reindex.rs", "\"QUEUED\" | \"PARSING\" | \"PARSED\" | \"CHUNKING\" | \"CHUNKED\" | \"EMBEDDING\"")]
 
 end Proofs.Lifecycle

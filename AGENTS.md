@@ -53,7 +53,7 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 - In `web/src` the React Compiler rules (`set-state-in-effect`, `purity`, `refs`, `immutability` and others) are errors. `scripts/oxlint-plugin.ts` bans em dashes in copy and needs a reason on every `oxlint-disable` or `@ts-expect-error` (`-- reason` or a comment above). Unused disable directives fail lint, and `bun run knip` fails on unused files, exports and dependencies.
 - `.codeant/configuration.json` turns off CodeAnt's antipattern scan, since oxlint now owns those rules. Its security, secrets, dependency, IaC and docstring scans stay on.
 - `bun install` sets `core.hooksPath` to `.githooks`, whose pre-commit runs gitleaks, oxlint and prettier on staged files. `.claude/settings.json` formats and lints every file an agent edits.
-- Editing a source line a proof is anchored to fails `tests/proofs.test.ts`. Update the model in `proofs/Proofs/*.lean`, run `cd proofs && lake build && lake exe vectors`, and commit the regenerated vectors. See `proofs/README.md`.
+- Editing a source line a proof is anchored to fails `cargo test -p cheapkb-logic` in `functions`. Update the model in `proofs/Proofs/*.lean`, run `cd proofs && lake build && lake exe vectors`, and commit the regenerated vectors. See `proofs/README.md`.
 - CI runs three jobs on every PR and push. Check runs lint, knip, format, typecheck, tests, the web build, the bundle budget and the render budget, plus a `bun audit` gate on PRs whose allowed advisories expire once a fix ships. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after all three pass.
 
 ## Performance

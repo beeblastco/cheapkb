@@ -1,6 +1,6 @@
 /-!
-Folder paths. `parseFolder` in functions/utils.ts reads a path into its stored form, "a/b/" or
-"" for the top level, and `isOwnedInScope` compares a row's folder with the folder an agent's
+Folder paths. `parse_folder` in functions/logic/folders.rs reads a path into its stored form, "a/b/" or
+"" for the top level, and `is_owned_in_scope` compares a row's folder with the folder an agent's
 key is limited to by string prefix. The theorems show that a stored path is always well formed
 and that the prefix test means "the same folder or one under it", never a sibling whose name
 starts the same way.
@@ -148,7 +148,7 @@ theorem startsWith_iff_folder (scope folder : List (List Char)) (hs : ∀ n ∈ 
 
 /-! ### Row access -/
 
-/-- The fields `isOwnedInScope` reads. A missing folder is the top level. -/
+/-- The fields `is_owned_in_scope` reads. A missing folder is the top level. -/
 structure DocRow where
   userId : Option String
   folder : Option (List Char)
@@ -179,11 +179,7 @@ theorem owned_whole_account (r : DocRow) (user : String) :
 
 /-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "const MAX_FOLDER_BYTES = 512;"),
-   ("functions/utils.ts", "const MAX_FOLDER_NAME_LENGTH = 100;"),
-   ("functions/utils.ts", "(document.folder ?? \"\").startsWith(scope) &&"),
-   ("functions/utils.ts", "(document.movingTo ?? scope).startsWith(scope)"),
-   ("functions/logic/folders.rs", "const MAX_FOLDER_BYTES: usize = 512;"),
+  [("functions/logic/folders.rs", "const MAX_FOLDER_BYTES: usize = 512;"),
    ("functions/logic/folders.rs", "const MAX_FOLDER_NAME_LENGTH: usize = 100;"),
    ("functions/logic/folders.rs", "&& text(\"folder\").unwrap_or(\"\").starts_with(scope)"),
    ("functions/logic/folders.rs", "&& text(\"movingTo\").unwrap_or(scope).starts_with(scope)"),

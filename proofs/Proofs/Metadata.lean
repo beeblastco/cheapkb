@@ -1,5 +1,5 @@
 /-!
-`fitFilterableMetadata` in functions/utils.ts keeps a vector's filterable metadata
+`fit_filterable_metadata` in functions/logic/metadata.rs keeps a vector's filterable metadata
 under the 2 KB S3 Vectors cap. When the whole record is over, it rebuilds it from the
 required fields and adds sourceKey, title, then each tag and author while they fit.
 The theorems hold for any size test `fits`, so they do not depend on JSON details.
@@ -139,12 +139,7 @@ theorem fit_title_from_input (fits : Meta → Bool) (m : Meta) :
 
 /-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "const MAX_FILTERABLE_METADATA_BYTES = 2048;"),
-   ("functions/utils.ts", "if (sourceKey !== undefined && fits({ ...fitted, sourceKey: sourceKey })) {"),
-   ("functions/utils.ts", "if (title !== undefined && fits({ ...fitted, title: title })) {"),
-   ("functions/utils.ts", "if (fits({ ...fitted, [field]: next })) fitted[field] = next;"),
-   ("functions/utils.ts", ") <= MAX_FILTERABLE_METADATA_BYTES;"),
-   ("functions/logic/metadata.rs", "const MAX_FILTERABLE_METADATA_BYTES: usize = 2048;"),
+  [("functions/logic/metadata.rs", "const MAX_FILTERABLE_METADATA_BYTES: usize = 2048;"),
    ("functions/logic/metadata.rs", "let fits = self.total + bytes <= MAX_FILTERABLE_METADATA_BYTES;"),
    ("functions/embed/mod.rs", "let mut metadata = fit_filterable_metadata(metadata);")]
 
