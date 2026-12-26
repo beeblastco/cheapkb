@@ -41,10 +41,15 @@ describe("infrastructure hardening", () => {
     );
   });
 
-  it("lets every HeadObject caller tell a missing object from a denied one", () => {
-    // HeadObject needs s3:GetObject, and returns 404 instead of 403 for a
-    // missing key only with s3:ListBucket.
-    for (const name of ["AdminDelete", "CleanupAdapter", "IngestAdapter"]) {
+  it("lets every function that checks for an object tell a missing object from a denied one", () => {
+    // HeadObject and GetObject need s3:GetObject, and return 404 instead of 403
+    // for a missing key only with s3:ListBucket.
+    for (const name of [
+      "AdminDelete",
+      "AdminGet",
+      "CleanupAdapter",
+      "IngestAdapter",
+    ]) {
       const block = config.slice(
         config.indexOf(`new sst.aws.Function("${name}"`) + 1,
       );

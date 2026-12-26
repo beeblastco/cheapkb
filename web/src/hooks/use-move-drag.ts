@@ -52,15 +52,13 @@ export function startHold(event: React.PointerEvent, onHold: () => void): void {
   window.addEventListener("pointercancel", stop);
 }
 
-/** Drags rows or folders onto folders with a mouse or pen. Drop targets carry
- * data-drop-folder with their path. The pointer's place is set as --drag-x and --drag-y on the
- * page, so the chip follows it without a render; only a new target or the drag starting or
- * ending renders. onEnd gets the folder it was dropped on, or null when dropped elsewhere or
- * cancelled. */
+/** Drags rows or folders with a mouse or pen onto elements whose data-drop-folder holds a path; the
+ * chipRef element follows without a render. onEnd gets that path, or null if it was not dropped on one. */
 export function useMoveDrag<Payload>(
   onEnd: (payload: Payload, folder: string | null) => void,
   onLift: (drag: MoveDrag<Payload>) => void,
 ): {
+  chipRef: (element: HTMLElement | null) => void;
   drag: MoveDrag<Payload> | null;
   startDrag: (
     event: React.PointerEvent,
@@ -72,6 +70,8 @@ export function useMoveDrag<Payload>(
   const [drag, setDrag] = useState<MoveDrag<Payload> | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const busy = useRef(false);
+  const chip = useRef<HTMLElement | null>(null);
+  const chipPlace = useRef("");
   const onEndRef = useRef(onEnd);
   const onLiftRef = useRef(onLift);
 
@@ -79,6 +79,12 @@ export function useMoveDrag<Payload>(
     onEndRef.current = onEnd;
     onLiftRef.current = onLift;
   });
+
+  // The chip mounts after the drag's first move, so it takes the latest place as it does.
+  const chipRef = useCallback((element: HTMLElement | null): void => {
+    chip.current = element;
+    if (element) element.style.translate = chipPlace.current;
+  }, []);
 
   // Stable, so memoized rows that start drags keep their props.
   const startDrag = useCallback(
@@ -106,9 +112,10 @@ export function useMoveDrag<Payload>(
         root.setProperty("-webkit-user-select", "none");
       }
 
+      // Only the chip is styled: a custom property on the page would restyle every element per move.
       function place(x: number, y: number): void {
-        root.setProperty("--drag-x", `${x + CHIP_OFFSET_PX}px`);
-        root.setProperty("--drag-y", `${y + CHIP_OFFSET_PX}px`);
+        chipPlace.current = `${x + CHIP_OFFSET_PX}px ${y + CHIP_OFFSET_PX}px`;
+        if (chip.current) chip.current.style.translate = chipPlace.current;
       }
 
       function move(moveEvent: PointerEvent): void {
@@ -177,7 +184,7 @@ export function useMoveDrag<Payload>(
     [],
   );
 
-  return { drag: drag, startDrag: startDrag, target: target };
+  return { chipRef: chipRef, drag: drag, startDrag: startDrag, target: target };
 }
 
 function swallowClick(event: MouseEvent): void {

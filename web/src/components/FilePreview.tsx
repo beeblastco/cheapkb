@@ -1,4 +1,5 @@
 import { buttonVariants } from "@/components/ui/button";
+import { openPdf } from "@/lib/pdf-open";
 import { ExternalLink } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useEffect, useRef, useState } from "react";
@@ -85,12 +86,16 @@ function PdfPage({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let closed = false;
+    // Counts what the observer reports, so a page read for an older report never draws.
+    let turn = 0;
     let render: RenderTask | undefined;
     const observer = new IntersectionObserver(
-      ([entry]) => {
+      (entries) => {
+        turn += 1;
+        const current = turn;
         render?.cancel();
-        if (!entry?.isIntersecting) {
+        // A busy browser reports several crossings at once; only the last one still holds.
+        if (!entries[entries.length - 1]?.isIntersecting) {
           canvas.width = 0;
           canvas.height = 0;
           return;
@@ -98,7 +103,7 @@ function PdfPage({
         pdf
           .getPage(number)
           .then((page) => {
-            if (closed) return undefined;
+            if (current !== turn) return undefined;
             const base = page.getViewport({ scale: 1 });
             const viewport = page.getViewport({
               scale:
@@ -122,7 +127,7 @@ function PdfPage({
     );
     observer.observe(canvas);
     return () => {
-      closed = true;
+      turn += 1;
       observer.disconnect();
       render?.cancel();
     };
@@ -137,14 +142,19 @@ function PdfPage({
   );
 }
 
-/** Loads a PDF once and lists its pages; each page draws itself near the viewport. */
+/** Loads a PDF and lists its pages; each page draws itself near the viewport. */
 function PdfPages({ url }: { url: string }): React.JSX.Element {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    let destroy = (): void => {};
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fail = (): void => {
+      if (signal.aborted) return;
+      setFailed(true);
+      controller.abort();
+    };
     // Lazy, so pdf.js only loads when a PDF is opened.
     import("pdfjs-dist")
       .then((pdfjs) => {
@@ -152,22 +162,14 @@ function PdfPages({ url }: { url: string }): React.JSX.Element {
           "pdfjs-dist/build/pdf.worker.mjs",
           import.meta.url,
         ).href;
-        const task = pdfjs.getDocument({ url: url });
-        destroy = () => void task.destroy();
-        if (cancelled) destroy();
-        return task.promise;
+        return openPdf(pdfjs, url, signal, fail);
       })
       .then((loaded) => {
-        if (!cancelled) setPdf(loaded);
+        if (!signal.aborted) setPdf(loaded);
         return undefined;
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-      destroy();
-    };
+      .catch(fail);
+    return () => controller.abort();
   }, [url]);
 
   if (failed) return <PreviewNote text="Couldn't load this PDF." />;
