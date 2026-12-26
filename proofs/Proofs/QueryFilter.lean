@@ -82,9 +82,126 @@ theorem caller_isolated (valid : String → Entry V → Bool) (model user : V)
   obtain ⟨rest, rfl⟩ := h2
   simp
 
+/-! ### Folder keys
+
+`scopeFilters` runs before `buildFilter` for a key limited to a folder. `scope` is that folder and
+`isPath` reads a string value; paths are lists of characters. -/
+
+/-- The operators already on `folder`; a scalar is an equality. -/
+def folderOps : Option (Entry V) → List (String × V)
+  | none => []
+  | some (.ops os) => os
+  | some (.scalar v) => [("$eq", v)]
+
+/-- Sets a key in place, or adds it at the end, as assigning to a JavaScript object does. -/
+def setKey (k : String) (v : α) : List (String × α) → List (String × α)
+  | [] => [(k, v)]
+  | (k', v') :: rest => if k' = k then (k, v) :: rest else (k', v') :: setKey k v rest
+
+def scopeFilters (toPath : V → Option (List Char)) (ofPath : List Char → V) (scope : List Char)
+    (filters : List (String × Entry V)) : Except String (List (String × Entry V)) :=
+  if scope = [] then .ok filters else
+    let ops := folderOps (filters.lookup "folder")
+    match ops.lookup "$startsWith" with
+    | none => .ok (setKey "folder" (.ops (setKey "$startsWith" (ofPath scope) ops)) filters)
+    | some v => match toPath v with
+      | none => .ok (setKey "folder" (.ops ops) filters)
+      | some p =>
+        if scope.isPrefixOf p then
+          .ok (setKey "folder" (.ops (setKey "$startsWith" v ops)) filters)
+        else if p.isPrefixOf scope then
+          .ok (setKey "folder" (.ops (setKey "$startsWith" (ofPath scope) ops)) filters)
+        else .error "This key only reaches folder"
+
+theorem setKey_mem (k : String) (v : α) : ∀ l : List (String × α), (k, v) ∈ setKey k v l
+  | [] => by simp [setKey]
+  | (k', v') :: rest => by
+    unfold setKey; split
+    · simp
+    · exact List.mem_cons_of_mem _ (setKey_mem k v rest)
+
+theorem mem_of_lookup {l : List (String × α)} {k : String} {v : α} (h : l.lookup k = some v) :
+    (k, v) ∈ l := by
+  obtain ⟨l1, l2, rfl, _⟩ := List.lookup_eq_some_iff.1 h; simp
+
+/-- Every operator of an accepted entry ends up as a condition of the filter. -/
+theorem fold_keeps (valid : String → Entry V → Bool) (key : String) (hk : key ≠ "userId")
+    (os : List (String × V)) :
+    ∀ (filters : List (String × Entry V)) (acc out : List (Cond V)),
+      filters.foldlM (filterStep valid) acc = Except.ok out →
+      (∀ c ∈ acc, c ∈ out) ∧ ((key, .ops os) ∈ filters →
+        valid key (.ops os) = true ∧ ∀ o ∈ os, ⟨key, o.1, o.2⟩ ∈ out)
+  | [], acc, out, hf => by
+    simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hf; subst hf
+    exact ⟨fun _ h => h, by simp⟩
+  | f :: fs, acc, out, hf => by
+    simp only [List.foldlM_cons, bind, Except.bind] at hf
+    cases hs : filterStep valid acc f with
+    | error e => rw [hs] at hf; cases hf
+    | ok acc' =>
+      rw [hs] at hf
+      obtain ⟨h1, h2⟩ := fold_keeps valid key hk os fs acc' out hf
+      have hacc : ∀ c ∈ acc, c ∈ acc' := by
+        intro c hc; unfold filterStep at hs
+        split at hs
+        · cases hs; exact hc
+        · split at hs
+          · cases hs
+          · split at hs <;> cases hs <;> exact List.mem_append_left _ hc
+      refine ⟨fun c hc => h1 c (hacc c hc), fun hm => ?_⟩
+      rcases List.mem_cons.1 hm with rfl | hm
+      · unfold filterStep at hs
+        simp only [hk, ite_false] at hs
+        split at hs
+        · cases hs
+        · rename_i hv
+          simp only [not_or, Bool.not_eq_true'] at hv
+          cases hs
+          exact ⟨by simpa using hv.2, fun o ho => h1 _ (List.mem_append_right _ (List.mem_map.2 ⟨o, ho, rfl⟩))⟩
+      · exact h2 hm
+
+/-- A search with a folder key always carries a `$startsWith` on `folder` that lies inside the
+key's folder, whatever the caller sends. As conditions are ANDed, every result is inside it. -/
+theorem folder_key_isolated (valid : String → Entry V → Bool) (toPath : V → Option (List Char))
+    (ofPath : List Char → V) (hof : ∀ p, toPath (ofPath p) = some p) (model user : V)
+    (hstr : ∀ os v, valid "folder" (.ops os) = true → ("$startsWith", v) ∈ os → (toPath v).isSome)
+    (scope : List Char) (hs : scope ≠ []) (filters narrowed : List (String × Entry V))
+    (out : List (Cond V)) (h1 : scopeFilters toPath ofPath scope filters = .ok narrowed)
+    (h2 : buildFilter valid model user narrowed = .ok out) :
+    ∃ v p, ⟨"folder", "$startsWith", v⟩ ∈ out ∧ toPath v = some p ∧ scope <+: p := by
+  have key : ∀ os, narrowed = setKey "folder" (.ops os) filters →
+      valid "folder" (.ops os) = true ∧ ∀ o ∈ os, ⟨"folder", o.1, o.2⟩ ∈ out := fun os he =>
+    (fold_keeps valid "folder" (by decide) os narrowed _ out h2).2 (he ▸ setKey_mem _ _ _)
+  have done : ∀ v p ops, toPath v = some p → scope <+: p →
+      narrowed = setKey "folder" (.ops (setKey "$startsWith" v ops)) filters →
+      ∃ v p, ⟨"folder", "$startsWith", v⟩ ∈ out ∧ toPath v = some p ∧ scope <+: p :=
+    fun v p ops hv hp he => ⟨v, p, (key _ he).2 _ (setKey_mem _ _ _), hv, hp⟩
+  unfold scopeFilters at h1
+  simp only [hs, ite_false] at h1
+  split at h1
+  · cases h1; exact done _ _ _ (hof scope) (List.prefix_refl _) rfl
+  · rename_i v hl
+    split at h1
+    · rename_i hn
+      cases h1
+      obtain ⟨hv, _⟩ := key _ rfl
+      have := hstr _ v hv (mem_of_lookup hl)
+      rw [hn] at this; cases this
+    · rename_i p hp
+      split at h1
+      · rename_i hpre
+        cases h1; exact done v p _ hp (List.isPrefixOf_iff_prefix.1 hpre) rfl
+      · split at h1
+        · cases h1; exact done _ _ _ (hof scope) (List.prefix_refl _) rfl
+        · cases h1
+
 /-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/query/index.ts", "if (key === \"userId\") continue;"),
+  [("functions/query/index.ts", "if (!scope) return filters;"),
+   ("functions/query/index.ts", "!prefix.startsWith(scope) &&\n    !scope.startsWith(prefix)"),
+   ("functions/query/index.ts", "typeof prefix === \"string\" && prefix.startsWith(scope) ? prefix : scope;"),
+   ("functions/query/index.ts", "return { ...filters, folder: conditions };"),
+   ("functions/query/index.ts", "if (key === \"userId\") continue;"),
    ("functions/query/index.ts", "{ userId: { $eq: userId } },"),
    ("functions/query/index.ts", "return { $and: conditions };")]
 

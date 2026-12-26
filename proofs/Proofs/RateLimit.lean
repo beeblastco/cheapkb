@@ -123,9 +123,33 @@ theorem old_check_double_spends :
   have r3 : Reachable ⟨false⟩ 1 0 1 0 s3 := .step _ _ r2 (.spend s2 0 ⟨1, 0⟩ 0 rfl rfl (by decide))
   exact .step _ _ r3 (.spend s3 1 ⟨1, 0⟩ 0 rfl rfl (by decide))
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- What one request decides from the row it read: the tokens to store, or none when it is
+refused. A stamp more than `skew` ahead of the clock is a bad clock, so the bucket refills. -/
+def take (max refill unit skew : Nat) (b : Bucket) (now : Nat) : Option Nat :=
+  let held := if now + skew < b.last then max else refilled max refill b now
+  if unit ≤ held then some (held - unit) else none
+
+/-- On a clock that does not trail the row, `take` is the `spend` step: it allows a request
+exactly when the step's guard holds, and stores the bucket the step writes. -/
+theorem take_eq_spend (max refill unit skew : Nat) (s : St) (b : Bucket) (now : Nat)
+    (h : b.last ≤ now) :
+    take max refill unit skew b now =
+      if unit ≤ refilled max refill b now then some (spent max refill unit s b now).bucket.tokens
+      else none := by
+  simp only [take, show ¬ now + skew < b.last by omega, ite_false, spent]
+
+/-- Even a bad clock never stores more than a full bucket less the token it spent. -/
+theorem take_le_max (max refill unit skew : Nat) (b : Bucket) (now t : Nat)
+    (h : take max refill unit skew b now = some t) : t + unit ≤ max := by
+  unfold take at h; dsimp only at h
+  have hr : refilled max refill b now ≤ max := Nat.min_le_left _ _
+  split at h <;> split at h <;> simp at h <;> omega
+
+/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "ConditionExpression: \"lastRefill = :oldLr AND tokens = :oldTokens\","),
+  [("functions/utils.ts", "if (tokens < 1) {"),
+   ("functions/utils.ts", "(item.tokens as number) + hoursPassed * refillPerHour,"),
    ("functions/utils.ts", "skewTolerantNow(Date.parse(String(item?.lastRefill ?? \"\"))),"),
    ("functions/utils.ts", "const MAX_CLOCK_SKEW_MS = 60 * 1000;")]
 

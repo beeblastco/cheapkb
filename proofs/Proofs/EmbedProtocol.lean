@@ -267,18 +267,13 @@ theorem drifts_without_keepEmbedded :
     exact .step _ _ r3 (.chunkRow s3 0 3 0 (by decide) (Nat.le_refl _) (fun h => nomatch h))
   · decide
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/embed/index.ts", "\"attribute_exists(pk) AND createdAt = :createdAt AND (attribute_not_exists(#s) OR #s <> :embedded)\","),
-   ("functions/embed/index.ts", "\"attribute_exists(pk) AND #s <> :deleting AND (attribute_not_exists(reindexedAt) OR reindexedAt < :createdAt)\","),
-   ("functions/chunk/index.ts", "? \"attribute_not_exists(pk) OR #s <> :embedded OR createdAt < :reindexedAt\""),
-   ("functions/chunk/index.ts", ": \"attribute_not_exists(pk) OR #s <> :embedded\","),
-   ("functions/chunk/index.ts", "resetAt && now <= resetAt"),
+  [("functions/chunk/index.ts", "resetAt && now <= resetAt"),
    ("functions/admin/reindex.ts", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
-   ("functions/embed/index.ts", "\"attribute_exists(pk) AND embeddedCount >= :expected AND #s <> :s AND #s <> :deleting\","),
    ("functions/embed/index.ts", ".reduce((oldest, next) => (next < oldest ? next : oldest)),"),
    ("functions/embed/index.ts", "if (doc.reindexedAt && chunk.createdAt <= doc.reindexedAt) {"),
-   ("functions/chunk/index.ts", "\"attribute_exists(pk) AND embeddedCount >= :count AND #s <> :deleting\","),
    ("functions/s3/ingest-adapter.ts", "updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount,")]
 
 end Proofs.EmbedProtocol

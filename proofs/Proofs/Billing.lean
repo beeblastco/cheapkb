@@ -108,6 +108,76 @@ theorem accrued_close (den price : Nat) (hden : 0 < den) (pieces : List (Nat × 
     rw [Nat.add_mul, Nat.succ_mul]
     constructor <;> omega
 
+/-! ### One storage change -/
+
+/-- The account fields `updateStorageBytes` reads; costs in nano USD, times in milliseconds. -/
+structure Account where
+  bytes : Nat
+  cost : Nat
+  updatedAt : Option Nat
+  /-- The day the stored cost's cycle started on. -/
+  cycleDay : Option Nat
+
+inductive Change
+  | unchanged
+  | overCap
+  | write (bytes cost : Nat) (clamped : Bool)
+  deriving DecidableEq
+
+/-- Accrued cost carries over only within the cycle it was stored for. -/
+def tracks (a : Account) (cycleStart dayMs now : Nat) : Option Nat :=
+  a.updatedAt.filter fun u => a.cycleDay == some (cycleStart / dayMs) && decide (cycleStart ≤ u ∧ u ≤ now)
+
+def nextStorage (den price dayMs cycleStart now : Nat) (a : Account) (delta : Int)
+    (cap expected : Option Nat) : Change :=
+  if expected.any (· != a.bytes) then .unchanged
+  else if cap.any fun c => decide (0 < delta ∧ (c : Int) < a.bytes + delta) then .overCap
+  else .write (a.bytes + delta).toNat
+    (match tracks a cycleStart dayMs now with
+      | some u => a.cost + piece den price a.bytes (now - u)
+      | none => piece den price a.bytes (now - cycleStart))
+    (decide ((a.bytes : Int) + delta < 0))
+
+/-- Growth under a cap never takes the total past it, the condition UploadCaps.lean's
+`overwrite` and `lateFirstFile` steps assume. -/
+theorem nextStorage_cap (den price dayMs cs now : Nat) (a : Account) (delta : Int) (c b cost : Nat)
+    (expected : Option Nat) (cl : Bool) (hd : 0 < delta)
+    (h : nextStorage den price dayMs cs now a delta (some c) expected = .write b cost cl) : b ≤ c := by
+  unfold nextStorage at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i hc; cases h
+      have hc : ¬ (0 < delta ∧ (c : Int) < a.bytes + delta) := by simpa using hc
+      omega
+
+/-- A charge of `size - counted` moves the total as StorageAccounting.lean's `charge` step does. -/
+theorem nextStorage_charge (den price dayMs cs now : Nat) (a : Account) (size counted b cost : Nat)
+    (cap expected : Option Nat) (cl : Bool) (hle : counted ≤ a.bytes)
+    (h : nextStorage den price dayMs cs now a ((size : Int) - counted) cap expected = .write b cost cl) :
+    b = a.bytes - counted + size ∧ cl = false := by
+  unfold nextStorage at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h; exact ⟨by omega, by simp; omega⟩
+
+/-- Within a cycle a write adds one more `piece` to the cost, so the stored cost is the
+`accrued` sum that `accrued_close` bounds. -/
+theorem nextStorage_accrues (den price dayMs cs now u b cost : Nat) (a : Account) (delta : Int)
+    (cap expected : Option Nat) (cl : Bool) (pieces : List (Nat × Nat))
+    (ht : tracks a cs dayMs now = some u) (hc : a.cost = accrued den price pieces)
+    (h : nextStorage den price dayMs cs now a delta cap expected = .write b cost cl) :
+    cost = accrued den price (pieces ++ [(a.bytes, now - u)]) := by
+  unfold nextStorage at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · simp only [ht] at h; cases h; simp [accrued, hc]
+
 /-! ### Usage -/
 
 /-- recordUsage with an operation id: the daily counter and the USAGEEVENT marker are

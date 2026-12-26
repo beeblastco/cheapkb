@@ -177,13 +177,9 @@ theorem no_finalize_during_edit (p : Params) (s : St) (h : Reachable ⟨true⟩ 
   obtain ⟨h1, h2⟩ := leaseInv_reachable p s h d hd hu
   have := h2 e he; omega
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "ConditionExpression: \"attribute_exists(pk) AND #s <> :deleting\","),
-   ("functions/s3/ingest-adapter.ts", ": \"attribute_exists(pk) AND #s <> :deleting\","),
-   ("functions/admin/update.ts", "ConditionExpression: \"#s = :updating AND updatedAt = :heldSince\","),
-   ("functions/s3/ingest-adapter.ts", "ConditionExpression: \"replacementToken = :token AND #s <> :deleting\","),
-   ("functions/sweeper/index.ts", "\"attribute_exists(pk) AND NOT #s IN (:deleting, :embedded, :failed, :updating)\","),
-   ("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&")]
+  [("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&")]
 
 end Proofs.Lifecycle

@@ -296,7 +296,8 @@ theorem uncapped_overwrite_breaks :
     ∃ s, Reachable ⟨1, 1, 1, 1⟩ ⟨true, false⟩ s ∧ 1 + 1 * 1 < s.storage :=
   ⟨_, .step _ _ .init (.overwrite {} 3 (fun h => nomatch h)), by decide⟩
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/admin/upload.ts", "const MAX_DOCUMENTS = 1000;"),
    ("functions/admin/upload.ts", "const MAX_IN_FLIGHT_DOCUMENTS = 10;"),
@@ -312,7 +313,6 @@ def anchors : List (String × String) :=
    ("functions/utils.ts", "storageBytes + deltaBytes > capBytes"),
    ("functions/admin/upload.ts", "Math.floor((Date.parse(now) + REPLACEMENT_TTL_MS - Date.now()) / 1000)"),
    ("functions/utils.ts", "process.env.MAX_UPLOAD_BYTES ?? \"52428800\","),
-   ("functions/admin/upload.ts", "\"attribute_not_exists(uploadSeq) OR uploadSeq = :seen\","),
    ("functions/admin/upload.ts", "ProjectionExpression: \"uploadSeq, recentUploads, storageBytes\",")]
 
 end Proofs.UploadCaps

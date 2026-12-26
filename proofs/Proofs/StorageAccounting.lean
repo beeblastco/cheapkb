@@ -221,13 +221,12 @@ theorem drifts_without_snapAtMark :
   have r5 : Reachable v s5 := .step _ _ r4 (.markDeleting s4 0 (by decide) rfl)
   exact .step _ _ r5 (.refund s5 0 5 (by decide) rfl rfl rfl)
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "ConditionExpression: `storageBytes = :currentBytes AND ${storageUpdatedCondition}`,"),
    ("functions/utils.ts", "if (deltaBytes === 0 && !alsoWrite) return true;"),
    ("functions/s3/ingest-adapter.ts", "UpdateExpression: \"SET countedBytes = :counted\","),
-   ("functions/s3/ingest-adapter.ts", "ConditionExpression: \"#s = :queued\","),
-   ("functions/s3/ingest-adapter.ts", ": \"countedBytes = :previous AND #s <> :deleting\","),
    ("functions/admin/delete.ts", "({ countedBytes } = await markDeleting(documentId, null, scope));"),
    ("functions/s3/cleanup-adapter.ts", "({ countedBytes } = marked);"),
    ("functions/admin/delete.ts", "`delete:${documentId}`,"),

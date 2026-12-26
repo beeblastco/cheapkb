@@ -376,6 +376,38 @@ export function buildFilter(
   return { $and: conditions };
 }
 
+/** Narrows a folder key's filters to its folder. A $startsWith inside it is kept, and any other
+ * folder condition stays ANDed, so a caller can only narrow the search further. */
+export function scopeFilters(
+  filters: Record<string, unknown> | undefined,
+  scope: string,
+): Record<string, unknown> | undefined {
+  if (!scope) return filters;
+  const requested = filters?.folder;
+  const conditions: Record<string, unknown> =
+    requested && typeof requested === "object" && !Array.isArray(requested)
+      ? { ...(requested as Record<string, unknown>) }
+      : requested === undefined
+        ? {}
+        : { $eq: requested };
+  const prefix = conditions.$startsWith;
+  // A prefix above the key's folder narrows to it; one beside it is refused, not widened.
+  if (
+    typeof prefix === "string" &&
+    !prefix.startsWith(scope) &&
+    !scope.startsWith(prefix)
+  ) {
+    throw new Error(`This key only reaches folder "${scope.slice(0, -1)}"`);
+  }
+  // A non-string prefix is left for buildFilter to refuse with a 400.
+  if (prefix === undefined || typeof prefix === "string") {
+    conditions.$startsWith =
+      typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
+  }
+
+  return { ...filters, folder: conditions };
+}
+
 /** Builds the Cohere Embed v4 search_query request body for text, image or both.
  * The handler already validated the image data URI, so it is sent as given. */
 function buildEmbeddingRequest(
@@ -439,36 +471,4 @@ function isValidOperatorValue(operator: string, value: unknown): boolean {
     (typeof value === "number" && Number.isFinite(value)) ||
     typeof value === "boolean"
   );
-}
-
-/** Narrows a folder key's filters to its folder. A $startsWith inside it is kept, and any other
- * folder condition stays ANDed, so a caller can only narrow the search further. */
-function scopeFilters(
-  filters: Record<string, unknown> | undefined,
-  scope: string,
-): Record<string, unknown> | undefined {
-  if (!scope) return filters;
-  const requested = filters?.folder;
-  const conditions: Record<string, unknown> =
-    requested && typeof requested === "object" && !Array.isArray(requested)
-      ? { ...(requested as Record<string, unknown>) }
-      : requested === undefined
-        ? {}
-        : { $eq: requested };
-  const prefix = conditions.$startsWith;
-  // A prefix above the key's folder narrows to it; one beside it is refused, not widened.
-  if (
-    typeof prefix === "string" &&
-    !prefix.startsWith(scope) &&
-    !scope.startsWith(prefix)
-  ) {
-    throw new Error(`This key only reaches folder "${scope.slice(0, -1)}"`);
-  }
-  // A non-string prefix is left for buildFilter to refuse with a 400.
-  if (prefix === undefined || typeof prefix === "string") {
-    conditions.$startsWith =
-      typeof prefix === "string" && prefix.startsWith(scope) ? prefix : scope;
-  }
-
-  return { ...filters, folder: conditions };
 }
