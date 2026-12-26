@@ -6,29 +6,12 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: {
-    Meta: { name: "table" },
-    Storage: { name: "storage" },
-    Ingest: { url: "ingest-queue" },
-    Chunk: { url: "chunk-queue" },
-    Embed: { url: "embed-queue" },
-  },
-}));
-const limits = vi.hoisted(() => ({
-  checkRateLimit: vi.fn(),
-  checkUsageLimit: vi.fn(),
-}));
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkRateLimit: limits.checkRateLimit,
-  checkUsageLimit: limits.checkUsageLimit,
-}));
-
-import { handler } from "../functions/admin/reindex";
 import { apiEvent } from "./helpers/events";
+import { limits, rustHandler, stubLimits } from "./helpers/rust";
+
+const handler = rustHandler("admin-reindex");
 
 const sqsMock = mockClient(SQSClient);
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -37,8 +20,7 @@ describe("reindex migration", () => {
   beforeEach(() => {
     sqsMock.reset();
     dynamoMock.reset();
-    limits.checkRateLimit.mockResolvedValue({ allowed: true, remaining: 9 });
-    limits.checkUsageLimit.mockResolvedValue({ allowed: true });
+    stubLimits("checkRateLimit", "checkUsageLimit");
   });
 
   it("re-chunks an embedded document from its parsed file", async () => {

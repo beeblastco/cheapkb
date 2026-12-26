@@ -17,18 +17,12 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: {
-    Meta: { name: "table" },
-    Storage: { name: "storage" },
-    Embed: { url: "embed-queue" },
-  },
-}));
-
-import { handler } from "../functions/chunk/index";
 import { sqsEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("chunk");
 
 const s3Mock = mockClient(S3Client);
 const sqsMock = mockClient(SQSClient);

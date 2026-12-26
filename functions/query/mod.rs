@@ -247,7 +247,7 @@ fn is_valid_image_data_uri(value: &str) -> bool {
     let padding = encoded.len() - encoded.trim_end_matches('=').len();
     let digits = &encoded[..encoded.len() - padding];
     // The signature sits in the first 12 bytes, so only those are decoded.
-    let head = BASE64_STANDARD_NO_PAD.decode(digits.get(..16).unwrap_or(""));
+    let head = BASE64_STANDARD_NO_PAD.decode(digits.get(..digits.len().min(16)).unwrap_or(""));
 
     IMAGE_MIME_TYPES.contains(&mime_type)
         && padding <= 2
