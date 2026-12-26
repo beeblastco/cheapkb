@@ -258,6 +258,26 @@ describe("frontend", () => {
       });
     });
 
+    it("fails on a cut-off success instead of reading it as empty", async () => {
+      globalThis.fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{"documents":[{"docu'))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(
+          new Response("<h1>Bad Gateway</h1>", { status: 502 }),
+        ) as unknown as typeof fetch;
+
+      await expect(apiCall("token", "GET", "/documents")).rejects.toThrow(
+        "The server's response was cut off. Please retry.",
+      );
+      await expect(apiCall("token", "DELETE", "/sessions")).resolves.toEqual(
+        {},
+      );
+      await expect(apiCall("token", "GET", "/documents")).rejects.toThrow(
+        "HTTP 502",
+      );
+    });
+
     it("retries a read once the network settles, but never a write", async () => {
       vi.useFakeTimers();
       const fetchMock = vi
