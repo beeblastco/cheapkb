@@ -451,7 +451,10 @@ describe("S3 ingest adapter", () => {
     });
     // An old chunk run writes one more row 50 ms into the cleanup.
     let lateRowAt = "";
+    let vectorDeletesBeforeRows = 0;
     dynamoMock.on(BatchWriteCommand).callsFake(async () => {
+      vectorDeletesBeforeRows =
+        vectorsMock.commandCalls(DeleteVectorsCommand).length;
       await delay(50);
       lateRowAt = new Date().toISOString();
       await delay(50);
@@ -479,7 +482,13 @@ describe("S3 ingest adapter", () => {
         ExpressionAttributeValues: { ":id": "doc-1" },
       },
     ]);
-    expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(1);
+    // The second delete catches a vector an old embed wrote before its row was deleted.
+    expect(vectorDeletesBeforeRows).toBe(1);
+    expect(
+      vectorsMock
+        .commandCalls(DeleteVectorsCommand)
+        .map((call) => call.args[0].input.keys),
+    ).toEqual([["1"], ["1"]]);
     expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1);
     // Only a reindexedAt later than that row makes the embed stage drop it.

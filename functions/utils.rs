@@ -212,6 +212,33 @@ pub async fn check_usage_limit(user_id: &str, table_name: &str) -> Result<bool> 
     Ok(summary["paused"] == false)
 }
 
+/// Deletes the vectors of the given chunk records.
+pub async fn delete_chunk_vectors(
+    chunk_items: &[Row],
+    vector_bucket_name: &str,
+    vector_index_name: &str,
+) -> Result<()> {
+    let vector_keys: Vec<String> = chunk_items
+        .iter()
+        .map(|chunk| chunk_id(text(chunk, "sk")))
+        .filter(|id| !id.is_empty())
+        .collect();
+    let deletes = vector_keys.chunks(VECTOR_DELETE_BATCH).map(|keys| {
+        aws::vectors()
+            .delete_vectors()
+            .vector_bucket_name(vector_bucket_name)
+            .index_name(vector_index_name)
+            .set_keys(Some(keys.to_vec()))
+            .send()
+    });
+    // Every batch settles before a failure is returned, so no delete is still in flight.
+    for deleted in join_all(deletes).await {
+        deleted?;
+    }
+
+    Ok(())
+}
+
 /// Releases the claims a deleted or replaced document held on its file hashes, so the
 /// same bytes can be uploaded again. A claim another document took since is left.
 pub async fn delete_content_claims(
@@ -304,23 +331,7 @@ pub async fn delete_document_vectors(
     vector_index_name: &str,
 ) -> Result<Vec<Row>> {
     let chunk_items = list_document_chunk_items(document_id, table_name).await?;
-    let vector_keys: Vec<String> = chunk_items
-        .iter()
-        .map(|chunk| chunk_id(text(chunk, "sk")))
-        .filter(|id| !id.is_empty())
-        .collect();
-    let deletes = vector_keys.chunks(VECTOR_DELETE_BATCH).map(|keys| {
-        aws::vectors()
-            .delete_vectors()
-            .vector_bucket_name(vector_bucket_name)
-            .index_name(vector_index_name)
-            .set_keys(Some(keys.to_vec()))
-            .send()
-    });
-    // Every batch settles before a failure is returned, so no delete is still in flight.
-    for deleted in join_all(deletes).await {
-        deleted?;
-    }
+    delete_chunk_vectors(&chunk_items, vector_bucket_name, vector_index_name).await?;
 
     Ok(chunk_items)
 }
