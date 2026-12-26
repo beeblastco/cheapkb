@@ -115,7 +115,6 @@
     },
     {
       "files": [
-        "$ oxlint --report-unused-disable-directives-severity=error --quiet\n[@shadcn/lint] This project's cn is 0.2.6. The linter's grammar needs cn 0.4.0 or later, so it used its bundled cn 0.4.0 instead. Update cn to lint with the grammar your app merges with.\nweb/src/components/DocumentDialog.tsx",
         "functions/admin/folders.ts",
         "functions/admin/get.ts",
         "functions/admin/update.ts",
