@@ -515,8 +515,9 @@ export default function App(): React.JSX.Element {
       try {
         const data = await request(
           "GET",
-          // file=1 adds the signed link the sheet previews the file from.
-          `/documents/${encodeURIComponent(documentId)}?file=1`,
+          // file=1 adds the signed link the sheet previews the file from; chunks=0 leaves out
+          // the chunk rows, since the sheet shows only their count.
+          `/documents/${encodeURIComponent(documentId)}?file=1&chunks=0`,
         );
         if (requestId === documentRequest.current) {
           setSelectedDocumentData(data);
