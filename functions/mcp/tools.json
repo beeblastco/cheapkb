@@ -1,0 +1,660 @@
+[
+  {
+    "name": "search",
+    "title": "Search documents",
+    "description": "Semantic search over the user's cheapkb documents and images by text, by an image, or by both together. Returns ranked chunks with their text, document id and title.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "query": {
+          "description": "Natural-language search text; required without an image",
+          "type": "string"
+        },
+        "image": {
+          "description": "Image to search with, as a data URI such as \"data:image/png;base64,...\". JPEG, PNG, WebP or GIF, up to about 4 MB",
+          "type": "string"
+        },
+        "topK": {
+          "description": "Number of results, 10 by default",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "filters": {
+          "description": "Metadata filters on authors, documentId, folder, mimeType, modality, tags, title or year, e.g. {\"tags\": {\"$in\": [\"work\"]}}. {\"folder\": {\"$startsWith\": \"projects/acme/\"}} searches one folder and its subfolders. {\"modality\": \"image\"} returns only images and {\"modality\": \"text\"} only document text",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_documents",
+    "title": "List documents",
+    "description": "List every document in the user's cheapkb with its id, folder, title, status, tags and dates, and the empty folders.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "folder": {
+          "description": "Only this folder and its subfolders, e.g. \"projects/acme\"",
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_document",
+    "title": "Get document",
+    "description": "Get one cheapkb document's metadata and the status of its chunks.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "description": "Document id"
+        }
+      },
+      "required": ["documentId"]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_document_text",
+    "title": "Get document text",
+    "description": "Get one document's extracted text in slices. format \"formatted\" (the default) is the Markdown or page text CheapKB indexed: Word files keep their headings, lists, tables, comments and color marks. format \"raw\" returns its own stored text exactly, except for Word documents, whose stored Markdown renders down to plain words. Images have no text. Page through a long document with offsetChars and limitChars (default 100000, at most 1000000); the result carries totalChars and nextOffsetChars, null at the end.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "description": "Document id"
+        },
+        "format": {
+          "description": "Text to return: \"formatted\" Markdown as indexed, or \"raw\" plain text",
+          "type": "string",
+          "enum": ["formatted", "raw"]
+        },
+        "offsetChars": {
+          "description": "Character offset to start at, 0 by default",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limitChars": {
+          "description": "Maximum characters to return, 100000 by default",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        }
+      },
+      "required": ["documentId"]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "add_document",
+    "title": "Add document",
+    "description": "Add a file to the user's cheapkb. Text and Markdown go in as-is; PDF, Word (.docx) and images as base64. Up to about 4 MB per file; use create_upload for larger files. A file with the same name and type in the same folder replaces the old one; the same content anywhere else is refused with the id and folder of the document that already holds it. Indexing runs in the background; check it with get_document.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "filename": {
+          "type": "string",
+          "description": "File name with extension, e.g. \"notes.md\""
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": [
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/gif",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "text/markdown",
+            "text/plain"
+          ]
+        },
+        "folder": {
+          "description": "Folder path such as \"projects/acme\"; the top level, or the key's folder, by default",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "authors": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "year": {
+          "description": "Publication year",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 9999
+        },
+        "content": {
+          "type": "string",
+          "description": "UTF-8 text for text/*, base64 for PDF, Word and images"
+        }
+      },
+      "required": ["filename", "mimeType", "content"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_upload",
+    "title": "Create upload",
+    "description": "Start adding a file of any size the web app takes, for an agent that can send HTTP requests. Returns documentId, uploadUrl and uploadFields: POST multipart/form-data to uploadUrl with every uploadFields entry, then the file as the last field named \"file\", within 15 minutes. Replacing and duplicate rules are those of add_document. Indexing starts when the file lands; check it with get_document.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "filename": {
+          "type": "string",
+          "description": "File name with extension, e.g. \"notes.md\""
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": [
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/gif",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "text/markdown",
+            "text/plain"
+          ]
+        },
+        "folder": {
+          "description": "Folder path such as \"projects/acme\"; the top level, or the key's folder, by default",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "authors": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "year": {
+          "description": "Publication year",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 9999
+        },
+        "contentSha256": {
+          "description": "Hex SHA-256 of the file. Refuses content already stored, and storage then rejects any other bytes",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": ["filename", "mimeType"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "update_document",
+    "title": "Update document",
+    "description": "Replace a document's tags, move it to another folder, or both. Pass the full tag list; an empty list clears them. To move many documents at once use move_documents.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "description": "Document id"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "folder": {
+          "description": "Folder to move it to, e.g. \"projects/acme\"; \"\" is the top level",
+          "type": "string"
+        }
+      },
+      "required": ["documentId"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "rename_document",
+    "title": "Rename document",
+    "description": "Change a document's title, which search results show. The file name stays the same.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "description": "Document id"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": ["documentId", "title"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "reindex_document",
+    "title": "Reindex document",
+    "description": "Restart indexing for a failed or stuck document from its last good step.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "description": "Document id"
+        }
+      },
+      "required": ["documentId"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_folder",
+    "title": "Create folder",
+    "description": "Create an empty folder. Folders are paths like S3 prefixes, so adding or moving a document into a path also creates it.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Folder path, e.g. \"projects/acme\""
+        }
+      },
+      "required": ["path"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "move_documents",
+    "title": "Move documents",
+    "description": "Move up to 1000 documents into one folder, keeping their embeddings. The whole move is refused when the folder already holds a file with the same name and type. Moves finish in the background; list_documents shows movingTo until each lands. Documents the key cannot reach are skipped.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentIds": {
+          "minItems": 1,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "to": {
+          "type": "string",
+          "description": "Folder path, e.g. \"projects/acme\"; \"\" is the top level"
+        }
+      },
+      "required": ["documentIds", "to"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "move_folder",
+    "title": "Move or rename folder",
+    "description": "Move or rename a folder with everything under it, keeping embeddings: from \"projects/acme\" to \"clients/acme\". Moves finish in the background. A key limited to a folder cannot move that folder itself.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Current folder path"
+        },
+        "to": {
+          "type": "string",
+          "description": "New folder path"
+        }
+      },
+      "required": ["from", "to"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_document",
+    "title": "Delete document",
+    "description": "Permanently delete a document with its file, search data and vectors.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "description": "Document id"
+        }
+      },
+      "required": ["documentId"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_folder",
+    "title": "Delete folder",
+    "description": "Permanently delete a folder with every document and subfolder in it. Deletion finishes in the background. A key limited to a folder cannot delete that folder itself.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Folder path, e.g. \"projects/acme\""
+        }
+      },
+      "required": ["path"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_tags",
+    "title": "List tags",
+    "description": "List the user's tags with their colors.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_usage",
+    "title": "Get usage",
+    "description": "This month's usage: spend against the plan allowance, storage, and the reset date.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_account",
+    "title": "Get account",
+    "description": "The account's plan, monthly allowance and stored bytes.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_tag",
+    "title": "Create tag",
+    "description": "Create a tag, or return the existing one with that name. Tags on documents are set with update_document.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string",
+          "enum": [
+            "gray",
+            "brown",
+            "orange",
+            "yellow",
+            "green",
+            "blue",
+            "purple",
+            "pink",
+            "red"
+          ]
+        }
+      },
+      "required": ["name"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "update_tag",
+    "title": "Update tag color",
+    "description": "Change a tag's color.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string",
+          "enum": [
+            "gray",
+            "brown",
+            "orange",
+            "yellow",
+            "green",
+            "blue",
+            "purple",
+            "pink",
+            "red"
+          ]
+        }
+      },
+      "required": ["name", "color"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_tag",
+    "title": "Delete tag",
+    "description": "Delete a tag from the user's tag list. Documents keep their tags until retagged.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": ["name"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_keys",
+    "title": "List MCP keys",
+    "description": "List the account's MCP keys with their id, name, folder, permissions and creation date. The keys themselves are never shown again.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_key",
+    "title": "Create MCP key",
+    "description": "Create an MCP key for another agent. The key is returned once. It can never get a permission this key lacks, and an admin key cannot be limited to a folder. At most 20 keys per account.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "name": {
+          "description": "Label, e.g. the agent's name",
+          "type": "string",
+          "maxLength": 60
+        },
+        "folder": {
+          "description": "Limit the key to this folder and below, e.g. \"projects/acme\"; every folder by default",
+          "type": "string"
+        },
+        "permissions": {
+          "description": "What the key may do; read, write and delete by default, as far as this key has them. Every key can read",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["read", "write", "delete", "admin"]
+          }
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "revoke_key",
+    "title": "Revoke MCP key",
+    "description": "Revoke an MCP key by its id from list_keys. Agents using it get 401 from the next call, including this one if it revokes itself.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Key id from list_keys"
+        }
+      },
+      "required": ["id"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_all_data",
+    "title": "Delete all data",
+    "description": "Permanently delete every document, image, folder and tag in the account and reset storage to 0. MCP keys and usage already spent stay. Cannot be undone. Pass confirm: \"delete all data\".",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "confirm": {
+          "type": "string",
+          "const": "delete all data"
+        }
+      },
+      "required": ["confirm"]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  }
+]

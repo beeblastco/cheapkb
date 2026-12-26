@@ -46,7 +46,6 @@ hex = "0.4.3"
 icu_collator = "2.4.1"
 icu_locale_core = "2.4.0"
 lambda_runtime = { version = "1.5.1", default-features = false }
-regex = "1.13.2"
 ryu-js = "1.0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

@@ -24,18 +24,15 @@ import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // sst.config.ts sets these limits for every function, clamping images to 5 MB.
-const usage = vi.hoisted(() => {
+vi.hoisted(() => {
   process.env.MAX_UPLOAD_BYTES = "52428800";
   process.env.MAX_IMAGE_UPLOAD_BYTES = "5242880";
-  return { checkUsageLimit: vi.fn() };
 });
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkUsageLimit: usage.checkUsageLimit,
-}));
 
-import { handler } from "../functions/s3/ingest-adapter";
 import { s3Event } from "./helpers/events";
+import { limits, rustHandler, stubLimits } from "./helpers/rust";
+
+const handler = rustHandler("ingest-adapter");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -49,8 +46,7 @@ describe("S3 ingest adapter", () => {
     vectorsMock.reset();
     sqsMock.reset();
     s3Mock.on(HeadObjectCommand).resolves({});
-    usage.checkUsageLimit.mockReset();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: true });
+    stubLimits("checkUsageLimit");
   });
 
   it("queues a valid uploaded object", async () => {
@@ -723,7 +719,7 @@ describe("S3 ingest adapter", () => {
   });
 
   it("reverts every version a refused replacement form wrote", async () => {
-    usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+    limits.checkUsageLimit.mockResolvedValue({ allowed: false });
     dynamoMock.on(GetCommand).resolves({
       Item: {
         status: "EMBEDDED",
@@ -809,7 +805,7 @@ describe("S3 ingest adapter", () => {
 
   it("fails and charges a new upload once the monthly allowance is spent", async () => {
     const now = new Date().toISOString();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+    limits.checkUsageLimit.mockResolvedValue({ allowed: false });
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.pk === "ACCOUNT#user-1" && input.Key?.sk === "PROFILE") {
         return {
@@ -982,7 +978,7 @@ describe("S3 ingest adapter", () => {
 
   it("keeps a failed upload's file when the allowance refuses it inside its window", async () => {
     const now = new Date().toISOString();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+    limits.checkUsageLimit.mockResolvedValue({ allowed: false });
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.sk === "PROFILE") {
         return {

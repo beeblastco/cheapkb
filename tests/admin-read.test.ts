@@ -17,10 +17,12 @@ vi.hoisted(() => {
   process.env.AWS_SECRET_ACCESS_KEY = "test-secret";
 });
 
-import { handler as getDocument } from "../functions/admin/get";
-import { handler as listDocuments } from "../functions/admin/list";
 import type { Document } from "../functions/types";
 import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const getDocument = rustHandler("admin-get");
+const listDocuments = rustHandler("admin-list");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);

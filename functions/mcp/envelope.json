@@ -1,0 +1,98 @@
+{
+  "type": "object",
+  "properties": {
+    "io.modelcontextprotocol/protocolVersion": { "type": "string" },
+    "io.modelcontextprotocol/clientInfo": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "title": { "type": "string" },
+        "icons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "src": { "type": "string" },
+              "mimeType": { "type": "string" },
+              "sizes": { "type": "array", "items": { "type": "string" } },
+              "theme": { "type": "string", "enum": ["light", "dark"] }
+            },
+            "required": ["src"]
+          }
+        },
+        "version": { "type": "string" },
+        "websiteUrl": { "type": "string" },
+        "description": { "type": "string" }
+      },
+      "required": ["name", "version"]
+    },
+    "io.modelcontextprotocol/clientCapabilities": {
+      "type": "object",
+      "properties": {
+        "experimental": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "type": "string" }
+          }
+        },
+        "sampling": {
+          "type": "object",
+          "properties": {
+            "context": {
+              "type": "object",
+              "propertyNames": { "type": "string" }
+            },
+            "tools": {
+              "type": "object",
+              "propertyNames": { "type": "string" }
+            }
+          }
+        },
+        "elicitation": {
+          "type": "object",
+          "properties": {
+            "form": {
+              "type": "object",
+              "properties": { "applyDefaults": { "type": "boolean" } }
+            },
+            "url": {
+              "type": "object",
+              "propertyNames": { "type": "string" }
+            }
+          }
+        },
+        "roots": {
+          "type": "object",
+          "properties": { "listChanged": { "type": "boolean" } }
+        },
+        "extensions": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "type": "string" }
+          }
+        }
+      }
+    },
+    "io.modelcontextprotocol/logLevel": {
+      "type": "string",
+      "enum": [
+        "debug",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "critical",
+        "alert",
+        "emergency"
+      ]
+    }
+  },
+  "required": [
+    "io.modelcontextprotocol/protocolVersion",
+    "io.modelcontextprotocol/clientCapabilities"
+  ]
+}

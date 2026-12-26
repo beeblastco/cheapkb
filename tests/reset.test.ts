@@ -19,8 +19,10 @@ vi.hoisted(() => {
   process.env.STORAGE_BUCKET_NAME = "storage";
 });
 
-import { handler } from "../functions/admin/reset";
 import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("account-reset");
 
 const s3Mock = mockClient(S3Client);
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -132,21 +134,18 @@ describe("DELETE /account/data", () => {
         { DeleteRequest: { Key: { pk: "USER#owner", sk: "TAG#research" } } },
       ],
     };
-    dynamoMock
-      .on(BatchWriteCommand)
-      .resolvesOnce({ UnprocessedItems: unprocessed })
-      .resolvesOnce({ UnprocessedItems: unprocessed })
-      .resolves({});
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const sentAt: number[] = [];
+    dynamoMock.on(BatchWriteCommand).callsFake(() => {
+      sentAt.push(Date.now());
+      return sentAt.length < 3 ? { UnprocessedItems: unprocessed } : {};
+    });
 
     const response = await handler(apiEvent());
 
     expect(response.statusCode).toBe(202);
     expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(3);
-    expect(setTimeoutSpy.mock.calls.map(([, ms]) => ms)).toEqual(
-      expect.arrayContaining([100, 200]),
-    );
-    setTimeoutSpy.mockRestore();
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(99);
+    expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(199);
   });
 
   it("does not touch storage when it matches the documents", async () => {
