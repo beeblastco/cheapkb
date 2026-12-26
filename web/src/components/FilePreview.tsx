@@ -2,7 +2,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { openPdf } from "@/lib/pdf-open";
 import { ExternalLink } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 // Text and Markdown previews read only the start of a file, so a huge log opens fast.
 const TEXT_PREVIEW_BYTES = 1024 * 1024;
@@ -10,6 +10,8 @@ const TEXT_PREVIEW_BYTES = 1024 * 1024;
 const PAGE_MARGIN = "1200px 0px";
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+// Edits, clicks and polls re-render the sheet; a long file parses again only when its link changes.
+const MemoTextFile = memo(TextFile);
 
 /** Shows a stored file from its signed link: every PDF page, an image, Markdown or text, or a
  * Word file as its indexed Markdown from textUrl. DocumentDialog places it beside the details sheet. */
@@ -62,7 +64,7 @@ export function FilePreview({
           />
         ) : (
           // Only a Word file has textUrl: the Markdown it was indexed as.
-          <TextFile
+          <MemoTextFile
             markdown={mimeType === "text/markdown"}
             url={textUrl ?? url}
           />
