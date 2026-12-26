@@ -277,6 +277,82 @@ describe("document deletion", () => {
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });
 
+  it("starts the vector, derived data and source deletes before any settles", async () => {
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    dynamoMock.on(QueryCommand).resolves({
+      Items: [{ pk: "DOC#doc-1", sk: "CHUNK#1", chunkId: "chunk-1" }],
+    });
+    dynamoMock.on(BatchWriteCommand).resolves({});
+    dynamoMock.on(DeleteCommand).resolves({});
+    s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 0 });
+    vectorsMock.on(DeleteVectorsCommand).callsFake(() => gate);
+    s3Mock.on(ListObjectVersionsCommand).callsFake(() => gate.then(() => ({})));
+
+    const pending = handler(apiEvent({ pathParameters: { id: "doc-1" } }));
+    try {
+      await vi.waitFor(() => {
+        expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(1);
+        expect(
+          s3Mock
+            .commandCalls(ListObjectVersionsCommand)
+            .map((call) => call.args[0].input.Prefix),
+        ).toEqual(["chunks/doc-1/", "raw/doc-1/file.pdf"]);
+      });
+      expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(0);
+      expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
+    } finally {
+      open();
+    }
+
+    expect((await pending).statusCode).toBe(200);
+    expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
+  });
+
+  it.each([
+    ["vectors", "", ["chunks/doc-1/", "parsed/doc-1/", "raw/doc-1/file.pdf"]],
+    ["derived data", "chunks/doc-1/", ["chunks/doc-1/", "raw/doc-1/file.pdf"]],
+    [
+      "source",
+      "raw/doc-1/file.pdf",
+      ["chunks/doc-1/", "parsed/doc-1/", "raw/doc-1/file.pdf"],
+    ],
+  ])(
+    "runs the other deletes and keeps the rows when only %s fails",
+    async (step, failingPrefix, listedPrefixes) => {
+      dynamoMock.on(QueryCommand).resolves({
+        Items: [{ pk: "DOC#doc-1", sk: "CHUNK#1", chunkId: "chunk-1" }],
+      });
+      s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 10 });
+      s3Mock.on(ListObjectVersionsCommand).resolves({});
+      if (failingPrefix) {
+        s3Mock
+          .on(ListObjectVersionsCommand, { Prefix: failingPrefix })
+          .rejects(new Error("s3 failure"));
+      } else {
+        vectorsMock
+          .on(DeleteVectorsCommand)
+          .rejects(new Error("vector failure"));
+      }
+
+      const response = await handler(
+        apiEvent({ pathParameters: { id: "doc-1" } }),
+      );
+
+      expect(response.statusCode).toBe(500);
+      expect(JSON.parse(response.body!).warnings).toEqual([step]);
+      expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(1);
+      expect(
+        s3Mock
+          .commandCalls(ListObjectVersionsCommand)
+          .map((call) => call.args[0].input.Prefix)
+          .toSorted(),
+      ).toEqual(listedPrefixes);
+      expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+      expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(0);
+      expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
+    },
+  );
+
   it("names the failed step without echoing the AWS error", async () => {
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(UpdateCommand).resolves({});
