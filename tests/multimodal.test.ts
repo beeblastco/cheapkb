@@ -577,6 +577,56 @@ describe("multimodal pipeline", () => {
     expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(1);
   });
 
+  it.each(["cannot be committed", "cannot be read again to settle its status"])(
+    "fails only the document that %s, not the rest of its batch",
+    async (problem) => {
+      bedrockMock.send.callsFake(
+        bedrockEmbeddings(
+          [
+            [0.1, 0.2, 0.3],
+            [0.4, 0.5, 0.6],
+          ],
+          2,
+        ),
+      );
+      vectorsMock.on(PutVectorsCommand).resolves({});
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(TransactWriteCommand).callsFake((input) => {
+        const { pk } = input.TransactItems[0].Update.Key;
+        if (problem === "cannot be committed" && pk === "DOC#doc-1") {
+          throw new Error("dynamo unavailable");
+        }
+        return {};
+      });
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (
+          problem !== "cannot be committed" &&
+          input.ConsistentRead &&
+          input.Key.pk === "DOC#doc-1"
+        ) {
+          throw new Error("dynamo unavailable");
+        }
+        return { Item: { userId: "user-1", chunkCount: 1, embeddedCount: 1 } };
+      });
+      const first = sqsEvent("embed-1", embedMessage("doc-1", "chunk-1"));
+      const second = sqsEvent("embed-2", embedMessage("doc-2", "chunk-2"));
+
+      const result = await embed({
+        Records: [...first.Records, ...second.Records],
+      });
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: "embed-1" }]);
+      const settled = dynamoMock
+        .commandCalls(UpdateCommand)
+        .map((call) => call.args[0].input)
+        .filter(
+          (input) => input.ExpressionAttributeValues?.[":s"] === "EMBEDDED",
+        )
+        .map((input) => input.Key?.pk);
+      expect(settled).toEqual(["DOC#doc-2"]);
+    },
+  );
+
   it("removes a vector written after its document was deleted", async () => {
     bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 2));
     vectorsMock.on(PutVectorsCommand).resolves({});

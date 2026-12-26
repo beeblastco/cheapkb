@@ -16,7 +16,7 @@ use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use base64::{prelude::BASE64_STANDARD, write::EncoderStringWriter};
 use cheapkb_documents::tokenizer;
 use cheapkb_logic::{Row, fit_filterable_metadata, js, pack_embedding_batches, truncate_utf8};
-use futures::future::{BoxFuture, FutureExt, join, join_all, try_join_all};
+use futures::future::{BoxFuture, FutureExt, join, join_all};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Write, sync::Arc};
 
@@ -272,14 +272,21 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
                 }
             }
         }
+        // A document that cannot be committed fails its own chunks, never the rest of the batch,
+        // which would be embedded and billed again.
         for (document_id, chunks) in &chunks_by_document {
-            mark_chunks_embedded(document_id, chunks).await?;
+            if let Err(error) = mark_chunks_embedded(document_id, chunks).await {
+                let error = Arc::new(error);
+                failures.extend(chunks.iter().map(|item| work_failure(item, &error)));
+                written_documents.retain(|id| id != document_id);
+            }
         }
         println!("[embed] OK: {written} vectors written");
     }
+    let mut sent = Vec::new();
     if !throttled.is_empty() {
         let items: Vec<&EmbeddingWork> = throttled.iter().map(|(item, _)| *item).collect();
-        let sent = send_again(&items).await.unwrap_or_else(|error| {
+        sent = send_again(&items).await.unwrap_or_else(|error| {
             eprintln!("[embed] Could not send throttled chunks again: {error:#}");
             Vec::new()
         });
@@ -290,7 +297,19 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
             }
         }
     }
-    try_join_all(written_documents.iter().map(|id| mark_embedded(id))).await?;
+    let marked = join_all(written_documents.iter().map(|id| mark_embedded(id))).await;
+    for (document_id, marked) in written_documents.iter().zip(marked) {
+        let Err(error) = marked else { continue };
+        let error = Arc::new(error);
+        failures.extend(
+            batch
+                .iter()
+                .filter(|chunk| {
+                    chunk.document_id == *document_id && !sent.contains(&chunk.message_id)
+                })
+                .map(|chunk| failure(chunk, &error)),
+        );
+    }
 
     Ok(failures)
 }
