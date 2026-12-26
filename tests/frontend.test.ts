@@ -61,6 +61,23 @@ vi.mock("../web/node_modules/posthog-js/dist/module.no-external.js", () => ({
   default: fakePostHog.client,
 }));
 
+// The app without its workspace UI: shows each document's status as plain text.
+const fakeWorkspace = vi.hoisted(() => ({
+  deleteDocuments: async (_documentIds: string[]): Promise<string[]> => [],
+}));
+vi.mock("../web/src/components/Workspace", () => ({
+  default: ({
+    deleteDocuments,
+    documents,
+  }: {
+    deleteDocuments: (documentIds: string[]) => Promise<string[]>;
+    documents: Document[];
+  }): string => {
+    fakeWorkspace.deleteDocuments = deleteDocuments;
+    return documents.map((document) => document.status).join();
+  },
+}));
+
 describe("frontend", () => {
   let originalWindow: any;
   let originalDocument: any;
@@ -490,6 +507,106 @@ describe("frontend", () => {
         uploadDocument("token", file, { title: "File" }, "", vi.fn()),
       ).rejects.toThrow("Failed to upload file to S3");
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("bulk delete", () => {
+    it("deletes two at a time and restores only the rows that failed", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      let listed = ["doc-1", "doc-2", "doc-3", "doc-4", "doc-5"];
+      let listRequests = 0;
+      // Each delete stays open until the test answers it.
+      const open = new Map<string, (response: Response) => void>();
+      globalThis.fetch = vi.fn(
+        async (url: string | URL | Request, init?: RequestInit) => {
+          const path = String(url).slice(API_URL.length);
+          if (init?.method === "DELETE") {
+            return new Promise<Response>((resolve) => {
+              open.set(path.slice("/documents/".length), resolve);
+            });
+          }
+          if (!path.startsWith("/documents")) return jsonResponse({});
+          listRequests += 1;
+          return jsonResponse({
+            documents: listed.map((documentId) => ({
+              createdAt: "2026-10-01T00:00:00.000Z",
+              documentId: documentId,
+              status: documentId > "doc-2" ? "INDEXED" : "FAILED",
+              updatedAt: new Date().toISOString(),
+            })),
+          });
+        },
+      ) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const container = document.body.appendChild(
+        document.createElement("div"),
+      );
+      const root = createRoot(container);
+      const answer = (documentId: string, status: number): void => {
+        open.get(documentId)?.(new Response("{}", { status: status }));
+        open.delete(documentId);
+      };
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() =>
+          act(async () =>
+            expect(container.textContent).toBe(
+              "FAILED,FAILED,INDEXED,INDEXED,INDEXED",
+            ),
+          ),
+        );
+        listRequests = 0;
+        let failed: Promise<string[]> = Promise.resolve([]);
+        await act(async () => {
+          failed = fakeWorkspace.deleteDocuments([...listed]);
+        });
+        expect([...open.keys()]).toEqual(["doc-1", "doc-2"]);
+        expect(container.textContent).toBe(
+          "DELETING,DELETING,INDEXED,INDEXED,INDEXED",
+        );
+
+        // Both fail in one tick, the later one first, as the next two start.
+        await act(async () => {
+          answer("doc-2", 500);
+          answer("doc-1", 500);
+        });
+        expect([...open.keys()]).toEqual(["doc-3", "doc-4"]);
+        expect(container.textContent).toBe(
+          "FAILED,FAILED,DELETING,DELETING,INDEXED",
+        );
+        expect(
+          readPendingDocuments().map((document) => document.documentId),
+        ).toEqual(["doc-1", "doc-2"]);
+
+        await act(async () => answer("doc-4", 200));
+        expect([...open.keys()]).toEqual(["doc-3", "doc-5"]);
+        expect(listRequests).toBe(0);
+
+        listed = ["doc-1", "doc-2"];
+        await act(async () => {
+          answer("doc-3", 200);
+          answer("doc-5", 200);
+        });
+        expect(await failed).toEqual(["doc-1", "doc-2"]);
+        expect(listRequests).toBe(1);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
     });
   });
 
