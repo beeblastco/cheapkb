@@ -46,11 +46,11 @@ describe("chunk records", () => {
   });
 
   it("stores API-visible chunk metadata and queues the chunk text inline", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -69,6 +69,8 @@ describe("chunk records", () => {
     );
 
     expect(result.batchItemFailures).toEqual([]);
+    // The update that starts the stage returns the document, so nothing reads it again.
+    expect(dynamoMock.commandCalls(GetCommand)).toHaveLength(0);
     const item = dynamoMock.commandCalls(PutCommand)[0].args[0].input.Item;
     expect(item).toEqual(
       expect.objectContaining({
@@ -97,11 +99,11 @@ describe("chunk records", () => {
   });
 
   it("writes every chunk of a long document across write groups", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     const text = Array.from({ length: 12_000 }, (_, i) => `word${i}`).join(" ");
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
@@ -127,11 +129,11 @@ describe("chunk records", () => {
   });
 
   it("does not emit the overlap tail again as its own chunk", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     // 1,300 tokens at 700 max and 100 overlap is two windows: 0-699 and 600-1299.
     const text = Array.from({ length: 1300 }, () => "hello").join(" ");
     s3Mock.on(GetObjectCommand).resolves({
@@ -158,11 +160,11 @@ describe("chunk records", () => {
   });
 
   it("lets chunks span pages and records their page range", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     const text = Array.from({ length: 100 }, () => "hello").join(" ");
     const pages = Array.from({ length: 10 }, (_, i) => ({
       pageNumber: i + 1,
@@ -197,11 +199,11 @@ describe("chunk records", () => {
   });
 
   it("chunks text that contains tokenizer special tokens", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -226,16 +228,16 @@ describe("chunk records", () => {
   });
 
   it("creates one image chunk without text tokenization", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: {
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: {
         userId: "owner",
         title: "Product photo",
         sourceKey: "raw/doc-1/photo.png",
         mimeType: "image/png",
       },
     });
-    dynamoMock.on(PutCommand).resolves({});
-    dynamoMock.on(UpdateCommand).resolves({});
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -274,15 +276,15 @@ describe("chunk records", () => {
   });
 
   it("keeps embedded chunks when a message is redelivered", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock
       .on(PutCommand)
       .rejects(
         new ConditionalCheckFailedException({ $metadata: {}, message: "done" }),
       );
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -319,11 +321,11 @@ describe("chunk records", () => {
   });
 
   it("keeps embedded chunks when a duplicate delivery reports a first receive", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -348,15 +350,15 @@ describe("chunk records", () => {
   });
 
   it("redoes chunks embedded before the reindex the document records", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: {
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: {
         userId: "owner",
         title: "Title",
         reindexedAt: "2026-01-01T00:00:00.000Z",
       },
     });
-    dynamoMock.on(PutCommand).resolves({});
-    dynamoMock.on(UpdateCommand).resolves({});
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -384,11 +386,11 @@ describe("chunk records", () => {
 
   it("stamps chunks after the reindex even when this Lambda's clock trails it", async () => {
     const reindexedAt = new Date(Date.now() + 60_000).toISOString();
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title", reindexedAt: reindexedAt },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title", reindexedAt: reindexedAt },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -416,11 +418,11 @@ describe("chunk records", () => {
   });
 
   it("redoes chunks embedded before the reindex that a redelivery restarts", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -449,11 +451,11 @@ describe("chunk records", () => {
   });
 
   it("removes the rows and vectors of chunks a shorter re-chunk no longer has", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title", chunkCount: 3 },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title", chunkCount: 3 },
+    });
     dynamoMock.on(BatchWriteCommand).resolves({});
     vectorsMock.on(DeleteVectorsCommand).resolves({});
     s3Mock.on(GetObjectCommand).resolves({
@@ -488,11 +490,11 @@ describe("chunk records", () => {
   });
 
   it("treats a message the sweeper re-queued as a redelivery", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { userId: "owner", title: "Title" },
-    });
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+      Attributes: { userId: "owner", title: "Title" },
+    });
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -518,7 +520,6 @@ describe("chunk records", () => {
 
   it("fails only the record whose error could not be recorded", async () => {
     s3Mock.on(GetObjectCommand).rejects(new Error("parsed pages missing"));
-    dynamoMock.on(GetCommand).resolves({ Item: { retryCount: 0 } });
     dynamoMock.on(UpdateCommand).rejects(new Error("dynamo unavailable"));
 
     const result = await handler(

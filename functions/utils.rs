@@ -955,18 +955,20 @@ pub async fn set_document_status(
 
 /// Moves a document into the parse or chunk stage. Reindex and replacement leave EMBEDDED
 /// first, so an EMBEDDED document means a late redelivery, refused like a deleted one.
+/// Returns the updated row, so a stage does not read it again.
 pub async fn start_stage(
     document_id: &str,
     table_name: &str,
     status: &str,
     now: &str,
-) -> Result<()> {
-    dynamo()
+) -> Result<Row> {
+    let output = dynamo()
         .update_item()
         .table_name(table_name)
         .set_key(item(
             json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
         ))
+        .return_values(ReturnValue::AllNew)
         .update_expression("SET #s = :s, updatedAt = :t")
         .condition_expression("attribute_exists(pk) AND NOT #s IN (:deleting, :embedded)")
         .set_expression_attribute_names(names([("#s", "status")]))
@@ -979,7 +981,7 @@ pub async fn start_stage(
         .send()
         .await?;
 
-    Ok(())
+    Ok(output.attributes.map(row).unwrap_or_default())
 }
 
 /// Adds delta_bytes to the account's storage and accrued cost, once per operation_id.
