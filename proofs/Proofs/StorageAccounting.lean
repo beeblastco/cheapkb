@@ -239,6 +239,14 @@ def anchors : List (String × String) :=
    ("functions/utils.rs", "transact_items.extend(also_write.clone());"),
    ("functions/admin/delete.rs", "let counted_bytes = match mark_deleting(document_id, None, &scope).await {"),
    ("functions/admin/delete.rs", "Some(counted_bytes) => counted_bytes,"),
-   ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),")]
+   ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),"),
+   ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET countedBytes = :counted\")"),
+   ("functions/s3/ingest_adapter.rs", "\"#s = :queued\",\n            json!({ \":counted\""),
+   ("functions/s3/ingest_adapter.rs", "latest.get(\"countedBytes\").and_then(Value::as_f64) == Some(object_size)"),
+   ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\")"),
+   ("functions/s3/ingest_adapter.rs", "object_size - counted_bytes,"),
+   ("functions/s3/ingest_adapter.rs", "object_size - float(document, \"countedBytes\"),"),
+   ("functions/s3/cleanup_adapter.rs", "counted_bytes = marked_bytes;"),
+   ("functions/s3/cleanup_adapter.rs", "Some(&format!(\"delete:{document_id}\")),")]
 
 end Proofs.StorageAccounting

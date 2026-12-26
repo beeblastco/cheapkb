@@ -322,6 +322,12 @@ def anchors : List (String × String) :=
    ("functions/admin/upload.rs", "if upload.document.is_none() && document_ids.len() >= MAX_DOCUMENTS {"),
    ("functions/admin/upload.rs", "if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS {"),
    ("functions/admin/upload.rs", "((upload.now_ms + REPLACEMENT_TTL_MS - now).div_euclid(1000) - 1).max(1);"),
-   ("functions/admin/upload.rs", ".projection_expression(\"uploadSeq, recentUploads, storageBytes\")")]
+   ("functions/admin/upload.rs", ".projection_expression(\"uploadSeq, recentUploads, storageBytes\")"),
+   ("functions/s3/ingest_adapter.rs", "capped.then(|| max_storage_bytes() as f64),"),
+   ("functions/s3/ingest_adapter.rs", "upload.late.then(|| max_storage_bytes() as f64),"),
+   ("functions/s3/ingest_adapter.rs", "late: !is_document_in_flight(&document, now_ms + INVOCATION_MS),"),
+   ("functions/s3/ingest_adapter.rs", "const INVOCATION_MS: i64 = 60 * 1000;"),
+   ("functions/s3/ingest_adapter.rs", "expires_at + LATE_REPLACEMENT_GRACE_MS < upload.now_ms + INVOCATION_MS"),
+   ("functions/s3/ingest_adapter.rs", "recount_storage(&upload, &document, true).await?;")]
 
 end Proofs.UploadCaps

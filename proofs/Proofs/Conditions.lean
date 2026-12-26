@@ -409,6 +409,11 @@ def anchors : List (String × String) :=
    ("functions/tags/create.rs", quoted (seqUnchanged "seq")),
    ("functions/admin/upload.rs", quoted reserveSettled),
    ("functions/admin/reindex.rs", quoted reindexRead),
-   ("functions/admin/update.rs", s!" AND ({render noLateReplacement})")]
+   ("functions/admin/update.rs", s!" AND ({render noLateReplacement})"),
+   ("functions/s3/ingest_adapter.rs", quoted notDeleting),
+   ("functions/s3/ingest_adapter.rs", quoted replacementHeld),
+   ("functions/s3/ingest_adapter.rs", quoted recountAgain),
+   ("functions/s3/ingest_adapter.rs", quoted recountFirst),
+   ("functions/s3/ingest_adapter.rs", quoted stillQueued)]
 
 end Proofs.Conditions

@@ -278,6 +278,7 @@ def anchors : List (String × String) :=
    ("functions/chunk/mod.rs", "Some(reset_ms) if now.as_str() <= reset_at => js::iso(reset_ms + 1),"),
    ("functions/admin/reindex.rs", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
    ("functions/embed/mod.rs", "let oldest = group.iter().map(|chunk| &chunk.created_at).min();"),
-   ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {")]
+   ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {"),
+   ("functions/s3/ingest_adapter.rs", "updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount,")]
 
 end Proofs.EmbedProtocol
