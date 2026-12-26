@@ -63,7 +63,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { parse, render } from "sugar-high/core";
 import * as shell from "sugar-high/lang/shell";
 import * as typescript from "sugar-high/lang/typescript";
@@ -108,6 +108,7 @@ export function SettingsDialog({
   // The new key dialog's fields; created holds the key it made, shown once.
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<{
+    id: string;
     name: string;
     apiKey: string;
   } | null>(null);
@@ -115,6 +116,7 @@ export function SettingsDialog({
   const [draftFolder, setDraftFolder] = useState("");
   const [draftPermissions, setDraftPermissions] = useState<McpPermission[]>([]);
   const [savingKey, setSavingKey] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const keyRequest = useRef(0);
   // Null until usage loads, so the bar reads as unknown rather than 0%.
   const usagePct = usage ? Math.min(usage.pctUsed, 100) : null;
@@ -125,9 +127,8 @@ export function SettingsDialog({
   // Only built while open, since the dialog renders on every documents poll.
   const folderChoices = open ? folderPaths(documents, folders) : [];
 
-  // Loads the keys once per dialog open; a create or revoke since then wins.
-  useEffect(() => {
-    if (!open) return;
+  // A create, a revoke or a close since the load started wins over its answer.
+  const loadKeys = useCallback((): void => {
     keyRequest.current += 1;
     const requestId = keyRequest.current;
     listMcpKeys(token)
@@ -135,8 +136,26 @@ export function SettingsDialog({
         if (requestId === keyRequest.current) setKeys(loaded);
         return loaded;
       })
-      .catch((error: Error) => notify("Couldn't load MCP keys", error.message));
-  }, [notify, open, token]);
+      .catch((error: Error) => {
+        if (requestId !== keyRequest.current) return;
+        setLoadFailed(true);
+        notify("Couldn't load MCP keys", error.message);
+      });
+  }, [notify, token]);
+
+  // Loads the keys once per dialog open.
+  useEffect(() => {
+    if (open) loadKeys();
+  }, [loadKeys, open]);
+
+  /** Closes the dialog and forgets the keys, including the one shown once. */
+  function close(): void {
+    keyRequest.current += 1;
+    onTabChange(null);
+    setKeys(undefined);
+    setLoadFailed(false);
+    setCreated(null);
+  }
 
   async function copy(text: string): Promise<void> {
     try {
@@ -156,7 +175,7 @@ export function SettingsDialog({
         permissions: draftPermissions,
       });
       setKeys((current) => [...(current ?? []), key]);
-      setCreated({ name: key.name, apiKey: apiKey });
+      setCreated({ id: key.id, name: key.name, apiKey: apiKey });
     } catch (error) {
       notify("Couldn't create MCP key", (error as Error).message);
     } finally {
@@ -168,12 +187,17 @@ export function SettingsDialog({
     setDeletingData(true);
     try {
       await onDeleteAllData();
-      onTabChange(null);
+      close();
     } catch {
       // App already showed the error; the dialog stays open to retry.
     } finally {
       setDeletingData(false);
     }
+  }
+
+  function retryLoad(): void {
+    setLoadFailed(false);
+    loadKeys();
   }
 
   async function revokeKey(id: string): Promise<void> {
@@ -182,6 +206,8 @@ export function SettingsDialog({
     try {
       await revokeMcpKey(token, id);
       setKeys((current) => current?.filter((key) => key.id !== id));
+      // The setup snippets stop offering a key that no longer works.
+      setCreated((current) => (current?.id === id ? null : current));
     } catch (error) {
       notify("Couldn't revoke MCP key", (error as Error).message);
     } finally {
@@ -218,10 +244,7 @@ export function SettingsDialog({
   return (
     <Dialog
       onOpenChange={(next) => {
-        if (next) return;
-        onTabChange(null);
-        setKeys(undefined);
-        setCreated(null);
+        if (!next) close();
       }}
       open={open}
     >
@@ -264,12 +287,13 @@ export function SettingsDialog({
             <div className="flex flex-col gap-3">
               <div className="flex items-center gap-2">
                 <p className="flex-1 text-muted-foreground">
-                  {keys === undefined
-                    ? "Loading keys"
-                    : keys.length === 0
-                      ? "No keys yet"
-                      : `${keys.length} ${keys.length === 1 ? "key" : "keys"}`}
+                  {keysLabel(keys, loadFailed)}
                 </p>
+                {loadFailed ? (
+                  <Button onClick={retryLoad} size="sm" variant="outline">
+                    Retry
+                  </Button>
+                ) : null}
                 <Button
                   disabled={keys === undefined}
                   onClick={openNewKey}
@@ -597,4 +621,13 @@ function ConfirmButton({
       </AlertDialogContent>
     </AlertDialog>
   );
+}
+
+function keysLabel(keys: McpKey[] | undefined, loadFailed: boolean): string {
+  if (keys === undefined) {
+    return loadFailed ? "Couldn't load your keys" : "Loading keys";
+  }
+  if (keys.length === 0) return "No keys yet";
+
+  return `${keys.length} ${keys.length === 1 ? "key" : "keys"}`;
 }

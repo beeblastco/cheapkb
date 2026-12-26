@@ -93,6 +93,50 @@
       }
     },
     {
+      "files": ["scripts/**", "tests/**", "evals/**", "web/src/**"],
+      "jsPlugins": ["./scripts/oxlint-plugin.ts"],
+      "rules": {
+        "cheapkb/function-order": "error",
+        "cheapkb/max-comment-lines": "error"
+      }
+    },
+    {
+      "files": ["web/src/components/ui/**"],
+      "rules": {
+        "cheapkb/function-order": "off",
+        "cheapkb/max-comment-lines": "off"
+      }
+    },
+    {
+      "files": [
+        "tests/admin-read.test.ts",
+        "tests/folders.test.ts",
+        "tests/permissions.test.ts",
+        "tests/update.test.ts",
+        "web/src/App.tsx",
+        "web/src/components/DocumentDialog.tsx",
+        "web/src/components/DocumentsCard.tsx",
+        "web/src/components/Folders.tsx",
+        "web/src/components/TagPicker.tsx",
+        "web/src/hooks/use-tags.ts",
+        "web/src/lib/pdf-header.ts"
+      ],
+      "rules": {
+        "cheapkb/function-order": "off"
+      }
+    },
+    {
+      "files": [
+        "web/src/components/DocumentsCard.tsx",
+        "web/src/hooks/use-move-drag.ts",
+        "web/src/lib/client.ts",
+        "web/src/lib/folders.ts"
+      ],
+      "rules": {
+        "cheapkb/max-comment-lines": "off"
+      }
+    },
+    {
       "files": ["sst.config.ts"],
       "rules": {
         "typescript/triple-slash-reference": "off"
