@@ -1,0 +1,97 @@
+use cheapkb_documents::pdf::extract_pages;
+use cheapkb_documents::{ContentError, Page};
+
+const FONT: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+/// A subset font whose codes 1 to 3 spell "ﬁ", "é" and "n" through its ToUnicode map.
+const UNICODE_FONT: &str = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test \
+    /FirstChar 1 /LastChar 3 /Widths [500 500 500] /ToUnicode 5 0 R >>";
+const UNICODE_MAP: &str = "1 beginbfrange <01> <03> [<FB01> <00E9> <006E>] endbfrange endcmap";
+
+#[test]
+fn keeps_lines_and_spaces_and_drops_empty_pages() {
+    let file = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 600 800] \
+         /Resources << /Font << /F1 6 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
+        FONT,
+        &stream(
+            "BT /F1 12 Tf 50 700 Td [(Interv) -20 (iew) -400 (one)] TJ 0 -20 Td (second line) Tj ET",
+        ),
+        &stream("BT /F1 12 Tf 50 700 Td (third) Tj 200 0 Td (column) Tj ET"),
+    ]);
+    let pages = vec![
+        page(1, "Interview one\nsecond line"),
+        page(3, "third column"),
+    ];
+
+    assert_eq!(extract_pages(&file), Ok(pages.clone()));
+    let damaged = String::from_utf8(file)
+        .unwrap()
+        .replace("startxref\n", "startxref\n9");
+    assert_eq!(extract_pages(damaged.as_bytes()), Ok(pages));
+}
+
+#[test]
+fn reads_text_through_the_font_map() {
+    let file = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+        UNICODE_FONT,
+        &stream(UNICODE_MAP),
+        &stream("BT /F1 12 Tf 50 700 Td <010302> Tj ET"),
+    ]);
+
+    assert_eq!(extract_pages(&file), Ok(vec![page(1, "finé")]));
+}
+
+#[test]
+fn refuses_damaged_and_oversized_files() {
+    let error = |message: &str| Err(ContentError(message.to_owned()));
+    let kids = "3 0 R ".repeat(2001);
+    let oversized = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        &format!("<< /Type /Pages /Kids [{kids}] /Count 2001 >>"),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>",
+    ]);
+
+    assert_eq!(
+        extract_pages(&oversized),
+        error("PDF exceeds the 2000 page limit")
+    );
+    assert_eq!(
+        extract_pages(b"plain text"),
+        error("Could not read PDF: Invalid PDF structure.")
+    );
+}
+
+fn page(page_number: u32, text: &str) -> Page {
+    Page {
+        page_number,
+        text: text.to_owned(),
+    }
+}
+
+/// Numbers the objects from 1 and adds the cross-reference table.
+fn pdf(objects: &[&str]) -> Vec<u8> {
+    let mut file = "%PDF-1.7\n".to_owned();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (index, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", file.len());
+        file += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+    }
+    let start = file.len();
+    let size = objects.len() + 1;
+    file += &format!("{table}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n");
+    file.into_bytes()
+}
+
+fn stream(content: &str) -> String {
+    format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
