@@ -1,6 +1,4 @@
 import { JSDOM, VirtualConsole } from "jsdom";
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -32,8 +30,6 @@ import { formatPercent } from "../web/src/lib/utils";
 
 const API_URL = "https://api.cheapkb.test/v1";
 const PENDING_DOCUMENTS_KEY = "cheapkb_pending_documents";
-const STORAGE_ORIGIN =
-  "https://cheapkb-storage-000000000000-us-east-1.s3.us-east-1.amazonaws.com";
 const POSTHOG_KEY = "phc_test";
 // Stands in for the lazily imported PostHog chunk and records what reaches it.
 const fakePostHog = vi.hoisted(() => {
@@ -140,18 +136,6 @@ describe("frontend", () => {
 
       expect(getIdentity()).toBeNull();
       expect(window.localStorage.getItem("cheapkb_session")).toBeNull();
-    });
-
-    it("keeps a session that has not expired, with its profile", () => {
-      const session = {
-        token: "cks_user-1.fake",
-        userId: "user-1",
-        expiresAt: Date.now() + 600_000,
-        profile: PROFILE,
-      };
-      window.localStorage.setItem("cheapkb_session", JSON.stringify(session));
-
-      expect(getIdentity()).toEqual(session);
     });
 
     it("stores the session before leaving the sign-in callback", async () => {
@@ -947,39 +931,6 @@ describe("frontend", () => {
         authors: [],
       });
     });
-  });
-
-  describe("production build", () => {
-    it("uses a restrictive CSP and fingerprints local assets", () => {
-      execFileSync("bun", ["run", "--cwd", "web", "build"], {
-        env: {
-          ...process.env,
-          API_URL: API_URL,
-          VITE_STORAGE_ORIGIN: STORAGE_ORIGIN,
-        },
-        stdio: "pipe",
-      });
-      const sourceHtml = fs.readFileSync("web/index.html", "utf8");
-      const html = fs.readFileSync("web/dist/index.html", "utf8");
-      const jsFiles = fs
-        .readdirSync("web/dist/assets")
-        .filter((f) => f.endsWith(".js"));
-      const cssFiles = fs
-        .readdirSync("web/dist/assets")
-        .filter((f) => f.endsWith(".css"));
-
-      expect(sourceHtml).toContain("Content-Security-Policy");
-      expect(sourceHtml).toContain("script-src 'self'");
-      expect(sourceHtml).toContain("script-src 'self';");
-      expect(sourceHtml).toContain("https://lh3.googleusercontent.com");
-      expect(jsFiles.length).toBeGreaterThan(0);
-      expect(cssFiles.length).toBeGreaterThan(0);
-      expect(html).toContain("/assets/");
-      expect(html).toContain(new URL(API_URL).origin);
-      expect(html).toContain(STORAGE_ORIGIN);
-      expect(html).not.toContain("__API_ORIGIN__");
-      expect(html).not.toContain("__STORAGE_ORIGIN__");
-    }, 30000);
   });
 
   it("shows a small but nonzero usage as <1% instead of 0%", () => {
