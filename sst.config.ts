@@ -530,6 +530,12 @@ export default $config({
             actions: ["s3:PutObject"],
             resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
           },
+          // The parse stage removes the text of a document deleted while it was parsed.
+          { actions: ["s3:ListBucketVersions"], resources: [storage.arn] },
+          {
+            actions: ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+            resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
+          },
           // The move stage lists chunks and swaps the file-name row as PATCH /documents/{id} does.
           {
             actions: [

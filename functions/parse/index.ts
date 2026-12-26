@@ -1,10 +1,14 @@
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  DynamoDBClient,
+} from "@aws-sdk/client-dynamodb";
 import {
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
+import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import type {
   SQSBatchItemFailure,
   SQSBatchResponse,
@@ -17,12 +21,15 @@ import { extractText, getDocumentProxy } from "unpdf";
 import { handler as chunkHandler } from "../chunk";
 import {
   ContentError,
+  deleteS3Prefix,
+  getDocument,
   matchesImageSignature,
   recordStageError,
   setDocumentStatus,
   startStage,
 } from "../utils";
 
+const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const s3 = new S3Client({});
 const sqs = new SQSClient({});
 const TableName = process.env.TABLE_NAME!;
@@ -120,6 +127,15 @@ export async function handler(
         console.log(
           `[parse] Document ${documentId} was deleted or already indexed, dropping`,
         );
+        try {
+          await deleteLeftoverText(documentId);
+        } catch (cleanupErr) {
+          console.error(
+            `[parse] Could not remove leftover text of ${documentId}:`,
+            cleanupErr,
+          );
+          batchItemFailures.push({ itemIdentifier: record.messageId });
+        }
         continue;
       }
       const attempt =
@@ -142,6 +158,15 @@ export async function handler(
   }
 
   return { batchItemFailures: batchItemFailures };
+}
+
+/** Deletes the parsed text of a document that was deleted while it was parsed, since the
+ * delete may have cleared S3 before the text was written. A live document keeps its text. */
+async function deleteLeftoverText(documentId: string): Promise<void> {
+  const document = await getDocument(documentId, dynamo, TableName);
+  if (document && document.status !== "DELETING") return;
+
+  await deleteS3Prefix(`parsed/${documentId}/`, s3, StorageBucketName);
 }
 
 /** Extracts trimmed non-empty page text from a PDF. The page count is checked
