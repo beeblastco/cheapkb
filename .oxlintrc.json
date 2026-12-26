@@ -85,7 +85,7 @@
       }
     },
     {
-      "files": ["functions/**", "web/src/**"],
+      "files": ["web/src/**"],
       "jsPlugins": ["./scripts/oxlint-plugin.ts"],
       "rules": {
         "cheapkb/no-em-dash-copy": "error",

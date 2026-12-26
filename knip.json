@@ -3,18 +3,8 @@
   "ignoreBinaries": ["taskset"],
   "workspaces": {
     ".": {
-      "entry": [
-        "functions/*/*.ts",
-        "scripts/*.ts",
-        "bench/*.ts",
-        "tests/**/*.test.ts"
-      ],
-      "project": [
-        "functions/**/*.ts",
-        "scripts/**/*.ts",
-        "bench/**/*.ts",
-        "tests/**/*.ts"
-      ]
+      "entry": ["scripts/*.ts", "bench/*.ts", "tests/**/*.test.ts"],
+      "project": ["scripts/**/*.ts", "bench/**/*.ts", "tests/**/*.ts"]
     },
     "web": {
       "project": ["src/**/*.{ts,tsx,css}"],

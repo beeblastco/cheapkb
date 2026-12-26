@@ -21,9 +21,9 @@ structure St where
   storage : Nat := 0
   docs : List Doc := []
 
-/-- After this change (`true`), ingest charges storage and records countedBytes in one
-transaction, and delete refunds the countedBytes returned by its DELETING mark. Before it,
-ingest wrote them separately and delete refunded the value it read before marking. -/
+/-- With both set, ingest charges storage and records countedBytes in one
+transaction, and delete refunds the countedBytes returned by its DELETING mark. Without
+them, ingest writes them separately and delete refunds the value it read before marking. -/
 structure Variant where
   atomicCharge : Bool
   snapAtMark : Bool
@@ -183,8 +183,8 @@ and deleting every document brings it back to zero. -/
 theorem storage_exact (s : St) (h : Reachable fixed s) : s.storage = total s.docs :=
   (inv_reachable s h).storage
 
-/-- Before: an ingest whose second write failed, then a second POST to the same upload form,
-charged both files while the document counted one; after deleting it, 5 bytes remain. -/
+/-- Without it, an ingest whose second write failed, then a second POST to the same upload
+form, charge both files while the document counts one; after deleting it, 5 bytes remain. -/
 theorem drifts_without_atomicCharge :
     ∃ s, Reachable ⟨false, true⟩ s ∧ total s.docs = 0 ∧ s.storage = 5 := by
   let v : Variant := ⟨false, true⟩
@@ -202,8 +202,8 @@ theorem drifts_without_atomicCharge :
   have r5 : Reachable v s5 := .step _ _ r4 (.markDeleting s4 0 (by decide) rfl)
   exact .step _ _ r5 (.refund s5 0 7 (by decide) rfl rfl rfl)
 
-/-- Before: a delete that read countedBytes, then lost a race with a recount before its
-DELETING mark, refunded the old size; after deleting it, 2 bytes remain. -/
+/-- Without it, a delete that reads countedBytes, then loses a race with a recount before its
+DELETING mark, refunds the old size; after deleting it, 2 bytes remain. -/
 theorem drifts_without_snapAtMark :
     ∃ s, Reachable ⟨true, false⟩ s ∧ total s.docs = 0 ∧ s.storage = 2 := by
   let v : Variant := ⟨true, false⟩
@@ -221,18 +221,23 @@ theorem drifts_without_snapAtMark :
   have r5 : Reachable v s5 := .step _ _ r4 (.markDeleting s4 0 (by decide) rfl)
   exact .step _ _ r5 (.refund s5 0 5 (by decide) rfl rfl rfl)
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "ConditionExpression: `storageBytes = :currentBytes AND ${storageUpdatedCondition}`,"),
-   ("functions/utils.ts", "if (deltaBytes === 0 && !alsoWrite) return true;"),
-   ("functions/s3/ingest-adapter.ts", "UpdateExpression: \"SET countedBytes = :counted\","),
-   ("functions/s3/ingest-adapter.ts", "ConditionExpression: \"#s = :queued\","),
-   ("functions/s3/ingest-adapter.ts", ": \"countedBytes = :previous AND #s <> :deleting\","),
-   ("functions/admin/delete.ts", "({ countedBytes } = await markDeleting(documentId, null, scope));"),
-   ("functions/s3/cleanup-adapter.ts", "({ countedBytes } = marked);"),
-   ("functions/admin/delete.ts", "`delete:${documentId}`,"),
-   ("functions/s3/cleanup-adapter.ts", "`delete:${documentId}`,"),
-   ("functions/s3/ingest-adapter.ts", "if (latest?.countedBytes === objectSize) return;"),
-   ("functions/s3/ingest-adapter.ts", "\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\",")]
+  [("functions/utils.rs", "\"storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate\""),
+   ("functions/utils.rs", "\"storageBytes = :currentBytes AND attribute_not_exists(storageCostUpdatedAt)\""),
+   ("functions/utils.rs", "if delta_bytes == 0.0 && also_write.is_none() {"),
+   ("functions/utils.rs", "transact_items.extend(also_write.clone());"),
+   ("functions/admin/delete.rs", "let counted_bytes = match mark_deleting(document_id, None, &scope).await {"),
+   ("functions/admin/delete.rs", "Some(counted_bytes) => counted_bytes,"),
+   ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),"),
+   ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET countedBytes = :counted\")"),
+   ("functions/s3/ingest_adapter.rs", "\"#s = :queued\",\n            json!({ \":counted\""),
+   ("functions/s3/ingest_adapter.rs", "latest.get(\"countedBytes\").and_then(Value::as_f64) == Some(object_size)"),
+   ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\")"),
+   ("functions/s3/ingest_adapter.rs", "object_size - counted_bytes,"),
+   ("functions/s3/ingest_adapter.rs", "object_size - float(document, \"countedBytes\"),"),
+   ("functions/s3/cleanup_adapter.rs", "counted_bytes = marked_bytes;"),
+   ("functions/s3/cleanup_adapter.rs", "Some(&format!(\"delete:{document_id}\")),")]
 
 end Proofs.StorageAccounting

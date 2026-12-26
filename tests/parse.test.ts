@@ -8,8 +8,10 @@ import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { strToU8, zipSync } from "fflate";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { handler as parse } from "../functions/parse/index";
 import { sqsEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const parse = rustHandler("parse");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);

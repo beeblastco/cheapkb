@@ -26,3 +26,7 @@ if [ -n "$formattable" ]; then
     exit 1
   }
 fi
+
+if echo "$staged" | grep -qE '^functions/.*\.rs$' && command -v cargo >/dev/null 2>&1; then
+  cargo fmt --manifest-path functions/Cargo.toml --all --check
+fi

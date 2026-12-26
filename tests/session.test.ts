@@ -12,13 +12,11 @@ vi.hoisted(() => {
   process.env.ACCOUNTS_TABLE_NAME = "accounts";
   process.env.RATE_LIMITS_TABLE_NAME = "rate-limits";
 });
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 19 }),
-}));
 
-import { handler } from "../functions/admin/session";
 import { apiEvent } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
+
+const handler = rustHandler("session");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const OWNER_ID = Buffer.from("owner").toString("base64url");
@@ -30,6 +28,7 @@ describe("Session route", () => {
     dynamoMock.reset();
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(DeleteCommand).resolves({});
+    stubLimits("checkRateLimit");
   });
 
   afterEach(() => {
@@ -60,8 +59,8 @@ describe("Session route", () => {
     const [[url, init]] = fetchMock.mock.calls;
     expect(String(url)).toBe("https://shoo.dev/session/check");
     expect(init.headers).toEqual({
-      Authorization: `Bearer ${SHOO_TOKEN}`,
-      Origin: "https://app.example.com",
+      authorization: `Bearer ${SHOO_TOKEN}`,
+      origin: "https://app.example.com",
     });
   });
 

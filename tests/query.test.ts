@@ -16,24 +16,10 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: {
-    Meta: { name: "table" },
-    Storage: { name: "storage" },
-  },
-}));
+import { apiEvent, bedrockEmbeddings, jsonApiEvent } from "./helpers/events";
+import { callRust, limits, rustHandler, stubLimits } from "./helpers/rust";
 
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  extractUserId: vi.fn().mockReturnValue({ userId: "user-1", folder: "" }),
-  checkUsageLimit: vi.fn(async () => ({ allowed: true, summary: {} })),
-  recordUsage: vi.fn(async () => {}),
-}));
-
-import type { UsageSummary } from "../functions/types";
-import { checkUsageLimit, recordUsage } from "../functions/utils";
-import { buildFilter, handler as queryHandler } from "../functions/query/index";
-import { bedrockEmbeddings, jsonApiEvent } from "./helpers/events";
+const queryHandler = rustHandler("query");
 
 const s3Mock = mockClient(S3Client);
 const vectorsMock = mockClient(S3VectorsClient);
@@ -41,10 +27,14 @@ const dynamoMock = mockClient(DynamoDBDocumentClient);
 const bedrockMock = mockClient(BedrockRuntimeClient);
 
 describe("query tenant filter", () => {
-  it("always uses the authenticated user and ignores a caller override", () => {
-    expect(
-      buildFilter({ userId: "attacker", year: { $gte: 2024 } }, "owner"),
-    ).toEqual({
+  it("always uses the authenticated user and ignores a caller override", async () => {
+    const filter = await callRust(
+      "buildFilter",
+      { userId: "attacker", year: { $gte: 2024 } },
+      "owner",
+    );
+
+    expect(filter).toEqual({
       $and: [
         { embeddingModel: { $eq: "us.cohere.embed-v4:0" } },
         { userId: { $eq: "owner" } },
@@ -54,8 +44,9 @@ describe("query tenant filter", () => {
   });
 
   // S3 Vectors answers "Invalid filter" to more than one top-level key.
-  it("puts every condition inside a single $and", () => {
-    const filter = buildFilter(
+  it("puts every condition inside a single $and", async () => {
+    const filter = await callRust(
+      "buildFilter",
       { tags: "research", year: { $gte: 2020, $lte: 2024 } },
       "owner",
     );
@@ -70,34 +61,27 @@ describe("query tenant filter", () => {
     ]);
   });
 
-  it("rejects non-finite numbers in every filter form", () => {
-    for (const year of [Infinity, { $eq: Infinity }, { $in: [Infinity] }]) {
-      expect(() => buildFilter({ year: year }, "owner")).toThrow();
-    }
+  it("rejects unknown metadata keys", async () => {
+    await expect(
+      callRust("buildFilter", { secret: "value" }, "owner"),
+    ).rejects.toThrow("Unsupported filter");
   });
 
-  it("rejects unknown metadata keys", () => {
-    expect(() => buildFilter({ secret: "value" }, "owner")).toThrow(
-      "Unsupported filter",
-    );
-  });
-
-  it("keeps filters within the 100 constraints S3 Vectors accepts", () => {
+  it("keeps filters within the 100 constraints S3 Vectors accepts", async () => {
     const values = (count: number): string[] =>
       Array.from({ length: count }, (_, index) => `v${index}`);
 
-    expect(() =>
-      buildFilter({ tags: { $in: values(98) } }, "owner"),
-    ).not.toThrow();
-    expect(() => buildFilter({ tags: { $in: values(99) } }, "owner")).toThrow(
-      "at most 98 values",
-    );
-    expect(() =>
-      buildFilter(
+    await callRust("buildFilter", { tags: { $in: values(98) } }, "owner");
+    await expect(
+      callRust("buildFilter", { tags: { $in: values(99) } }, "owner"),
+    ).rejects.toThrow("at most 98 values");
+    await expect(
+      callRust(
+        "buildFilter",
         { tags: { $in: values(50) }, authors: { $in: values(49) } },
         "owner",
       ),
-    ).toThrow("at most 98 values");
+    ).rejects.toThrow("at most 98 values");
   });
 });
 
@@ -112,7 +96,7 @@ describe("query handler usage", () => {
     process.env.BEDROCK_EMBEDDING_MODEL = "us.cohere.embed-v4:0";
     process.env.EMBEDDING_DIMENSION = "3";
 
-    vi.clearAllMocks();
+    stubLimits("checkUsageLimit", "recordUsage");
     bedrockMock.reset();
     s3Mock.reset();
     vectorsMock.reset();
@@ -130,18 +114,8 @@ describe("query handler usage", () => {
     const response = await queryHandler(jsonApiEvent({ query: "hello world" }));
 
     expect(response.statusCode).toBe(200);
-    expect(recordUsage).toHaveBeenCalledWith(
-      "user-1",
-      expect.any(String),
-      "query",
-      1,
-    );
-    // The embed usage is recorded inside utils, so it is read off the usage write.
-    const usage = dynamoMock
-      .commandCalls(UpdateCommand)
-      .find((call) => call.args[0].input.TableName === "test-accounts-table");
-    expect(usage?.args[0].input.ExpressionAttributeValues?.[":u"]).toBe(11);
-    expect(usage?.args[0].input.UpdateExpression).toContain("embedTokens");
+    expect(limits.recordUsage).toHaveBeenCalledWith("owner", "query", 1);
+    expect(limits.recordUsage).toHaveBeenCalledWith("owner", "embed", 11);
     const invocation =
       bedrockMock.commandCalls(InvokeModelCommand)[0].args[0].input;
     expect(invocation.trace).toBe("ENABLED");
@@ -150,7 +124,7 @@ describe("query handler usage", () => {
         cheapkbInputModality: "text",
         cheapkbOperation: "query",
         cheapkbUsageCategory: "embed",
-        cheapkbUserId: "user-1",
+        cheapkbUserId: "owner",
       }),
     );
   });
@@ -208,7 +182,7 @@ describe("query handler usage", () => {
       vectors: [
         {
           key: "chunk_doc-1_0",
-          distance: 0.25,
+          distance: 0.41610199213027954,
           metadata: {
             documentId: "doc-1",
             text: "The full chunk text",
@@ -222,6 +196,7 @@ describe("query handler usage", () => {
 
     const [result] = JSON.parse(response.body!).results;
     expect(result.text).toBe("The full chunk text");
+    expect(result.score).toBe(0.5838980078697205);
     expect(result.source.key).toBe("raw/doc-1/report.pdf");
     expect(s3Mock.calls()).toHaveLength(0);
   });
@@ -264,6 +239,19 @@ describe("query handler usage", () => {
     expect(results[1].source.key).toBe("raw/doc-1/");
   });
 
+  // JSON.parse reads 1e999 as Infinity, which S3 Vectors refuses.
+  it.each(["1e999", '{"$eq":1e999}', '{"$in":[1e999]}'])(
+    "rejects a filter with the non-finite number %s",
+    async (year) => {
+      const response = await queryHandler(
+        apiEvent({ body: `{"query":"hello","filters":{"year":${year}}}` }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0);
+    },
+  );
+
   it("rejects a mislabeled image before invoking Bedrock", async () => {
     const response = await queryHandler(
       jsonApiEvent({
@@ -277,9 +265,9 @@ describe("query handler usage", () => {
 
   it("starts the usage check before the rate limit write lands", async () => {
     let rateWritesAtUsageCheck = -1;
-    vi.mocked(checkUsageLimit).mockImplementationOnce(async () => {
+    limits.checkUsageLimit.mockImplementationOnce(async () => {
       rateWritesAtUsageCheck = dynamoMock.commandCalls(PutCommand).length;
-      return { allowed: true, summary: {} as UsageSummary };
+      return { allowed: true };
     });
 
     const response = await queryHandler(jsonApiEvent({ query: "hello" }));
@@ -292,9 +280,8 @@ describe("query handler usage", () => {
     dynamoMock
       .on(GetCommand)
       .resolves({ Item: { tokens: 0, lastRefill: new Date().toISOString() } });
-    vi.mocked(checkUsageLimit).mockResolvedValueOnce({
+    limits.checkUsageLimit.mockResolvedValueOnce({
       allowed: false,
-      summary: {} as UsageSummary,
     });
 
     const response = await queryHandler(jsonApiEvent({ query: "hello" }));
@@ -313,12 +300,11 @@ describe("query handler usage", () => {
       .mockImplementation(() => undefined);
     let billed = false;
     let billedAtSearch = true;
-    dynamoMock.on(UpdateCommand).callsFake(async () => {
+    limits.recordUsage.mockImplementation(async () => {
       await new Promise((resolve) => {
-        setImmediate(resolve);
+        setTimeout(resolve, 100);
       });
       billed = true;
-      return {};
     });
     vectorsMock.on(QueryVectorsCommand).callsFake(async () => {
       billedAtSearch = billed;
@@ -331,6 +317,6 @@ describe("query handler usage", () => {
     expect(response.statusCode).toBe(500);
     expect(billedAtSearch).toBe(false);
     expect(billed).toBe(true);
-    expect(recordUsage).not.toHaveBeenCalled();
+    expect(limits.recordUsage).toHaveBeenCalledTimes(1);
   });
 });

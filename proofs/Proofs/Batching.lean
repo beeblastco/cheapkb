@@ -1,7 +1,7 @@
 /-!
 Batching. Every AWS call with a per-request limit is fed by a `for (i = 0; i < n; i += size)
 slice(i, i + size)` loop, and the embed stage packs Cohere requests with
-`packEmbeddingBatches` in functions/embed/index.ts.
+`pack_embedding_batches` in functions/logic/batching.rs.
 
 AWS limits assumed (from the service docs): BatchWriteItem 25 items, TransactWriteItems 100,
 SendMessageBatch 10, GetVectors 100, PutVectors and DeleteVectors 500; Cohere Embed v4 takes
@@ -204,16 +204,19 @@ theorem packAll_error (lim : Limits) (items : List Item) (e : String)
             exact absurd hbig this.2.2
         · cases hstep
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/embed/index.ts", "const MAX_COHERE_ITEMS = 96;"),
-   ("functions/embed/index.ts", "const MAX_COHERE_REQUEST_BYTES = 19 * 1024 * 1024;"),
-   ("functions/embed/index.ts", "const MAX_TRANSACT_CHUNKS = 99;"),
-   ("functions/utils.ts", "const VECTOR_GET_BATCH = 100;"),
-   ("functions/utils.ts", "const VECTOR_DELETE_BATCH = 500;"),
-   ("functions/utils.ts", "for (let i = 0; i < chunkItems.length; i += 25) {"),
-   ("functions/chunk/index.ts", "const sendSize = 10;"),
-   ("functions/embed/index.ts", "requestBytes > MAX_COHERE_REQUEST_BYTES)"),
-   ("functions/embed/index.ts", "if (currentBytes > MAX_COHERE_REQUEST_BYTES) {")]
+  [("functions/logic/batching.rs", "const MAX_COHERE_ITEMS: usize = 96;"),
+   ("functions/logic/batching.rs", "const MAX_COHERE_REQUEST_BYTES: usize = 19 * 1024 * 1024;"),
+   ("functions/embed/mod.rs", "const MAX_TRANSACT_CHUNKS: usize = 99;"),
+   ("functions/embed/mod.rs", "for group in chunks.chunks(MAX_TRANSACT_CHUNKS) {"),
+   ("functions/embed/mod.rs", "pack_embedding_batches(&sizes, embedding_request(&[]).len())"),
+   ("functions/embed/mod.rs", "size => size.clamp(1, 500) as usize,"),
+   ("functions/utils.rs", "const VECTOR_GET_BATCH: usize = 100;"),
+   ("functions/utils.rs", "const VECTOR_DELETE_BATCH: usize = 500;"),
+   ("functions/utils.rs", "vector_keys.chunks(VECTOR_DELETE_BATCH)"),
+   ("functions/utils.rs", "for batch in chunk_items.chunks(25) {"),
+   ("functions/chunk/mod.rs", "const SEND_BATCH: usize = 10;"),
+   ("functions/chunk/mod.rs", "stream::iter(messages.chunks(SEND_BATCH))")]
 
 end Proofs.Batching

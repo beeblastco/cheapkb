@@ -1,5 +1,5 @@
 /-!
-`checkRateLimit` in functions/utils.ts: a token bucket per user and operation. A request
+`check_rate_limit` in functions/utils.rs: a token bucket per user and operation. A request
 reads (tokens, lastRefill), refills by the hours since lastRefill, spends one token, and
 writes back only if the row is unchanged since its read. Requests race freely.
 
@@ -21,8 +21,8 @@ structure St where
   allowed : Nat := 0
   procs : Nat → Option (Bucket × Nat) := fun _ => none
 
-/-- After this change the write is conditioned on the whole row it read. Before, it was
-conditioned on lastRefill alone, which two writes in the same millisecond share. -/
+/-- With `wholeRow` the write is conditioned on the whole row it read. Without it, only on
+lastRefill, which two writes in the same millisecond share. -/
 structure Variant where
   wholeRow : Bool
 
@@ -107,7 +107,7 @@ theorem allowed_le_budget (max refill unit t0 : Nat) (s : St)
     s.allowed * unit ≤ max + (s.bucket.last - t0) * refill := by
   have := (inv_reachable max refill unit t0 s h).budget; omega
 
-/-- Before: two requests that read the row in the same millisecond as the last write could
+/-- Without it, two requests that read the row in the same millisecond as the last write can
 both pass the lastRefill check and spend the same token. -/
 theorem old_check_double_spends :
     ∃ s, Reachable ⟨false⟩ 1 0 1 0 s ∧ s.allowed = 2 := by
@@ -123,10 +123,34 @@ theorem old_check_double_spends :
   have r3 : Reachable ⟨false⟩ 1 0 1 0 s3 := .step _ _ r2 (.spend s2 0 ⟨1, 0⟩ 0 rfl rfl (by decide))
   exact .step _ _ r3 (.spend s3 1 ⟨1, 0⟩ 0 rfl rfl (by decide))
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- What one request decides from the row it read: the tokens to store, or none when it is
+refused. A stamp more than `skew` ahead of the clock is a bad clock, so the bucket refills. -/
+def take (max refill unit skew : Nat) (b : Bucket) (now : Nat) : Option Nat :=
+  let held := if now + skew < b.last then max else refilled max refill b now
+  if unit ≤ held then some (held - unit) else none
+
+/-- On a clock that does not trail the row, `take` is the `spend` step: it allows a request
+exactly when the step's guard holds, and stores the bucket the step writes. -/
+theorem take_eq_spend (max refill unit skew : Nat) (s : St) (b : Bucket) (now : Nat)
+    (h : b.last ≤ now) :
+    take max refill unit skew b now =
+      if unit ≤ refilled max refill b now then some (spent max refill unit s b now).bucket.tokens
+      else none := by
+  simp only [take, show ¬ now + skew < b.last by omega, ite_false, spent]
+
+/-- Even a bad clock never stores more than a full bucket less the token it spent. -/
+theorem take_le_max (max refill unit skew : Nat) (b : Bucket) (now t : Nat)
+    (h : take max refill unit skew b now = some t) : t + unit ≤ max := by
+  unfold take at h; dsimp only at h
+  have hr : refilled max refill b now ≤ max := Nat.min_le_left _ _
+  split at h <;> split at h <;> simp at h <;> omega
+
+/-- Source the model above stands for; the proof tests fail when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "ConditionExpression: \"lastRefill = :oldLr AND tokens = :oldTokens\","),
-   ("functions/utils.ts", "skewTolerantNow(Date.parse(String(item?.lastRefill ?? \"\"))),"),
-   ("functions/utils.ts", "const MAX_CLOCK_SKEW_MS = 60 * 1000;")]
+  [("functions/logic/rate_limit.rs", "let refilled = max.min(tokens + hours * refill_per_hour);"),
+   ("functions/logic/rate_limit.rs", "(refilled >= 1.0).then_some(refilled - 1.0)"),
+   ("functions/utils.rs", "let now = skew_tolerant_now(js::parse_date(text(&bucket, \"lastRefill\")), now_ms());"),
+   ("functions/utils.rs", "let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {")]
 
 end Proofs.RateLimit

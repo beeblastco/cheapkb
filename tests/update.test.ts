@@ -18,16 +18,12 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-const usage = vi.hoisted(() => ({ checkUsageLimit: vi.fn() }));
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkUsageLimit: usage.checkUsageLimit,
-}));
-
-import { editDocument, handler as update } from "../functions/admin/update";
 import { apiEvent, jsonApiEvent } from "./helpers/events";
+import { callRust, limits, rustHandler, stubLimits } from "./helpers/rust";
+
+const update = rustHandler("admin-update");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -92,8 +88,7 @@ describe("PATCH /documents/{id}", () => {
     dynamoMock.reset();
     s3Mock.reset();
     vectorsMock.reset();
-    usage.checkUsageLimit.mockReset();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: true });
+    stubLimits("checkUsageLimit");
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.pk?.startsWith("RATE#")) return {};
       return embeddedDocument();
@@ -303,9 +298,10 @@ describe("PATCH /documents/{id}", () => {
         previousStatus: "EMBEDDED",
         updatedAt: "2026-11-02T12:00:00.000Z",
         movingTo: "Projects/acme/",
-      }).Item as Parameters<typeof editDocument>[0];
+      }).Item;
 
-      const response = await editDocument(
+      const response = await callRust(
+        "editDocument",
         document,
         { folder: "Projects/acme/", tags: ["old"], title: null },
         "Projects/acme/",
@@ -340,9 +336,10 @@ describe("PATCH /documents/{id}", () => {
         mimeType: "application/pdf",
         dedupeKey: fromKey,
         movingTo: "Projects/acme/",
-      }).Item as Parameters<typeof editDocument>[0];
+      }).Item;
 
-      const response = await editDocument(
+      const response = await callRust(
+        "editDocument",
         document,
         { folder: "Projects/acme/", tags: ["old"], title: null },
         "Projects/acme/",
@@ -365,13 +362,15 @@ describe("PATCH /documents/{id}", () => {
 
   describe("after the edit lease expired", () => {
     it("leaves the vectors to the newer edit that took it over", async () => {
-      dynamoMock.on(GetCommand).resolves(
-        embeddedDocument({
-          filename: "a.pdf",
-          mimeType: "application/pdf",
-          status: "EMBEDDED",
-          updatedAt: "2026-11-02T12:00:00.000Z",
-        }),
+      dynamoMock.on(GetCommand).callsFake((input) =>
+        input.Key?.pk?.startsWith("RATE#")
+          ? {}
+          : embeddedDocument({
+              filename: "a.pdf",
+              mimeType: "application/pdf",
+              status: "EMBEDDED",
+              updatedAt: "2026-11-02T12:00:00.000Z",
+            }),
       );
       dynamoMock.on(TransactWriteCommand).rejects(
         new TransactionCanceledException({
@@ -822,7 +821,7 @@ describe("PATCH /documents/{id}", () => {
     });
 
     it("refuses an account past its monthly allowance", async () => {
-      usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+      limits.checkUsageLimit.mockResolvedValue({ allowed: false });
 
       const response = await update(patchEvent({ tags: ["research"] }));
 

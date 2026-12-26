@@ -11,7 +11,7 @@ Thanks for helping improve CheapKB.
 
 ## Development Setup
 
-Prerequisites: [Bun](https://bun.sh), Node.js 22.18 or later, AWS credentials, and [elan](https://github.com/leanprover/elan) for the Lean proofs.
+Prerequisites: [Bun](https://bun.sh), Node.js 22.18 or later, [Rust](https://rustup.rs), [cargo-lambda](https://www.cargo-lambda.info), AWS credentials, and [elan](https://github.com/leanprover/elan) for the Lean proofs.
 
 1. Install dependencies:
 

@@ -111,8 +111,7 @@ https
   .listen(PORT, "127.0.0.1");
 https
   .createServer(TLS, (req, res) => void serve(req, res))
-  .on("error", () => console.error("[aws] shoo.dev is served by another run"))
-  .listen(443, "127.0.0.1");
+  .listen({ host: "127.0.0.1", port: 443, reusePort: true });
 http2
   .createSecureServer({ ...TLS, allowHTTP1: true }, (req, res) => {
     void serve(

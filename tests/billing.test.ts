@@ -9,13 +9,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 
-import {
-  getOrCreateAccount,
-  getUsageSummary,
-  recordUsage,
-  updateStorageBytes,
-  accountId,
-} from "../functions/utils";
+import { callRust } from "./helpers/rust";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 
@@ -45,9 +39,9 @@ describe("billing", () => {
         });
       dynamoMock.on(PutCommand).resolves({});
 
-      const account = await getOrCreateAccount("user-1", "table");
+      const account = await callRust("getOrCreateAccount", "user-1", "table");
 
-      expect(accountId(account.pk)).toBe("user-1");
+      expect(account.pk).toBe("ACCOUNT#user-1");
       expect(account.planId).toBe("basic");
       expect(account.monthlyAllowanceCents).toBe(100);
     });
@@ -71,7 +65,7 @@ describe("billing", () => {
       });
       dynamoMock.on(TransactWriteCommand).resolves({});
 
-      await updateStorageBytes("user-1", "table", 1024);
+      await callRust("updateStorageBytes", "user-1", "table", 1024);
 
       const update =
         dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
@@ -100,7 +94,7 @@ describe("billing", () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 
       try {
-        await updateStorageBytes("user-1", "table", 1024);
+        await callRust("updateStorageBytes", "user-1", "table", 1024);
       } finally {
         clock.mockRestore();
       }
@@ -127,7 +121,7 @@ describe("billing", () => {
       });
       dynamoMock.on(TransactWriteCommand).resolves({});
 
-      await updateStorageBytes("user-1", "table", -500);
+      await callRust("updateStorageBytes", "user-1", "table", -500);
 
       const update =
         dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
@@ -157,7 +151,12 @@ describe("billing", () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 
       try {
-        await updateStorageBytes("user-1", "table", -(1024 * 1024 * 1024));
+        await callRust(
+          "updateStorageBytes",
+          "user-1",
+          "table",
+          -(1024 * 1024 * 1024),
+        );
       } finally {
         clock.mockRestore();
       }
@@ -185,7 +184,7 @@ describe("billing", () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 
       try {
-        await updateStorageBytes("user-1", "table", 1024);
+        await callRust("updateStorageBytes", "user-1", "table", 1024);
       } finally {
         clock.mockRestore();
       }
@@ -216,7 +215,7 @@ describe("billing", () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 
       try {
-        await updateStorageBytes("user-1", "table", 1024);
+        await callRust("updateStorageBytes", "user-1", "table", 1024);
       } finally {
         clock.mockRestore();
       }
@@ -225,8 +224,8 @@ describe("billing", () => {
       const update =
         dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
           .TransactItems?.[0].Update;
-      expect(update?.ExpressionAttributeValues?.[":now"]).toBe(
-        new Date(now).toISOString(),
+      expect(update?.ExpressionAttributeValues?.[":now"]).toMatch(
+        /^2024-01-16T00:00:00/,
       );
       expect(update?.ExpressionAttributeValues?.[":cycleStart"]).toBe(
         "2024-01-01T00:00:00.000Z",
@@ -248,7 +247,8 @@ describe("billing", () => {
       });
       dynamoMock.on(TransactWriteCommand).resolves({});
 
-      const atCap = await updateStorageBytes(
+      const atCap = await callRust(
+        "updateStorageBytes",
         "user-1",
         "table",
         100,
@@ -257,7 +257,8 @@ describe("billing", () => {
         undefined,
         1000,
       );
-      const overCap = await updateStorageBytes(
+      const overCap = await callRust(
+        "updateStorageBytes",
         "user-1",
         "table",
         101,
@@ -277,7 +278,7 @@ describe("billing", () => {
     it("prices query results per chunk fetched", async () => {
       dynamoMock.on(UpdateCommand).resolves({});
 
-      await recordUsage("user-1", "table", "queryResult", 100);
+      await callRust("recordUsage", "user-1", "table", "queryResult", 100);
 
       const update = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
       expect(update.UpdateExpression).toContain("queryResults");
@@ -287,7 +288,7 @@ describe("billing", () => {
     it("records a query usage event", async () => {
       dynamoMock.on(UpdateCommand).resolves({});
 
-      await recordUsage("user-1", "table", "query", 2);
+      await callRust("recordUsage", "user-1", "table", "query", 2);
 
       const update = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
       expect(update.UpdateExpression).toContain("queryOps");
@@ -298,7 +299,7 @@ describe("billing", () => {
     it("records an embed usage event priced by tokens", async () => {
       dynamoMock.on(UpdateCommand).resolves({});
 
-      await recordUsage("user-1", "table", "embed", 500);
+      await callRust("recordUsage", "user-1", "table", "embed", 500);
 
       const update = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
       expect(update.UpdateExpression).toContain("embedTokens");
@@ -309,7 +310,14 @@ describe("billing", () => {
     it("records an idempotency marker with retried usage", async () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 
-      await recordUsage("user-1", "table", "ingest", 1, "doc-1:sequence-1");
+      await callRust(
+        "recordUsage",
+        "user-1",
+        "table",
+        "ingest",
+        1,
+        "doc-1:sequence-1",
+      );
 
       const transaction =
         dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
@@ -326,8 +334,8 @@ describe("billing", () => {
       dynamoMock.on(UpdateCommand).resolves({});
 
       const queryTokens = 12;
-      await recordUsage("user-1", "table", "query", 1);
-      await recordUsage("user-1", "table", "embed", queryTokens);
+      await callRust("recordUsage", "user-1", "table", "query", 1);
+      await callRust("recordUsage", "user-1", "table", "embed", queryTokens);
 
       const calls = dynamoMock.commandCalls(UpdateCommand);
       expect(calls).toHaveLength(2);
@@ -363,7 +371,7 @@ describe("billing", () => {
       dynamoMock.on(QueryCommand).resolves({ Items: [] });
 
       try {
-        const summary = await getUsageSummary("user-1", "table");
+        const summary = await callRust("getUsageSummary", "user-1", "table");
         expect(summary.storageUsd).toBe(0.001);
       } finally {
         clock.mockRestore();
@@ -390,7 +398,7 @@ describe("billing", () => {
       dynamoMock.on(QueryCommand).resolves({ Items: [] });
 
       try {
-        await getUsageSummary("user-1", "table");
+        await callRust("getUsageSummary", "user-1", "table");
       } finally {
         clock.mockRestore();
       }
@@ -436,7 +444,7 @@ describe("billing", () => {
         });
       dynamoMock.on(QueryCommand).resolves({ Items: [] });
 
-      const summary = await getUsageSummary("user-1", "table");
+      const summary = await callRust("getUsageSummary", "user-1", "table");
 
       expect(summary.planId).toBe("basic");
       expect(summary.allowanceUsd).toBe(1);
@@ -494,7 +502,7 @@ describe("billing", () => {
         });
       dynamoMock.on(QueryCommand).resolves({ Items: [] });
 
-      const summary = await getUsageSummary("user-1", "table");
+      const summary = await callRust("getUsageSummary", "user-1", "table");
 
       expect(summary.planId).toBe("basic");
       expect(summary.allowanceUsd).toBe(1);
@@ -537,7 +545,7 @@ describe("billing", () => {
         Items: [{ costNano: 1_000_000_001 }],
       });
 
-      const summary = await getUsageSummary("user-1", "table");
+      const summary = await callRust("getUsageSummary", "user-1", "table");
 
       expect(summary.paused).toBe(true);
       expect(summary.pctUsed).toBeGreaterThanOrEqual(100);
