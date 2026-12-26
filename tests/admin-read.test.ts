@@ -4,9 +4,11 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
+  type QueryCommandInput,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { gunzipSync } from "node:zlib";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Real signing needs a bucket, a region and any credentials; nothing is sent.
 vi.hoisted(() => {
@@ -81,6 +83,108 @@ describe("document read APIs", () => {
           },
         ],
       });
+    });
+  });
+
+  describe("GET /documents fields", () => {
+    const now = new Date("2026-03-10T12:00:00.000Z");
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: now, toFake: ["Date"] });
+      // Like DynamoDB, returns only the fields the query's projection names.
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).callsFake((input) => ({
+        Items: [
+          {
+            pk: "DOC#doc-1",
+            sk: "META",
+            gsi2pk: "USER#owner",
+            gsi2sk: "2026-03-02T00:00:00.000Z",
+            userId: "owner",
+            folder: "a/",
+            movingTo: "b/",
+            filename: "paper.pdf",
+            title: "Paper",
+            status: "FAILED",
+            lastError: "Parse failed",
+            retryCount: 2,
+            failedStep: "PARSING",
+            mimeType: "application/pdf",
+            tags: ["survey"],
+            authors: ["Ada Lovelace"],
+            year: 2024,
+            createdAt: "2026-03-01T00:00:00.000Z",
+            updatedAt: "2026-03-03T00:00:00.000Z",
+            // Only this field makes the settled document count as in flight.
+            replacementExpiresAt: "2026-03-10T12:05:00.000Z",
+            countedBytes: 2048,
+            chunkCount: 12,
+            sourceKey: "raw/doc-1/paper.pdf",
+            contentSha256: "abc123",
+          },
+        ].map((item) => project(item, input)),
+      }));
+      dynamoMock
+        .on(QueryCommand, {
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+        })
+        .resolves({ Items: [] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const document = {
+      documentId: "doc-1",
+      filename: "paper.pdf",
+      folder: "a/",
+      movingTo: "b/",
+      title: "Paper",
+      status: "FAILED",
+      userId: "owner",
+      lastError: "Parse failed",
+      retryCount: 2,
+      failedStep: "PARSING",
+      mimeType: "application/pdf",
+      tags: ["survey"],
+      authors: ["Ada Lovelace"],
+      year: 2024,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-03T00:00:00.000Z",
+      inFlight: true,
+      sizeBytes: 2048,
+      chunkCount: 12,
+    };
+
+    it("reads every field a refresh returns, filters and counts by", async () => {
+      // Between createdAt and gsi2sk, so only the index's own time keeps the document.
+      const response = await listDocuments(
+        apiEvent({
+          queryStringParameters: { since: "2026-03-01T12:00:00.000Z" },
+        }),
+      );
+
+      expect(JSON.parse(response.body!)).toEqual({
+        count: 1,
+        documents: [document],
+        folders: [],
+        summaries: [
+          { path: "", count: 1, failed: 1, files: 0, indexed: 0 },
+          { path: "b/", count: 1, failed: 1, files: 1, indexed: 0 },
+        ],
+      });
+    });
+
+    it("reads every field a page and its cursor return", async () => {
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: { folder: "a/", limit: "1" } }),
+      );
+      const body = JSON.parse(response.body!);
+
+      expect(body.documents).toEqual([document]);
+      expect(
+        JSON.parse(Buffer.from(body.cursor, "base64url").toString()),
+      ).toEqual({ at: "2026-03-02T00:00:00.000Z", id: "doc-1" });
     });
   });
 
@@ -341,6 +445,54 @@ describe("document read APIs", () => {
         { path: "team/", count: 1, failed: 0, files: 1, indexed: 1 },
       ]);
       expect(outside.statusCode).toBe(403);
+    });
+  });
+
+  describe("gzip", () => {
+    it.each(["GET /documents", "GET /folders"])(
+      "compresses a large %s response for a client that takes gzip",
+      async (routeKey) => {
+        mockFolders(100);
+
+        const plain = await listDocuments(apiEvent({ routeKey: routeKey }));
+        const zipped = await listDocuments(
+          apiEvent({
+            routeKey: routeKey,
+            headers: { "accept-encoding": "gzip, deflate, br" },
+          }),
+        );
+
+        expect(zipped).toMatchObject({
+          statusCode: 200,
+          isBase64Encoded: true,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+            Vary: "Accept-Encoding",
+          },
+        });
+        expect(gunzipSync(Buffer.from(zipped.body!, "base64")).toString()).toBe(
+          plain.body,
+        );
+      },
+    );
+
+    it.each([
+      ["no accept-encoding", {}, 100],
+      ["only br", { "accept-encoding": "br" }, 100],
+      ["gzip;q=0", { "accept-encoding": "br, gzip;q=0" }, 100],
+      ["gzip; q=0.0", { "accept-encoding": "gzip; q=0.0" }, 100],
+      ["a small body", { "accept-encoding": "gzip" }, 1],
+    ])("answers plain JSON for %s", async (_, headers, count) => {
+      mockFolders(count);
+
+      const response = await listDocuments(
+        apiEvent({ routeKey: "GET /documents", headers: headers }),
+      );
+
+      expect(response.isBase64Encoded).toBeUndefined();
+      expect(response.headers).toEqual({ "Content-Type": "application/json" });
+      expect(JSON.parse(response.body!).count).toBe(count);
     });
   });
 
@@ -869,6 +1021,31 @@ describe("document read APIs", () => {
     });
   });
 });
+
+/** Answers the index with this many documents, each in its own folder, and no empty folders. */
+function mockFolders(count: number): void {
+  dynamoMock.on(QueryCommand).resolves({ Items: [] });
+  dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+    Items: Array.from({ length: count }, (_, index) =>
+      row(`doc-${index}`, `f${index}/`, "2026-03-01T00:00:00.000Z"),
+    ),
+  });
+}
+
+/** The item with only the fields a query's ProjectionExpression names, or all without one. */
+function project(
+  item: Record<string, unknown>,
+  input: QueryCommandInput,
+): Record<string, unknown> {
+  if (!input.ProjectionExpression) return item;
+  const fields = input.ProjectionExpression.split(", ").map(
+    (field) => input.ExpressionAttributeNames?.[field] ?? field,
+  );
+
+  return Object.fromEntries(
+    Object.entries(item).filter(([field]) => fields.includes(field)),
+  );
+}
 
 /** An index row for the owner's embedded document in a folder, uploaded at a time. */
 function row(id: string, folder: string, at: string): Record<string, unknown> {
