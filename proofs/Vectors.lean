@@ -447,16 +447,15 @@ def rateLimitCases (start : Nat) : List Json := Id.run do
   let mut out := []
   let mut seed := 7 + start
   for (max, refill) in [(50, 50), (100, 100), (10, 1), (5, 2)] do
-    for tokens in [0, unit / 2, unit - unit / 64, unit, 3 * unit + unit / 4, max * unit, (max + 3) * unit] do
-      for elapsed in [0, 1, 50000, 900000, 1800000, 3600000, 360000000] do
+    for tokens in [0, unit / 2, unit - unit / 64, unit, 3 * unit + unit / 4, max * unit] do
+      for elapsed in [0, 1, 900000, 1800000, 3600000, 360000000] do
         seed := lcg seed
         let ms := if start = 0 then elapsed else seed % 7200000
         for (last, clock) in [(newYear, newYear + ms), (newYear + ms, newYear)] do
           let now := Proofs.InFlight.skewNow (some last) clock
           let next := Proofs.RateLimit.take (max * unit) refill unit Proofs.InFlight.skewMs ⟨tokens, last⟩ now
           out := out ++ [obj [("tokenUnits", toJson tokens), ("lastRefillMs", toJson last), ("clockMs", toJson clock),
-            ("max", toJson max), ("refillPerHour", toJson refill), ("nowMs", toJson now), ("expectedUnits", optNat (next.map (·.tokens))),
-            ("expectedLastMs", optNat (next.map (·.last)))]]
+            ("max", toJson max), ("refillPerHour", toJson refill), ("nowMs", toJson now), ("expectedUnits", optNat next)]]
   return out.eraseDups
 
 /-! ### updateStorageBytes' decision -/

@@ -118,7 +118,6 @@ export const limits = {
   checkUsageLimit: vi.fn(),
   recordUsage: vi.fn(),
 };
-let rateTokens = 0;
 let stubbed: Array<keyof typeof limits> = [];
 
 /** Runs a Rust function with the test's environment and clock, and its AWS calls against the
@@ -227,7 +226,7 @@ async function answerLambda(request: WireRequest): Promise<WireResponse> {
 async function answerLimits(operation: string, input: any): Promise<unknown> {
   const pk = String((input.Key ?? input.Item)?.pk ?? "");
   if (stubbed.includes("checkRateLimit") && pk.startsWith("RATE#")) {
-    return answerRateLimit(operation);
+    return operation === "GetItem" ? answerRateLimit() : {};
   }
   const allowance = stubbed.includes("checkUsageLimit")
     ? await answerUsageLimit(operation, pk, input)
@@ -238,10 +237,8 @@ async function answerLimits(operation: string, input: any): Promise<unknown> {
 }
 
 /** A bucket with tokens left, or an empty one when the test refuses the call. */
-async function answerRateLimit(operation: string): Promise<unknown> {
-  if (operation !== "GetItem") return { Attributes: { tokens: rateTokens } };
+async function answerRateLimit(): Promise<unknown> {
   const { allowed, remaining } = await limits.checkRateLimit();
-  rateTokens = remaining ?? 0;
 
   return {
     Item: {
