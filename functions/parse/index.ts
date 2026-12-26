@@ -9,10 +9,12 @@ import type {
   SQSBatchItemFailure,
   SQSBatchResponse,
   SQSEvent,
+  SQSRecord,
 } from "aws-lambda";
 import { XMLParser } from "fast-xml-parser";
 import { Unzip, UnzipInflate } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
+import { handler as chunkHandler } from "../chunk";
 import {
   ContentError,
   matchesImageSignature,
@@ -30,6 +32,10 @@ const MAX_PDF_PAGES = 2000;
 // No real text averages 16 characters per token, so longer text cannot fit the chunk cap.
 // Rejecting it here keeps a 50 MB text file from exhausting the chunk stage's memory.
 const MAX_CHARS_PER_TOKEN = 16;
+// A larger document chunks in its own invocation, with a full timeout to itself.
+const INLINE_CHUNK_LIMIT = 100;
+// The longest delay SQS allows, equal to the queue's visibility timeout.
+const CHUNK_RETRY_DELAY_SECONDS = 900;
 const IMAGE_MIME_TYPES = new Set([
   "image/gif",
   "image/jpeg",
@@ -79,8 +85,12 @@ type DocxContext = {
   mark: string;
 };
 
-/** Parse stage entry, called by the pipeline router with parse records. */
-export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
+/** Parse stage entry, called by the pipeline router with parse records. A record that is
+ * alone in its invocation also chunks a small document, which saves one queue wait. */
+export async function handler(
+  event: SQSEvent,
+  isOnlyRecord = false,
+): Promise<SQSBatchResponse> {
   const batchItemFailures: SQSBatchItemFailure[] = [];
 
   for (const record of event.Records) {
@@ -99,7 +109,12 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
       continue;
     }
     try {
-      await parseDocument(documentId, sourceKey, mimeType ?? "");
+      await parseDocument(
+        documentId,
+        sourceKey,
+        mimeType ?? "",
+        isOnlyRecord ? record : undefined,
+      );
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) {
         console.log(
@@ -158,31 +173,55 @@ async function extractPdfText(
     .filter((p) => p.text.length > 0);
 }
 
-/** Marks the document PARSED and queues its chunk stage message. */
+/** Marks the document PARSED, then chunks it here when given the record to run the chunk
+ * stage with, or queues its chunk stage message. */
 async function finishParsing(
   documentId: string,
   parsedKey: string,
   now: string,
+  inlineRecord: SQSRecord | undefined,
 ): Promise<void> {
   await setDocumentStatus(documentId, TableName, "PARSED", now, true);
+  const body = JSON.stringify({
+    stage: "chunk",
+    documentId: documentId,
+    parsedKey: parsedKey,
+  });
+  if (inlineRecord) {
+    // Parse retries do not count against the chunk stage, which starts at its first attempt.
+    const { batchItemFailures } = await chunkHandler({
+      Records: [
+        {
+          ...inlineRecord,
+          attributes: {
+            ...inlineRecord.attributes,
+            ApproximateReceiveCount: "1",
+          },
+          body: body,
+        },
+      ],
+    });
+    if (batchItemFailures.length === 0) return;
+  }
+
+  // After a failed inline run some embeds may be working on their rows. An early retry would
+  // overwrite those rows and bill them twice, so it waits as long as a redelivery does.
   await sqs.send(
     new SendMessageCommand({
       QueueUrl: PipelineQueueUrl,
-      MessageBody: JSON.stringify({
-        stage: "chunk",
-        documentId: documentId,
-        parsedKey: parsedKey,
-      }),
+      MessageBody: body,
+      ...(inlineRecord ? { DelaySeconds: CHUNK_RETRY_DELAY_SECONDS } : {}),
     }),
   );
 }
 
-/** Extracts pages or image metadata from the raw upload and queues chunking.
+/** Extracts pages or image metadata from the raw upload and hands it to chunking.
  * Uploads are limited to PDF, Word, Markdown, plain text and the image types. */
 async function parseDocument(
   documentId: string,
   sourceKey: string,
   mimeType: string,
+  record: SQSRecord | undefined,
 ): Promise<void> {
   const now = new Date().toISOString();
   await startStage(documentId, TableName, "PARSING", now);
@@ -219,7 +258,7 @@ async function parseDocument(
         ContentType: "application/json",
       }),
     );
-    await finishParsing(documentId, parsedKey, now);
+    await finishParsing(documentId, parsedKey, now, undefined);
     console.log(`[parse] OK: ${documentId} - image -> ${parsedKey}`);
     return;
   }
@@ -296,7 +335,11 @@ async function parseDocument(
     ),
   ]);
 
-  await finishParsing(documentId, parsedKey, now);
+  // One token per character overestimates nearly all text, so this keeps to small documents.
+  const overlapTokens = parseInt(process.env.CHUNK_OVERLAP_TOKENS ?? "100", 10);
+  const isSmall =
+    textLength <= INLINE_CHUNK_LIMIT * (maxTokens - overlapTokens);
+  await finishParsing(documentId, parsedKey, now, isSmall ? record : undefined);
 
   console.log(
     `[parse] OK: ${documentId} - ${pages.length} pages -> ${parsedKey}`,
