@@ -887,6 +887,75 @@ describe("frontend", () => {
     });
   });
 
+  describe("tag picker", () => {
+    it("lists a selected tag the tag list lacks, and unselects it whatever its case", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      for (const name of [
+        "Element",
+        "HTMLElement",
+        "MutationObserver",
+        "Node",
+        "NodeFilter",
+        "getComputedStyle",
+      ]) {
+        vi.stubGlobal(
+          name,
+          (window as unknown as Record<string, unknown>)[name],
+        );
+      }
+      vi.stubGlobal("requestAnimationFrame", (run: () => void) =>
+        setTimeout(run, 0),
+      );
+      vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+      const { act, createElement, useState } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { TagPicker } = await import("../web/src/components/TagPicker");
+      let selected: string[] = [];
+      function Picker() {
+        const [value, setValue] = useState(["gone", "invoice"]);
+        selected = value;
+        return createElement(TagPicker, {
+          colorOf: () => "gray",
+          onChange: setValue,
+          onCreate: async (name: string) => ({ color: "gray", name: name }),
+          onDeleteTag: async () => {},
+          onRecolor: async () => {},
+          tags: [{ color: "blue", name: "Invoice" }],
+          value: value,
+        });
+      }
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const options = (): HTMLElement[] => [
+        ...document.querySelectorAll<HTMLElement>("[role=option]"),
+      ];
+
+      try {
+        await act(async () => root.render(createElement(Picker)));
+        await act(async () =>
+          document
+            .querySelector<HTMLElement>("[aria-label='Edit tags']")
+            ?.click(),
+        );
+        expect(options().map((option) => option.textContent)).toEqual([
+          "Invoice",
+          "gone",
+        ]);
+
+        await act(async () => options()[0].click());
+        expect(selected).toEqual(["gone"]);
+        await act(async () => options()[1].click());
+        expect(selected).toEqual([]);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   describe("analytics", () => {
     beforeEach(() => {
       fakePostHog.calls.length = 0;
