@@ -86,12 +86,16 @@ function PdfPage({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let closed = false;
+    // Counts what the observer reports, so a page read for an older report never draws.
+    let turn = 0;
     let render: RenderTask | undefined;
     const observer = new IntersectionObserver(
-      ([entry]) => {
+      (entries) => {
+        turn += 1;
+        const current = turn;
         render?.cancel();
-        if (!entry?.isIntersecting) {
+        // A busy browser reports several crossings at once; only the last one still holds.
+        if (!entries.at(-1)?.isIntersecting) {
           canvas.width = 0;
           canvas.height = 0;
           return;
@@ -99,7 +103,7 @@ function PdfPage({
         pdf
           .getPage(number)
           .then((page) => {
-            if (closed) return undefined;
+            if (current !== turn) return undefined;
             const base = page.getViewport({ scale: 1 });
             const viewport = page.getViewport({
               scale:
@@ -123,7 +127,7 @@ function PdfPage({
     );
     observer.observe(canvas);
     return () => {
-      closed = true;
+      turn += 1;
       observer.disconnect();
       render?.cancel();
     };
