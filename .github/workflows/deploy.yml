@@ -170,15 +170,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # A PR checks out its merge commit; the parent is what it is compared to.
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The proofs read only proofs/, so a PR that leaves it and this workflow alone skips them.
+      # Pushes to main always run them, since the deploy waits on this job.
+      - id: scope
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- . ../.github/workflows/deploy.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing under proofs/ changed, so the proofs were skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.elan
             proofs/.lake
           key: lean-${{ hashFiles('proofs/lean-toolchain') }}-${{ hashFiles('proofs/**/*.lean', 'proofs/lakefile.toml') }}
           restore-keys: lean-${{ hashFiles('proofs/lean-toolchain') }}-
-      - name: Install elan
+      - if: steps.scope.outputs.run == 'true'
+        name: Install elan
         run: |
           if [ ! -x "$HOME/.elan/bin/elan" ]; then
             curl -fsSL -o /tmp/elan.tar.gz "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
@@ -188,16 +202,21 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       # Words that let a proof skip the kernel or run untrusted code are banned outright.
-      - run: "! grep -RnwE 'sorry|admit|axiom|native_decide|implemented_by|extern|unsafe' Proofs Proofs.lean Vectors.lean"
-      - run: "! grep -RnE '[+]native|ofReduceBool|trustCompiler' Proofs Proofs.lean Vectors.lean"
+      - if: steps.scope.outputs.run == 'true'
+        run: "! grep -RnwE 'sorry|admit|axiom|native_decide|implemented_by|extern|unsafe' Proofs Proofs.lean Vectors.lean"
+      - if: steps.scope.outputs.run == 'true'
+        run: "! grep -RnE '[+]native|ofReduceBool|trustCompiler' Proofs Proofs.lean Vectors.lean"
       # The Audit target fails on any axiom beyond propext, Classical.choice and Quot.sound,
       # and any warning fails the job.
-      - run: |
+      - if: steps.scope.outputs.run == 'true'
+        run: |
           set -o pipefail
           lake build 2>&1 | tee /tmp/lake.log
-      - run: '! grep -E "warning|declaration uses ''sorry''" /tmp/lake.log'
+      - if: steps.scope.outputs.run == 'true'
+        run: '! grep -E "warning|declaration uses ''sorry''" /tmp/lake.log'
       # The Rust is tested against these vectors, so they must match the models.
-      - run: lake exe vectors && test -z "$(git status --porcelain -- vectors)"
+      - if: steps.scope.outputs.run == 'true'
+        run: lake exe vectors && test -z "$(git status --porcelain -- vectors)"
 
   kani:
     name: Kani
