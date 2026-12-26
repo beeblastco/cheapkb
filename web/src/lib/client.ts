@@ -851,6 +851,8 @@ function keepsLocal(
   updatedAt: number,
 ): boolean {
   if (!covered) return true;
+  // The API gives every listed row a chunkCount, so this one was listed and is now deleted.
+  if (document.chunkCount !== undefined) return false;
   const maxAge =
     document.status === "FAILED"
       ? FAILED_DOCUMENT_MAX_AGE_MS
