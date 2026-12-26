@@ -51,7 +51,6 @@ type Row = {
   calls: string;
 };
 
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 await startServices();
 let failed = false;
 try {
@@ -93,6 +92,11 @@ async function measureFunctions(
     turn += 1;
     return turn;
   };
+  // Close to the most a request can carry: Lambda takes 6 MB and the MCP server 4 MB.
+  const [image, mcpImage] = [4_000_000, 3_000_000].map(
+    (bytes) => `data:image/png;base64,${png(bytes, 20).toString("base64")}`,
+  );
+  // Named after the function a case measures, plus what is special about the call.
   const cases: Record<string, () => Promise<unknown>> = {
     authorizer: async () => {
       cloud.clearVerdicts();
@@ -161,7 +165,15 @@ async function measureFunctions(
           query: "how does the pipeline queue retry failed documents",
         }),
       ),
+    "query image": () =>
+      ok(cloud.request("POST", "/query", token, { image: image })),
+    "mcp image": () =>
+      ok(mcpCall(cloud, mcpKey, "search", { image: mcpImage })),
     sweeper: () => cloud.invoke("sweeper", {}),
+    "cleanup-adapter": async () => {
+      await control("/delete-file", { documentId: ids.pop() });
+      await cloud.settle();
+    },
     "admin-delete": async () => {
       const id = ids.pop()!;
       await ok(cloud.request("DELETE", `/documents/${id}`, token));
@@ -169,8 +181,10 @@ async function measureFunctions(
   };
 
   const rows: Row[] = [];
-  for (const [name, run] of Object.entries(cases)) {
-    if (only && !only.includes(name)) continue;
+  for (const [label, run] of Object.entries(cases)) {
+    if (only && !only.includes(label)) continue;
+    const [name] = label.split(" ");
+    const deletes = label === "admin-delete" || label === "cleanup-adapter";
     const cold: Trace[] = [];
     // Warm one environment for every function the case also touches, such as the authorizer.
     await run();
@@ -183,16 +197,16 @@ async function measureFunctions(
     }
     const warm: Trace[] = [];
     // The first warm calls still compile code, so they are not counted.
-    const settleRuns = name === "admin-delete" ? 0 : 5;
-    const runs = name === "admin-delete" || name === "sweeper" ? 5 : warmRuns;
+    const settleRuns = deletes ? 0 : 5;
+    const runs = deletes || name === "sweeper" ? 5 : warmRuns;
     for (let i = 0; i < settleRuns + runs; i += 1) {
       await run();
       if (i >= settleRuns) warm.push(lastTrace(cloud, name));
       await tidy();
     }
-    const row = summarize(name, cold, warm, cloud);
+    const row = { ...summarize(name, cold, warm, cloud), name: label };
     rows.push(row);
-    console.error(`${name}: init ${row.initMs} warm ${row.warmMs}`);
+    console.error(`${label}: init ${row.initMs} warm ${row.warmMs}`);
   }
 
   return rows;

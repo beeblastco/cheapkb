@@ -14,7 +14,7 @@ node bench/measure.ts rust --out /tmp/rust.json
 ```
 
 - `e2e.ts` runs every flow in `flows.ts` on both versions and prints each response, table row, stored object or queue message that differs. `BENCH_FLOWS=auth,search` runs only some flows.
-- `measure.ts` takes `--only query,upload|journeys|heavy`, `--skip-journeys`, `--cold N`, `--warm N`, `--memory pipeline=512` and `--scale N` for the assumed service latency.
+- `measure.ts` takes `--only "query,query image"`, `--only journeys` or `--only heavy`, `--skip-journeys`, `--cold N`, `--warm N`, `--memory pipeline=512` and `--scale N` for the assumed service latency.
 - `BENCH_SLOT=1` moves every port, so a second run can work beside the first.
 
 `setup.sh` prepares `/root/lab` (or `BENCH_LAB`): the Lambda Node.js 22 image, DynamoDB Local, a local certificate authority and the bundled TypeScript functions.
