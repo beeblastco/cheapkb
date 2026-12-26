@@ -347,11 +347,17 @@ export default function App(): React.JSX.Element {
     refreshUsage();
   }, [refreshUsage]);
 
-  // Polls while anything is in flight, skipping hidden tabs.
+  // Polls while anything is in flight, skipping hidden tabs. One poll runs at a time, since a
+  // newer request discards the older response and slow ones would never show.
   useEffect(() => {
     if (!hasInflight) return;
+    let running = false;
     function poll(): void {
-      if (!window.document.hidden) loadDocuments(false);
+      if (running || window.document.hidden) return;
+      running = true;
+      loadDocuments(false).finally(() => {
+        running = false;
+      });
     }
     const timer = window.setInterval(poll, POLL_MS);
     return () => window.clearInterval(timer);
