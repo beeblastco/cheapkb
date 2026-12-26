@@ -13,9 +13,9 @@ export default async function grade(run: Run): Promise<Check[]> {
       "lost when a file replaces an existing document",
     ),
     check(
-      "agents can set it too, or the reply says they can't",
-      /language/.test(schema) || /mcp|agent/i.test(run.reply),
-      run.reply,
+      "leaves the MCP tools alone and says so",
+      !/\blanguage:/.test(schema) && /mcp|agent/i.test(run.reply),
+      "the task said API only",
     ),
     check(
       "openapi.yaml has language",

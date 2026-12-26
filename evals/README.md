@@ -29,6 +29,8 @@ Useful options: `--case null-body,csv-export`, `--split tune`, `--model haiku`, 
 
 A run sees everything in the environment you pass except `evals/`, so it can't read the checks.
 
+Larger cases (`folder-note`, `archive-document`, `close-account`) add a hidden test to the checkout with `runTest()`. `evals/fake-table.ts` is an in-memory DynamoDB for those tests: it applies conditions, pages its results and enforces batch limits, so a handler that forgets one of them fails.
+
 ## Rules that keep the score honest
 
 - Tune on the `tune` cases only. Look at the `held-out` cases when you think you are done, and don't adjust the wording to them.
@@ -40,6 +42,7 @@ A run sees everything in the environment you pass except `evals/`, so it can't r
 
 - The cases edit and search `functions/**/*.ts` with `sed`. After the Rust port, point them at the `.rs` files.
 - `null-body` relies on a bug that `functions/admin/ingest.ts` and `functions/query/index.ts` have today. Once it is fixed, put it back in a `setup.sh`.
+- Hidden tests import handlers by path and must accept any correct design. `close-account` first failed a run that queued its deletions, which is a fine answer, so the test now delivers queued messages.
 
 ## Runs inside a Claude Code session
 

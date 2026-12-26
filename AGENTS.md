@@ -48,7 +48,8 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 
 Agents keep losing time to these. `evals/` measures them, so change this list and rerun it there.
 
-- One Bash call returns about 30 KB and drops the rest without failing. Print one file per call, never a glob or a list of files, and check `wc -c` before a `cat` or a wide `grep`. `functions/utils.ts`, `functions/mcp/index.ts`, `sst.config.ts`, `docs/ARCHITECTURE.md`, `docs/openapi.yaml` and several tests are too big for one call: search them, or read them in ranges with `sed -n '1,400p'`.
+- One Bash call returns about 30 KB in total and drops the rest without failing. Print one file per call, never a glob or a list of files, and check `wc -c` before a `cat` or a wide `grep`. `functions/utils.ts`, `functions/mcp/index.ts`, `sst.config.ts`, `docs/openapi.yaml`, `DocumentsCard.tsx` and several tests are too big for one call: search them, or read them in ranges with `sed -n '1,400p'`.
+- `docs/ARCHITECTURE.md` has lines of up to 3 KB, so a range of 40 lines already overflows. Find the lines with `grep -n <word> docs/ARCHITECTURE.md | cut -c1-200`, then print at most 8 of them, in a call of their own. The Markdown files have long lines too, so pipe any `grep` over `docs/` through `cut -c1-300`.
 - A pipe hides the exit status, so `bun run check | tail` always looks green, and so does `$?` after it. Run `bun run check > check.log 2>&1; echo $?`, then read the log (git ignores it, and `/tmp` is shared with other checkouts). Commit or push only after you saw a 0. Save one full test run the same way and search the log, instead of running the suite again to see more of it.
 - Never print a secret. For `.env`, compare names only (`grep -oE '^[A-Z_0-9]+=' .env`), and pass `--redact` to gitleaks, whose report files hold the values too.
 - Before you delete a remote branch, run `git fetch --prune` and `git ls-remote --heads origin`, and delete only what is still there. Merged branches are usually gone already.
@@ -58,7 +59,8 @@ Agents keep losing time to these. `evals/` measures them, so change this list an
 ## Changing behaviour
 
 - When you fix a bug, search the sibling handlers for the same mistake. Fix it there too, or name each place in your reply.
-- An input limit lives in three places: the handler, the tool schema in `functions/mcp/index.ts` and `docs/openapi.yaml`. Change all three.
+- An input limit lives in up to three places: the handler, the tool schema in `functions/mcp/index.ts` and `docs/openapi.yaml`. When you change a limit, change it everywhere it already is.
+- A new field goes only where the task asks. "API only" means the handler and `docs/openapi.yaml`, so leave the MCP tools alone and say in your reply that agents can't use it yet.
 
 ## Checks and automation
 

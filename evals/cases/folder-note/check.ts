@@ -108,10 +108,10 @@ export default async function grade(run: Run): Promise<Check[]> {
       result.output.slice(-1500),
     ),
     check(
-      "agents can set it too, or the reply says they can't",
-      /note/.test(read(run.dir, "functions/mcp/index.ts")) ||
+      "leaves the MCP tools alone and says so",
+      !/\bnote\b/.test(read(run.dir, "functions/mcp/index.ts")) &&
         /mcp|agent/i.test(run.reply),
-      run.reply,
+      "the task said API only",
     ),
     check("passes the full check", green.pass, green.output.slice(-400)),
   ];
