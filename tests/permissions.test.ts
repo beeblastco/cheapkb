@@ -1,57 +1,65 @@
-import { readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// The IAM action each AWS call needs, checked per function but not per resource. TransactWrite
-// and DeleteObject also need the per-item and per-version actions, read from the request.
-const COMMAND_ACTIONS: Record<string, string> = {
-  BatchWriteCommand: "dynamodb:BatchWriteItem",
-  DeleteCommand: "dynamodb:DeleteItem",
-  DeleteMessageCommand: "sqs:DeleteMessage",
-  DeleteObjectCommand: "s3:DeleteObject",
-  DeleteObjectsCommand: "s3:DeleteObject",
-  DeleteVectorsCommand: "s3vectors:DeleteVectors",
-  GetCommand: "dynamodb:GetItem",
-  GetObjectCommand: "s3:GetObject",
-  GetVectorsCommand: "s3vectors:GetVectors",
-  HeadObjectCommand: "s3:GetObject",
-  InvokeCommand: "lambda:InvokeFunction",
-  InvokeModelCommand: "bedrock:InvokeModel",
-  ListObjectVersionsCommand: "s3:ListBucketVersions",
-  PutCommand: "dynamodb:PutItem",
-  PutObjectCommand: "s3:PutObject",
-  PutVectorsCommand: "s3vectors:PutVectors",
-  QueryCommand: "dynamodb:Query",
-  QueryVectorsCommand: "s3vectors:QueryVectors",
-  ReceiveMessageCommand: "sqs:ReceiveMessage",
-  SendMessageBatchCommand: "sqs:SendMessage",
-  SendMessageCommand: "sqs:SendMessage",
-  TransactWriteCommand: "dynamodb:TransactWriteItems",
-  UpdateCommand: "dynamodb:UpdateItem",
+type RustFunction = { body: string; file: string; imports: string };
+
+// The IAM actions each AWS SDK builder needs, checked per function but not per resource.
+const CALL_ACTIONS: Record<string, string[]> = {
+  "ConditionCheck::builder": ["dynamodb:ConditionCheckItem"],
+  "Delete::builder": ["dynamodb:DeleteItem"],
+  "Put::builder": ["dynamodb:PutItem"],
+  "Update::builder": ["dynamodb:UpdateItem"],
+  ".batch_get_item": ["dynamodb:BatchGetItem"],
+  ".batch_write_item": ["dynamodb:BatchWriteItem"],
+  ".delete_item": ["dynamodb:DeleteItem"],
+  ".delete_message": ["sqs:DeleteMessage"],
+  ".delete_object": ["s3:DeleteObject"],
+  ".delete_objects": ["s3:DeleteObject"],
+  ".delete_vectors": ["s3vectors:DeleteVectors"],
+  ".get_item": ["dynamodb:GetItem"],
+  ".get_object": ["s3:GetObject"],
+  ".get_vectors": ["s3vectors:GetVectors"],
+  ".head_object": ["s3:GetObject"],
+  ".invoke": ["lambda:InvokeFunction"],
+  ".invoke_model": ["bedrock:InvokeModel"],
+  ".list_object_versions": ["s3:ListBucketVersions"],
+  ".put_item": ["dynamodb:PutItem"],
+  ".put_object": ["s3:PutObject"],
+  ".put_vectors": ["s3vectors:PutVectors"],
+  ".query": ["dynamodb:Query"],
+  ".query_vectors": ["s3vectors:QueryVectors"],
+  ".receive_message": ["sqs:ReceiveMessage"],
+  ".send_message": ["sqs:SendMessage"],
+  ".send_message_batch": ["sqs:SendMessage"],
+  ".transact_write_items": ["dynamodb:TransactWriteItems"],
+  ".update_item": ["dynamodb:UpdateItem"],
 };
-const TRANSACT_ITEM_ACTIONS: Record<string, string> = {
-  ConditionCheck: "dynamodb:ConditionCheckItem",
-  Delete: "dynamodb:DeleteItem",
-  Put: "dynamodb:PutItem",
-  Update: "dynamodb:UpdateItem",
-};
-const UTILS = "functions/utils.ts";
-// Calls the code can't reach: query records usage without an operationId, so it never
-// takes recordUsage's transaction branch.
+// Calls the code can't reach: query records usage without an operation id, so it never takes
+// record_usage's transaction branch, and only the MCP Lambda searches or lists with a folder key.
 const UNREACHABLE: Record<string, string[]> = {
-  "functions/query/index": ["dynamodb:TransactWriteItems"],
+  "admin-list": ["dynamodb:BatchGetItem"],
+  query: ["dynamodb:BatchGetItem", "dynamodb:TransactWriteItems"],
 };
 
 describe("Lambda IAM permissions", () => {
   it("grants every AWS action a handler's code can call", () => {
     const config = read("sst.config.ts");
-    const handlers = [
-      ...config.matchAll(/handler: "\.\/(functions\/[^"]+)\.handler"/g),
-    ];
-    expect(handlers.length).toBeGreaterThan(15);
-    for (const [index, match] of handlers.entries()) {
-      // A function's permissions follow its handler and end before the next handler.
-      const block = config.slice(match.index, handlers[index + 1]?.index);
+    const functions = readFunctions();
+    const handlers = new Map(
+      [
+        ...read("functions/lib.rs").matchAll(
+          /"([\w-]+)" => ([\w:]+)\(event\)/g,
+        ),
+      ].map(([, name, path]) => [name, path]),
+    );
+    const deployed = [...config.matchAll(/CHEAPKB_FUNCTION: "([\w-]+)"/g)];
+    expect(deployed.map(([, name]) => name).sort()).toEqual(
+      [...handlers.keys()].sort(),
+    );
+
+    for (const [index, { 1: name, index: start }] of deployed.entries()) {
+      // A function's permissions follow its environment and end before the next one.
+      const block = config.slice(start, deployed[index + 1]?.index);
       const granted = new Set(
         [...block.matchAll(/"([a-z0-9]+:[A-Za-z]+)"/g)].map(
           ([, action]) => action,
@@ -61,74 +69,59 @@ describe("Lambda IAM permissions", () => {
       if (block.includes("embeddingInvocationPermission")) {
         granted.add("bedrock:InvokeModel");
       }
-      const missing = [...neededActions(resolve(`${match[1]}.ts`))].filter(
+      const missing = neededActions(
+        functions,
+        resolve(functions, handlers.get(name)!, "functions/lib.rs")!,
+      ).filter(
         (action) =>
-          !granted.has(action) && !UNREACHABLE[match[1]]?.includes(action),
+          !granted.has(action) && !UNREACHABLE[name]?.includes(action),
       );
-      expect(missing, `${match[1]} lacks IAM actions`).toEqual([]);
+      expect(missing, `${name} lacks IAM actions`).toEqual([]);
     }
+  });
+
+  it("follows calls through modules to the AWS actions they need", () => {
+    const functions = readFunctions();
+    const actionsOf = (path: string): string[] =>
+      neededActions(functions, resolve(functions, path, "functions/lib.rs")!);
+
+    expect(actionsOf("tags::list::handler")).toEqual(["dynamodb:Query"]);
+    expect(actionsOf("admin::upload::handler")).toContain("s3:PutObject");
+    expect(actionsOf("mcp::handler")).toEqual(
+      expect.arrayContaining(actionsOf("admin::reset::handler")),
+    );
+    expect(actionsOf("s3::cleanup_adapter::handler")).toContain(
+      "s3:DeleteObjectVersion",
+    );
   });
 });
 
-/** Collects the actions of every command in a handler and the modules it imports. Only
- * the utils functions a module imports count, with the utils functions those call. */
-function neededActions(entry: string): Set<string> {
+/** Collects the IAM actions of a function and every function it names, across modules. */
+function neededActions(
+  functions: Map<string, RustFunction>,
+  entry: string,
+): string[] {
   const actions = new Set<string>();
-  const seenFiles = new Set<string>();
-  const seenUtils = new Set<string>();
-  const utilBodies = splitFunctions(read(UTILS));
-  const files = [entry];
-
-  while (files.length > 0) {
-    const file = files.pop()!;
-    if (seenFiles.has(file)) continue;
-    seenFiles.add(file);
-    const source = read(file);
-    addActions(source, actions);
-    for (const [, names, from] of source.matchAll(
-      /import\s*{([^}]*)}\s*from\s*"(\.[^"]+)"/g,
+  const seen = new Set([entry]);
+  for (const id of seen) {
+    const { body, file, imports } = functions.get(id)!;
+    for (const [, call] of body.matchAll(
+      /(\.\w+|\b(?:ConditionCheck|Delete|Put|Update)::builder)\(\)/g,
     )) {
-      const target = resolve(join(dirname(file), from));
-      if (target === UTILS) {
-        const queue = names.split(",").map((name) => name.trim());
-        while (queue.length > 0) {
-          const name = queue.pop()!;
-          const body = utilBodies.get(name);
-          if (!body || seenUtils.has(name)) continue;
-          seenUtils.add(name);
-          addActions(body, actions);
-          for (const other of utilBodies.keys()) {
-            if (new RegExp(`\\b${other}\\(`).test(body)) queue.push(other);
-          }
-        }
-      } else if (
-        target.startsWith("functions/") &&
-        !target.endsWith("types.ts")
-      ) {
-        files.push(target);
-      }
+      for (const action of CALL_ACTIONS[call] ?? []) actions.add(action);
+    }
+    if (/\.delete_objects?\(\)/.test(body) && body.includes("version_id")) {
+      actions.add("s3:DeleteObjectVersion");
+    }
+    // An upload form is signed with the function's own credentials.
+    if (body.includes("aws4_request")) actions.add("s3:PutObject");
+    for (const [, name] of body.matchAll(/\b([a-z]\w*(?:::\w+)*)\(/g)) {
+      const target = resolve(functions, name, file, imports);
+      if (target) seen.add(target);
     }
   }
 
-  return actions;
-}
-
-function addActions(source: string, actions: Set<string>): void {
-  for (const [, command] of source.matchAll(/new (\w+Command)\(/g)) {
-    if (COMMAND_ACTIONS[command]) actions.add(COMMAND_ACTIONS[command]);
-  }
-  // A presigned POST is signed with the function's own credentials.
-  if (source.includes("createPresignedPost(")) actions.add("s3:PutObject");
-  if (source.includes("new TransactWriteCommand(")) {
-    for (const [, kind] of source.matchAll(
-      /\b(ConditionCheck|Delete|Put|Update): \{/g,
-    )) {
-      actions.add(TRANSACT_ITEM_ACTIONS[kind]);
-    }
-  }
-  if (/new DeleteObjectCommand\(\{[^}]*VersionId/.test(source)) {
-    actions.add("s3:DeleteObjectVersion");
-  }
+  return [...actions].sort();
 }
 
 function read(file: string): string {
@@ -137,25 +130,52 @@ function read(file: string): string {
   });
 }
 
-/** Maps a relative import to its file: `../utils` to functions/utils.ts, `../chunk` to its index. */
-function resolve(path: string): string {
-  const file = normalize(path).replace(/\.ts$/, "");
-  try {
-    read(`${file}.ts`);
-    return `${file}.ts`;
-  } catch {
-    return `${file}/index.ts`;
+/** Every function of the backend crate, by its file and name. */
+function readFunctions(): Map<string, RustFunction> {
+  const functions = new Map<string, RustFunction>();
+  const files = readdirSync(new URL("../functions", import.meta.url), {
+    recursive: true,
+    encoding: "utf8",
+  }).filter(
+    (file) =>
+      file.endsWith(".rs") && !/^(?:target|logic|documents)\//.test(file),
+  );
+  for (const file of files) {
+    const source = read(`functions/${file}`);
+    const starts = [...source.matchAll(/^(?:pub )?(?:async )?fn (\w+)/gm)];
+    const imports = [...source.matchAll(/^use [^;]+;/gm)].join("\n");
+    for (const [index, { 1: name, index: start }] of starts.entries()) {
+      functions.set(`functions/${file}#${name}`, {
+        body: source.slice(start, starts[index + 1]?.index),
+        file: `functions/${file}`,
+        imports: imports,
+      });
+    }
   }
+
+  return functions;
 }
 
-function splitFunctions(source: string): Map<string, string> {
-  const bodies = new Map<string, string>();
-  const starts = [
-    ...source.matchAll(/^(?:export )?(?:async )?function (\w+)/gm),
-  ];
-  for (const [index, match] of starts.entries()) {
-    bodies.set(match[1], source.slice(match.index, starts[index + 1]?.index));
+/** Finds the function a path in a file names: its own, a module's or an imported one. */
+function resolve(
+  functions: Map<string, RustFunction>,
+  path: string,
+  file: string,
+  imports = "",
+): string | undefined {
+  const parts = path.replace("move_document", "move").split("::");
+  const name = parts.pop()!;
+  if (parts.length === 0) {
+    if (functions.has(`${file}#${name}`)) return `${file}#${name}`;
+    if (!new RegExp(`\\b${name}\\b`).test(imports)) return undefined;
+    return [...functions.keys()].find((id) => id.endsWith(`#${name}`));
   }
+  const directory = file.slice(0, file.lastIndexOf("/"));
 
-  return bodies;
+  return [directory, "functions"]
+    .flatMap((base) => [
+      `${base}/${parts.join("/")}.rs#${name}`,
+      `${base}/${parts.join("/")}/mod.rs#${name}`,
+    ])
+    .find((id) => functions.has(id));
 }

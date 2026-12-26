@@ -316,6 +316,14 @@ export default $config({
       },
     });
 
+    // Every Lambda runs the one binary functions/Cargo.toml builds; CHEAPKB_FUNCTION in its
+    // environment picks the handler. Rust starts fast on the cheaper arm64 CPUs.
+    const rustFunction = {
+      architecture: "arm64",
+      handler: "./functions.cheapkb",
+      runtime: "rust",
+    } as const;
+
     const baseEnv = {
       TABLE_NAME: table.name,
       PLANS_TABLE_NAME: plansTable.name,
@@ -446,12 +454,11 @@ export default $config({
     });
 
     const uploadFn = new sst.aws.Function("Upload", {
-      handler: "./functions/admin/upload.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Generate presigned upload URL and create document record",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "upload" },
       permissions: [
         {
           actions: [
@@ -484,12 +491,11 @@ export default $config({
     });
 
     const ingestFn = new sst.aws.Function("IngestFn", {
-      handler: "./functions/admin/ingest.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Report a document's ingest status",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "ingest" },
       permissions: [{ actions: ["dynamodb:GetItem"], resources: [table.arn] }],
       transform: {
         function: (a) => {
@@ -500,8 +506,7 @@ export default $config({
 
     pipelineQueue.subscribe(
       {
-        handler: "./functions/pipeline/index.handler",
-        runtime: "nodejs22.x",
+        ...rustFunction,
         timeout: "300 seconds",
         // Measured peaks: ~570 MB embedding ten 5 MB images, ~470 MB parsing and
         // chunking a 2,000-page PDF, so 1 GB keeps about 1.8x headroom.
@@ -509,6 +514,7 @@ export default $config({
         description:
           "Route pipeline messages to the parse, chunk, embed and move stages",
         environment: {
+          CHEAPKB_FUNCTION: "pipeline",
           ...embedEnv,
           VECTOR_BATCH: process.env.VECTOR_BATCH!,
           EMBED_BATCH: process.env.EMBED_BATCH!,
@@ -573,12 +579,11 @@ export default $config({
       },
     );
     const queryFn = new sst.aws.Function("Query", {
-      handler: "./functions/query/index.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Vector similarity search with metadata filters",
-      environment: embedEnv,
+      environment: { ...embedEnv, CHEAPKB_FUNCTION: "query" },
       permissions: [
         // Only legacy vectors point at a chunk object; new ones carry their text.
         {
@@ -612,12 +617,11 @@ export default $config({
     });
 
     const adminListFn = new sst.aws.Function("AdminList", {
-      handler: "./functions/admin/list.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "List all documents with status and metadata",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-list" },
       permissions: [
         {
           actions: ["dynamodb:Query"],
@@ -632,13 +636,12 @@ export default $config({
     });
 
     const adminGetFn = new sst.aws.Function("AdminGet", {
-      handler: "./functions/admin/get.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description:
         "Get a single document with its chunk details and a file preview link",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-get" },
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:Query"],
@@ -662,12 +665,11 @@ export default $config({
     });
 
     const adminReindexFn = new sst.aws.Function("AdminReindex", {
-      handler: "./functions/admin/reindex.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
       description: "Restart a failed document from its failed pipeline step",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-reindex" },
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
@@ -696,13 +698,12 @@ export default $config({
     });
 
     const adminDeleteFn = new sst.aws.Function("AdminDelete", {
-      handler: "./functions/admin/delete.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
       description:
         "Delete a document and all derived data (vectors, parsed, legacy chunk objects, source)",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-delete" },
       permissions: [
         {
           actions: [
@@ -740,13 +741,12 @@ export default $config({
     });
 
     const adminUpdateFn = new sst.aws.Function("AdminUpdate", {
-      handler: "./functions/admin/update.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "60 seconds",
       memory: "256 MB",
       description:
         "Update document title, tags and folder in metadata and vectors",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-update" },
       permissions: [
         {
           actions: [
@@ -789,12 +789,11 @@ export default $config({
     });
 
     const tagsListFn = new sst.aws.Function("TagsList", {
-      handler: "./functions/tags/list.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "List per-user tags",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-list" },
       permissions: [
         {
           actions: ["dynamodb:Query"],
@@ -809,12 +808,11 @@ export default $config({
     });
 
     const tagsCreateFn = new sst.aws.Function("TagsCreate", {
-      handler: "./functions/tags/create.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Create a per-user tag",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-create" },
       permissions: [
         {
           actions: [
@@ -835,12 +833,11 @@ export default $config({
     });
 
     const tagsUpdateFn = new sst.aws.Function("TagsUpdate", {
-      handler: "./functions/tags/update.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Update a per-user tag color",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-update" },
       permissions: [
         {
           actions: ["dynamodb:UpdateItem"],
@@ -855,12 +852,11 @@ export default $config({
     });
 
     const tagsDeleteFn = new sst.aws.Function("TagsDelete", {
-      handler: "./functions/tags/delete.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Delete a per-user tag",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-delete" },
       permissions: [
         {
           actions: ["dynamodb:DeleteItem"],
@@ -875,12 +871,11 @@ export default $config({
     });
 
     const billingFn = new sst.aws.Function("Billing", {
-      handler: "./functions/admin/usage.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Return current account usage and billing summary",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "billing" },
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
@@ -899,12 +894,11 @@ export default $config({
     });
 
     const billingAccountFn = new sst.aws.Function("BillingAccount", {
-      handler: "./functions/admin/account.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "Return current account profile and plan",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "billing-account" },
       permissions: [
         {
           actions: ["dynamodb:GetItem"],
@@ -923,12 +917,11 @@ export default $config({
     });
 
     const accountResetFn = new sst.aws.Function("AccountReset", {
-      handler: "./functions/admin/reset.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Delete every document, folder and tag the caller owns",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "account-reset" },
       permissions: [
         {
           actions: ["dynamodb:Query"],
@@ -968,12 +961,11 @@ export default $config({
     });
 
     const adminFoldersFn = new sst.aws.Function("AdminFolders", {
-      handler: "./functions/admin/folders.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Create, move, rename or delete a folder of documents",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-folders" },
       permissions: [
         {
           actions: [
@@ -1013,12 +1005,11 @@ export default $config({
     });
 
     const mcpKeyFn = new sst.aws.Function("McpKey", {
-      handler: "./functions/mcp/key.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description: "List, create or revoke the caller's MCP keys",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "mcp-key" },
       permissions: [
         {
           actions: [
@@ -1037,13 +1028,12 @@ export default $config({
     });
 
     const sessionFn = new sst.aws.Function("Session", {
-      handler: "./functions/admin/session.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description:
         "Start a 30-day session from a Shoo sign-in, or end sessions",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "session" },
       permissions: [
         {
           actions: [
@@ -1071,13 +1061,12 @@ export default $config({
 
     // Runs the handler behind each MCP tool in process, so it needs their permissions.
     const mcpFn = new sst.aws.Function("Mcp", {
-      handler: "./functions/mcp/index.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       // Matches AdminUpdate: a large retag outlives the 30 s API wait and must finish its cleanup.
       timeout: "60 seconds",
       memory: "256 MB",
       description: "Stateless MCP 2026-07-28 server for agents",
-      environment: embedEnv,
+      environment: { ...embedEnv, CHEAPKB_FUNCTION: "mcp" },
       permissions: [
         // delete_document removes every object and version under the document, as AdminDelete does.
         {
@@ -1142,13 +1131,12 @@ export default $config({
     });
 
     const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
-      handler: "./functions/s3/ingest-adapter.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "60 seconds",
       memory: "256 MB",
       description:
         "Finalize uploads, clean replaced data, and queue document ingestion",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "ingest-adapter" },
       permissions: [
         {
           actions: [
@@ -1196,13 +1184,12 @@ export default $config({
     });
 
     const cleanupAdapterFn = new sst.aws.Function("CleanupAdapter", {
-      handler: "./functions/s3/cleanup-adapter.handler",
-      runtime: "nodejs22.x",
+      ...rustFunction,
       timeout: "300 seconds",
       memory: "512 MB",
       description:
         "Delete all derived data when a source file is removed from S3",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "cleanup-adapter" },
       permissions: [
         {
           actions: [
@@ -1265,12 +1252,12 @@ export default $config({
     new sst.aws.CronV2("Sweeper", {
       schedule: "rate(1 hour)",
       function: {
-        handler: "./functions/sweeper/index.handler",
-        runtime: "nodejs22.x",
+        ...rustFunction,
         timeout: "300 seconds",
         memory: "128 MB",
         description: "Retry or fail work left in the dead-letter queues",
         environment: {
+          CHEAPKB_FUNCTION: "sweeper",
           ...baseEnv,
           PIPELINE_DLQ_URL: pipelineDlq.url,
           ADAPTER_DLQ_URL: adapterDlq.url,
@@ -1309,12 +1296,12 @@ export default $config({
       name: "shoo",
       lambda: {
         function: {
-          handler: "./functions/authorizer/index.handler",
-          runtime: "nodejs22.x",
+          ...rustFunction,
           timeout: "10 seconds",
           memory: "128 MB",
           description: "Verify session tokens and Shoo ID tokens for the API",
           environment: {
+            CHEAPKB_FUNCTION: "authorizer",
             ACCOUNTS_TABLE_NAME: accountsTable.name,
             APP_ORIGIN: baseEnv.APP_ORIGIN,
             DEPLOYMENT_STAGE: STAGE,

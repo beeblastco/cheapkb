@@ -17,7 +17,7 @@ vi.hoisted(() => {
   process.env.AWS_SECRET_ACCESS_KEY = "test-secret";
 });
 
-import type { Document } from "../functions/types";
+import type { Document } from "../web/src/lib/types";
 import { apiEvent } from "./helpers/events";
 import { rustHandler } from "./helpers/rust";
 

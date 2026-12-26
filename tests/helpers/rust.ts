@@ -640,7 +640,7 @@ function unmarshall(item: Record<string, any>): Record<string, unknown> {
   );
 }
 
-function xml(fields: Record<string, unknown>): string {
+function xml(fields: object): string {
   return Object.entries(fields)
     .filter(([, value]) => ["string", "number"].includes(typeof value))
     .map(
