@@ -42,8 +42,16 @@ export async function openPdf(
       .catch(() => {});
   };
 
-  const task = pdfjs.getDocument(ranged ? { range: range } : { data: data });
-  signal.addEventListener("abort", () => void task.destroy());
+  const worker = new pdfjs.PDFWorker();
+  const task = pdfjs.getDocument(
+    ranged ? { range: range, worker: worker } : { data: data, worker: worker },
+  );
+  let opening = true;
+  // Told to stop while it opens a file, the pdf.js worker throws, so it is ended outright.
+  signal.addEventListener("abort", () => {
+    if (opening) worker.destroy();
+    else void task.destroy().then(() => worker.destroy());
+  });
   if (ranged) {
     const sink = new WritableStream<Uint8Array>({
       close: () => range.onDataProgressiveDone(),
@@ -51,5 +59,8 @@ export async function openPdf(
     });
     response.body.pipeTo(sink, { signal: signal }).catch(onBroken);
   }
-  return task.promise;
+  const loaded = await task.promise;
+  opening = false;
+
+  return loaded;
 }

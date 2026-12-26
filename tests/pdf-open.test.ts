@@ -30,6 +30,22 @@ describe("openPdf", () => {
     expect(ranges.every((range) => range.aborted)).toBe(true);
   });
 
+  it("closes without an uncaught error while pdf.js is still opening the file", async () => {
+    const onUncaught = vi.fn();
+    process.on("unhandledRejection", onUncaught);
+    try {
+      const { controller, ranges, settled } = open(buildPdf(40, 7e4));
+      await vi.waitFor(() => expect(ranges.length).toBeGreaterThan(2));
+      controller.abort();
+      await delay(200);
+
+      expect(settled()).toBe(false);
+      expect(onUncaught).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", onUncaught);
+    }
+  });
+
   it("stops ranges at 1 MB and finishes from the download", async () => {
     // Each page sits in its own 64 KB chunk, so reaching the last one needs over 2 MB.
     const { deliver, opened, ranges, settled } = open(buildPdf(40, 7e4));
