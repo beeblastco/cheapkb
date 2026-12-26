@@ -450,6 +450,7 @@ export default $config({
     const uploadFn = new sst.aws.Function("Upload", {
       handler: "./functions/admin/upload.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "512 MB",
       description: "Generate presigned upload URL and create document record",
@@ -488,6 +489,7 @@ export default $config({
     const ingestFn = new sst.aws.Function("IngestFn", {
       handler: "./functions/admin/ingest.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "Report a document's ingest status",
@@ -504,6 +506,7 @@ export default $config({
       {
         handler: "./functions/pipeline/index.handler",
         runtime: "nodejs22.x",
+        architecture: "arm64",
         timeout: "300 seconds",
         // Measured peaks: ~570 MB embedding ten 5 MB images, ~470 MB parsing and
         // chunking a 2,000-page PDF, so 1 GB keeps about 1.8x headroom.
@@ -577,6 +580,7 @@ export default $config({
     const queryFn = new sst.aws.Function("Query", {
       handler: "./functions/query/index.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Vector similarity search with metadata filters",
@@ -616,6 +620,7 @@ export default $config({
     const adminListFn = new sst.aws.Function("AdminList", {
       handler: "./functions/admin/list.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "List all documents with status and metadata",
@@ -636,6 +641,7 @@ export default $config({
     const adminGetFn = new sst.aws.Function("AdminGet", {
       handler: "./functions/admin/get.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description:
@@ -666,6 +672,7 @@ export default $config({
     const adminReindexFn = new sst.aws.Function("AdminReindex", {
       handler: "./functions/admin/reindex.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Restart a failed document from its failed pipeline step",
@@ -700,6 +707,7 @@ export default $config({
     const adminDeleteFn = new sst.aws.Function("AdminDelete", {
       handler: "./functions/admin/delete.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "30 seconds",
       memory: "128 MB",
       description:
@@ -744,6 +752,7 @@ export default $config({
     const adminUpdateFn = new sst.aws.Function("AdminUpdate", {
       handler: "./functions/admin/update.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "60 seconds",
       memory: "256 MB",
       description:
@@ -793,6 +802,7 @@ export default $config({
     const tagsListFn = new sst.aws.Function("TagsList", {
       handler: "./functions/tags/list.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "List per-user tags",
@@ -813,6 +823,7 @@ export default $config({
     const tagsCreateFn = new sst.aws.Function("TagsCreate", {
       handler: "./functions/tags/create.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "Create a per-user tag",
@@ -839,6 +850,7 @@ export default $config({
     const tagsUpdateFn = new sst.aws.Function("TagsUpdate", {
       handler: "./functions/tags/update.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "Update a per-user tag color",
@@ -859,6 +871,7 @@ export default $config({
     const tagsDeleteFn = new sst.aws.Function("TagsDelete", {
       handler: "./functions/tags/delete.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "Delete a per-user tag",
@@ -879,6 +892,7 @@ export default $config({
     const billingFn = new sst.aws.Function("Billing", {
       handler: "./functions/admin/usage.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "Return current account usage and billing summary",
@@ -903,6 +917,7 @@ export default $config({
     const billingAccountFn = new sst.aws.Function("BillingAccount", {
       handler: "./functions/admin/account.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "Return current account profile and plan",
@@ -927,6 +942,7 @@ export default $config({
     const accountResetFn = new sst.aws.Function("AccountReset", {
       handler: "./functions/admin/reset.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Delete every document, folder and tag the caller owns",
@@ -972,6 +988,7 @@ export default $config({
     const adminFoldersFn = new sst.aws.Function("AdminFolders", {
       handler: "./functions/admin/folders.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "30 seconds",
       memory: "256 MB",
       description: "Create, move, rename or delete a folder of documents",
@@ -1017,6 +1034,7 @@ export default $config({
     const mcpKeyFn = new sst.aws.Function("McpKey", {
       handler: "./functions/mcp/key.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "256 MB",
       description: "List, create or revoke the caller's MCP keys",
@@ -1041,6 +1059,7 @@ export default $config({
     const sessionFn = new sst.aws.Function("Session", {
       handler: "./functions/admin/session.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "10 seconds",
       memory: "128 MB",
       description:
@@ -1075,6 +1094,7 @@ export default $config({
     const mcpFn = new sst.aws.Function("Mcp", {
       handler: "./functions/mcp/index.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       // Matches AdminUpdate: a large retag outlives the 30 s API wait and must finish its cleanup.
       timeout: "60 seconds",
       memory: "256 MB",
@@ -1146,6 +1166,7 @@ export default $config({
     const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
       handler: "./functions/s3/ingest-adapter.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "60 seconds",
       memory: "256 MB",
       description:
@@ -1200,6 +1221,7 @@ export default $config({
     const cleanupAdapterFn = new sst.aws.Function("CleanupAdapter", {
       handler: "./functions/s3/cleanup-adapter.handler",
       runtime: "nodejs22.x",
+      architecture: "arm64",
       timeout: "300 seconds",
       memory: "512 MB",
       description:
@@ -1269,6 +1291,7 @@ export default $config({
       function: {
         handler: "./functions/sweeper/index.handler",
         runtime: "nodejs22.x",
+        architecture: "arm64",
         timeout: "300 seconds",
         memory: "128 MB",
         description: "Retry or fail work left in the dead-letter queues",
@@ -1313,6 +1336,7 @@ export default $config({
         function: {
           handler: "./functions/authorizer/index.handler",
           runtime: "nodejs22.x",
+          architecture: "arm64",
           timeout: "10 seconds",
           memory: "256 MB",
           description: "Verify session tokens and Shoo ID tokens for the API",

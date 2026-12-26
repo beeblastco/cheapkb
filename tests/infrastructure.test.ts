@@ -17,6 +17,14 @@ describe("infrastructure hardening", () => {
     expect(config).toContain("PIPELINE_QUEUE_URL: pipelineQueue.url");
   });
 
+  // Arm costs 20% less per GB-second, and SST defaults to x86, so a function that
+  // leaves the architecture out silently pays more.
+  it("runs every Lambda on arm64", () => {
+    const runtimes = config.match(/runtime: "nodejs22\.x"/g)?.length;
+    expect(runtimes).toBeGreaterThan(0);
+    expect(config.match(/architecture: "arm64"/g)).toHaveLength(runtimes!);
+  });
+
   it("scopes vector permissions to the stage index", () => {
     expect(config).not.toContain('resources: ["*"]');
     expect(config).not.toContain("link:");
