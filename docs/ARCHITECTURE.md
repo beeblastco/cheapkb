@@ -81,7 +81,7 @@ The pipeline sends `document_indexed` once each time a document finishes indexin
 
 ## Backend code
 
-The backend is Rust. `functions/` holds one folder per function, `functions/logic` the pure rules the proofs model, and `functions/documents` the Word, PDF and token parsing. All 24 Lambdas run the same arm64 binary, so a deploy compiles once; `CHEAPKB_FUNCTION`, set in `sst.config.ts`, names the handler each one serves.
+The backend is Rust. `functions/` holds one folder per function, `functions/logic` the pure rules the proofs model, and `functions/documents` the Word, PDF and token parsing. All 24 Lambdas run the same arm64 binary, so a deploy compiles once; `CHEAPKB_FUNCTION`, set in `sst.config.ts`, names the handler each one serves. PDF text is laid out exactly as pdf.js 6.5.438 does it, so a file indexed before the port reads the same after it. Like pdf.js without its extra files, it gives no text for the few PDFs whose CJK fonts rely on a predefined character map other than Identity.
 
 The tests in `tests/` are TypeScript. They call the Rust handlers through a small harness (`functions/harness.rs` and `tests/helpers/rust.ts`) that answers every AWS request from the test's own mocks. `bench/` runs whole user journeys against the TypeScript version this backend replaced and compares every response and stored row.
 
