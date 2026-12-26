@@ -82,7 +82,8 @@ describe("infrastructure hardening", () => {
   it("creates the admin deploy role only for a repository the deployer names", () => {
     const workflow = fs.readFileSync(".github/workflows/deploy.yml", "utf8");
 
-    expect(config).toContain("if (STAGE === PROD_STAGE && deployRoleRepo) {");
+    expect(config).toContain("process.env.DEPLOY_ROLE_REPO || undefined");
+    expect(config).toContain("if (deployRoleRepo) {");
     expect(config).toContain("`repo:${deployRoleRepo}:environment:production`");
     expect(config).not.toContain("beeblastco/cheapkb");
     // CI runs as this role, so a deploy that leaves the repository out deletes it.

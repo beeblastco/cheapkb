@@ -1364,9 +1364,9 @@ export default $config({
 
     // This admin role lets the named repository's GitHub Actions production environment
     // deploy, so it exists only when the deployer names one.
-    const deployRoleRepo = process.env.DEPLOY_ROLE_REPO;
+    const deployRoleRepo = stageDeployRepo(STAGE);
     let deployRoleArn: $util.Output<string> | undefined;
-    if (STAGE === PROD_STAGE && deployRoleRepo) {
+    if (deployRoleRepo) {
       const githubOidc = new pulumiAws.iam.OpenIdConnectProvider("GithubOidc", {
         url: "https://token.actions.githubusercontent.com",
         clientIdLists: ["sts.amazonaws.com"],
@@ -1408,6 +1408,13 @@ export default $config({
     };
   },
 });
+
+/** The owner/name of the repository whose GitHub Actions may deploy, on production only. */
+function stageDeployRepo(stage: string): string | undefined {
+  return stage === PROD_STAGE
+    ? process.env.DEPLOY_ROLE_REPO || undefined
+    : undefined;
+}
 
 /** Production serves the web app on DOMAIN and the API on api.DOMAIN/v1, from a
  * Route53 hosted zone for DOMAIN in the account. Other stages keep the AWS URLs. */
