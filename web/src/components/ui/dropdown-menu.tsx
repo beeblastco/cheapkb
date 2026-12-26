@@ -13,17 +13,8 @@ function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
 }
 
 /** Renders the element that opens the dropdown menu. */
-function DropdownMenuTrigger({
-  className,
-  ...props
-}: MenuPrimitive.Trigger.Props) {
-  return (
-    <MenuPrimitive.Trigger
-      data-slot="dropdown-menu-trigger"
-      className={cn("cursor-pointer!", className)}
-      {...props}
-    />
-  );
+function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
+  return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...props} />;
 }
 
 /** Renders the positioned popup that holds the dropdown menu items. */

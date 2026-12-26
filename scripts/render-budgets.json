@@ -1,37 +1,41 @@
 {
-  "recordedAt": "2026-12-26T14:40:42.671Z",
+  "recordedAt": "2026-12-26T18:04:50.433Z",
   "scenarios": {
     "signed-out-boot": {
       "commits": 1,
       "fibers": 15
     },
     "signed-in-boot": {
-      "commits": 8,
-      "fibers": 4879
+      "commits": 9,
+      "fibers": 3863
     },
     "changed-poll": {
       "commits": 2,
-      "fibers": 362
+      "fibers": 364
     },
     "search-type": {
-      "commits": 16,
-      "fibers": 2312
+      "commits": 17,
+      "fibers": 2419
     },
     "select-all-on": {
       "commits": 2,
-      "fibers": 2141
+      "fibers": 1537
     },
     "select-all-off": {
       "commits": 2,
-      "fibers": 2135
+      "fibers": 1531
     },
     "document-open": {
-      "commits": 8,
-      "fibers": 467
+      "commits": 9,
+      "fibers": 470
     },
     "document-close": {
       "commits": 4,
-      "fibers": 197
+      "fibers": 198
+    },
+    "select-all-loaded": {
+      "commits": 2,
+      "fibers": 2343
     }
   }
 }

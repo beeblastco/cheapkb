@@ -116,7 +116,12 @@ export async function apiCall(
     }
   }
 
-  const data: Record<string, unknown> = await response.json().catch(() => ({}));
+  const data: Record<string, unknown> = await response.json().catch(() => {
+    // Only a 204 or a gateway error may lack JSON. A cut-off success read as
+    // empty would clear what the page shows.
+    if (!response.ok || response.status === 204) return {};
+    throw new Error("The server's response was cut off. Please retry.");
+  });
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) signOut();
     // The code lets callers branch on a failure without matching its text.

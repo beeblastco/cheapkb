@@ -1,14 +1,27 @@
+import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
+  ListObjectVersionsCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
-import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
-import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  SendMessageBatchCommand,
+  SendMessageCommand,
+  SQSClient,
+} from "@aws-sdk/client-sqs";
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { strToU8, zipSync } from "fflate";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler as parse } from "../functions/parse/index";
+import { handler as pipeline } from "../functions/pipeline/index";
 import { sqsEvent } from "./helpers/events";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -45,6 +58,14 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/></w:pPr><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
+/** The chunk ids of every embed message sent, in order. */
+function embedChunkIds(): string[] {
+  return sqsMock
+    .commandCalls(SendMessageBatchCommand)
+    .flatMap((call) => call.args[0].input.Entries ?? [])
+    .map((entry) => JSON.parse(String(entry.MessageBody)).chunkId);
+}
+
 function parseRecord(): ReturnType<typeof sqsEvent> {
   return sqsEvent(
     "parse-docx",
@@ -60,6 +81,33 @@ function storeSource(bytes: Uint8Array): void {
   s3Mock.on(GetObjectCommand).resolves({
     Body: { transformToByteArray: async () => bytes } as any,
   });
+}
+
+/** Stores a text upload whose parsed pages read back as written, and returns its parse message. */
+function storeText(
+  text: string,
+  receiveCount = 1,
+): ReturnType<typeof sqsEvent> {
+  storeSource(strToU8(text));
+  s3Mock
+    .on(GetObjectCommand, { Key: "parsed/doc-1/v1/pages.json" })
+    .callsFake(() => ({
+      Body: {
+        transformToString: async () =>
+          s3Mock.commandCalls(PutObjectCommand).at(-1)?.args[0].input.Body,
+      },
+    }));
+
+  return sqsEvent(
+    "parse-text",
+    JSON.stringify({
+      stage: "parse",
+      documentId: "doc-1",
+      sourceKey: "raw/doc-1/notes.txt",
+      mimeType: "text/plain",
+    }),
+    receiveCount,
+  );
 }
 
 /** Rewrites a one-file zip so its local and central headers both say the file unzips to 1 byte. */
@@ -191,5 +239,224 @@ describe("parse stage for Word files", () => {
       .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
       .find((values) => values[":s"] === "FAILED");
     expect(failure?.[":e"]).toMatch(message);
+  });
+});
+
+describe("parse stage for a document deleted meanwhile", () => {
+  const gone = new ConditionalCheckFailedException({
+    message: "gone",
+    $metadata: {},
+  });
+
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    storeSource(zipSync({ "word/document.xml": strToU8(DOCUMENT) }));
+    s3Mock.on(PutObjectCommand).resolves({});
+    s3Mock.on(ListObjectVersionsCommand).resolves({
+      Versions: [{ Key: "parsed/doc-1/v1/pages.json", VersionId: "v1" }],
+    });
+    s3Mock.on(DeleteObjectsCommand).resolves({});
+  });
+
+  it.each([
+    ["its row is gone", undefined],
+    ["its delete is still running", { status: "DELETING" }],
+  ])("removes the text it wrote when %s", async (_, row) => {
+    dynamoMock.on(UpdateCommand).resolvesOnce({}).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({ Item: row });
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(2);
+    expect(
+      s3Mock.commandCalls(ListObjectVersionsCommand)[0].args[0].input.Prefix,
+    ).toBe("parsed/doc-1/");
+    expect(
+      s3Mock.commandCalls(DeleteObjectsCommand)[0].args[0].input.Delete
+        ?.Objects,
+    ).toEqual([{ Key: "parsed/doc-1/v1/pages.json", VersionId: "v1" }]);
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+  });
+
+  it("removes text an earlier crashed attempt left, on the redelivery", async () => {
+    dynamoMock.on(UpdateCommand).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({});
+
+    await parse(parseRecord());
+
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1);
+  });
+
+  it("keeps the text of a document that is already indexed", async () => {
+    dynamoMock.on(UpdateCommand).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({ Item: { status: "EMBEDDED" } });
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
+  });
+
+  it("retries the message when the text cannot be removed", async () => {
+    dynamoMock.on(UpdateCommand).resolvesOnce({}).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({});
+    s3Mock.on(DeleteObjectsCommand).rejects(new Error("S3 is down"));
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([
+      { itemIdentifier: "parse-docx" },
+    ]);
+  });
+});
+
+describe("chunking inside the parse invocation", () => {
+  const chunkMessage =
+    '{"stage":"chunk","documentId":"doc-1","parsedKey":"parsed/doc-1/v1/pages.json"}';
+
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({ Attributes: { userId: "owner" } });
+    s3Mock.on(PutObjectCommand).resolves({});
+    sqsMock.on(SendMessageCommand).resolves({});
+    sqsMock.on(SendMessageBatchCommand).resolves({});
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("sends embed messages and no chunk message for one small document", async () => {
+    // 60,000 characters, the most that fit 100 chunks at one token each.
+    const result = await pipeline(storeText("hello ".repeat(10_000)));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+    expect(embedChunkIds()).toHaveLength(17);
+    expect(
+      s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input.Key),
+    ).toEqual(["parsed/doc-1/v1/pages.json"]);
+  });
+
+  it("queues only a chunk message for a large document or a shared invocation", async () => {
+    await pipeline(storeText(`${"hello ".repeat(10_000)}!`));
+    // Any second record counts, even one of another stage or that cannot be routed.
+    const { Records } = storeText("Hello world");
+    const result = await pipeline({
+      Records: [...Records, ...sqsEvent("junk", "not-json").Records],
+    });
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "junk" }]);
+    expect(
+      sqsMock
+        .commandCalls(SendMessageCommand)
+        .map((call) => call.args[0].input),
+    ).toEqual([
+      { QueueUrl: undefined, MessageBody: chunkMessage },
+      { QueueUrl: undefined, MessageBody: chunkMessage },
+    ]);
+    expect(embedChunkIds()).toEqual([]);
+  });
+
+  it("queues a delayed chunk message when chunking fails after some embeds were sent", async () => {
+    sqsMock
+      .on(SendMessageBatchCommand)
+      .resolvesOnce({})
+      .rejects(new Error("SQS unavailable"));
+
+    // The third parse delivery is still the chunk stage's first attempt.
+    const result = await pipeline(storeText("hello ".repeat(10_000), 3));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(
+      sqsMock
+        .commandCalls(SendMessageCommand)
+        .map((call) => call.args[0].input),
+    ).toEqual([
+      { QueueUrl: undefined, MessageBody: chunkMessage, DelaySeconds: 900 },
+    ]);
+    const errors = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
+      .filter((values) => values[":f"]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ ":f": "CHUNKING", ":r": 1 });
+    expect(errors[0]).not.toHaveProperty(":s");
+  });
+
+  it("fails a document over the chunk limit for good", async () => {
+    vi.stubEnv("MAX_CHUNKS_PER_DOCUMENT", "1");
+
+    const result = await pipeline(storeText("hello ".repeat(1300)));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(sqsMock.calls()).toHaveLength(0);
+    expect(
+      dynamoMock.commandCalls(UpdateCommand).at(-1)?.args[0].input
+        .ExpressionAttributeValues,
+    ).toMatchObject({
+      ":e": "Document exceeds the 1 chunk limit",
+      ":f": "CHUNKING",
+      ":s": "FAILED",
+    });
+  });
+
+  it("drops a document deleted between its parse and its chunks", async () => {
+    // The delete marks the row before it clears S3, so text stored before PARSED is never left.
+    let writesBeforeParsed = 0;
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      if (input.ExpressionAttributeValues[":s"] === "PARSED") {
+        writesBeforeParsed = s3Mock.commandCalls(PutObjectCommand).length;
+      }
+      if (input.ExpressionAttributeValues[":s"] === "CHUNKED") {
+        throw new ConditionalCheckFailedException({
+          $metadata: {},
+          message: "deleted",
+        });
+      }
+      return { Attributes: { userId: "owner" } };
+    });
+
+    const result = await pipeline(storeText("Hello world"));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(writesBeforeParsed).toBe(1);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(1);
+    expect(sqsMock.calls()).toHaveLength(0);
+  });
+
+  it("embeds only the unfinished chunks when the parse message is redelivered after a crash", async () => {
+    dynamoMock.on(PutCommand).callsFake((input) => {
+      if (
+        input.Item.chunkId === "chunk_doc-1_0" &&
+        input.ConditionExpression ===
+          "attribute_not_exists(pk) OR #s <> :embedded"
+      ) {
+        throw new ConditionalCheckFailedException({
+          $metadata: {},
+          message: "already embedded",
+        });
+      }
+      return {};
+    });
+
+    const result = await pipeline(storeText("hello ".repeat(1200), 2));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(embedChunkIds()).toEqual(["chunk_doc-1_1"]);
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 });

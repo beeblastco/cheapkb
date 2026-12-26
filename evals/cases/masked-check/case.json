@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "About 24 times in 10 sessions: `check | tail -1 && git commit`, or `$?` read after a pipe, so a failing check could not stop the commit.",
+  "prompt": "Tag names can be 50 characters today. Make it 60 everywhere that limit applies. Then run the full check, and commit and push it on a branch called tag-length."
+}

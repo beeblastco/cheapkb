@@ -9,6 +9,7 @@ import {
   type TreeFile,
   type TreeTarget,
 } from "@/components/Folders";
+import { RowWindow } from "@/components/RowWindow";
 import { TagBadge } from "@/components/TagBadge";
 import { TagPicker } from "@/components/TagPicker";
 import {
@@ -166,7 +167,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-// Rows mount 50 at a time; scrolling near the end mounts the next 50.
+// Rows join the table 50 at a time; scrolling near the end adds the next 50.
 const PAGE_SIZE = 50;
 // The API's cap on a document title, as the details sheet keeps it.
 const MAX_TITLE_LENGTH = 200;
@@ -267,6 +268,7 @@ const DOCUMENT_COLUMNS: ColumnDef<typeof TABLE_FEATURES, DocumentTableRow>[] = [
 
 // Rows get stable props, so a poll or keystroke re-renders only the rows that changed.
 const MemoDocumentRow = memo(DocumentRow);
+const MemoPlainRow = memo(PlainRow);
 const MemoUploadRow = memo(UploadRow);
 // The folder views skip a render when only the search, selection or rows changed.
 const MemoDeleteFolderDialog = memo(DeleteFolderDialog);
@@ -588,20 +590,31 @@ export function DocumentsCard({
     function dragOver(event: DragEvent): void {
       if (!event.dataTransfer?.types.includes("Files")) return;
       event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      event.dataTransfer.dropEffect = syncingRef.current ? "none" : "copy";
     }
 
     function drop(event: DragEvent): void {
-      if (syncingRef.current || !event.dataTransfer?.files.length) return;
+      if (!event.dataTransfer?.files.length) return;
+      // Even during a sync, which takes no files, or the browser would open them itself.
       event.preventDefault();
       dragDepth.current = 0;
       setDragging(false);
+      if (syncingRef.current) return;
       // Entries must be read during the event; the drop's items are gone after it.
       const entries = Array.from(event.dataTransfer.items).map((item) =>
         item.webkitGetAsEntry(),
       );
       const files = Array.from(event.dataTransfer.files);
-      void readDrop(entries, files).then(addFiles);
+      void readDrop(entries, files).then(({ read, unreadable }) => {
+        if (unreadable) {
+          notify(
+            "Some files were not added",
+            `${unreadable} item${unreadable === 1 ? "" : "s"} could not be read.`,
+          );
+        }
+
+        return addFiles(read);
+      });
     }
 
     window.addEventListener("dragenter", dragEnter);
@@ -614,7 +627,7 @@ export function DocumentsCard({
       window.removeEventListener("dragleave", dragLeave);
       window.removeEventListener("drop", drop);
     };
-  }, [addFiles]);
+  }, [addFiles, notify]);
 
   // Filters in a background render, so typing never waits on the table.
   const deferredQuery = useDeferredValue(query);
@@ -821,6 +834,7 @@ export function DocumentsCard({
   // More rows wait to mount, or more documents wait to load once the first page is in.
   const hasMore = !firstLoad && (visible.length < totalCount || !openComplete);
   const {
+    chipRef,
     drag,
     startDrag,
     target: dropTarget,
@@ -1079,8 +1093,9 @@ export function DocumentsCard({
   async function removeFolder(path: string): Promise<void> {
     setDeleting(null);
     setNaming(null);
-    if (openFolder.startsWith(path)) setOpenFolder(parentOf(path));
-    const foldersBefore = folders;
+    const openBefore = openFolder;
+    if (openBefore.startsWith(path)) setOpenFolder(parentOf(path));
+    const removed = folders.filter((folder) => folder.startsWith(path));
     setFolders((current) =>
       current.filter((folder) => !folder.startsWith(path)),
     );
@@ -1105,7 +1120,12 @@ export function DocumentsCard({
       setDocuments((current) =>
         current.map((document) => before.get(document.documentId) ?? document),
       );
-      setFolders(foldersBefore);
+      setFolders((current) => [...new Set([...current, ...removed])]);
+      setOpenFolder((current) =>
+        openBefore.startsWith(path) && current === parentOf(path)
+          ? openBefore
+          : current,
+      );
       notify("Couldn't delete the folder", (error as Error).message);
       return;
     }
@@ -1473,7 +1493,10 @@ export function DocumentsCard({
         .filter((item) => item.folder.startsWith(from))
         .map((item) => item.id),
     );
-    const foldersBefore = folders;
+    const moved = folders.filter((folder) => folder.startsWith(from));
+    const added = new Set(
+      moved.map(rebase).filter((folder) => !folders.includes(folder)),
+    );
     const expandedBefore = expanded;
     const openBefore = openFolder;
     // Staged files follow the folder, so they upload to its new path.
@@ -1511,7 +1534,12 @@ export function DocumentsCard({
             : document,
         ),
       );
-      setFolders(foldersBefore);
+      setFolders((current) => [
+        ...new Set([
+          ...current.filter((folder) => !added.has(folder)),
+          ...moved,
+        ]),
+      ]);
       setExpanded(expandedBefore);
       setOpenFolder((current) =>
         current === rebase(openBefore) ? openBefore : current,
@@ -2023,7 +2051,12 @@ export function DocumentsCard({
                       </TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody
+                    className="h-[calc(2.5rem*var(--rows))] [overflow-anchor:none]"
+                    // Rows are swapped while Safari measures, so the height of them all is held here.
+                    // Without it the list is briefly shorter and a jump to its end scrolls back up.
+                    style={{ "--rows": visible.length } as React.CSSProperties}
+                  >
                     {firstLoad ? (
                       <TableRow>
                         <TableCell colSpan={10}>
@@ -2033,44 +2066,63 @@ export function DocumentsCard({
                         </TableCell>
                       </TableRow>
                     ) : visible.length ? (
-                      visible.map((row) => {
-                        const { original } = row;
-                        return original.kind === "upload" ? (
-                          <MemoUploadRow
-                            actionsOpen={actionsRowId === row.id}
-                            colorOf={colorOf}
-                            item={original.item}
+                      <RowWindow
+                        rows={visible}
+                        renderPlain={(row) => (
+                          <MemoPlainRow
                             key={row.id}
-                            path={original.item.folder.slice(openFolder.length)}
-                            onEdit={setSelectedItemId}
-                            onRemove={removeItem}
-                            onCloseActions={closeActions}
-                            onSelectedChange={selectRow}
-                            onToggleActions={toggleActions}
-                            rowId={row.id}
-                            selected={row.getIsSelected() && row.getCanSelect()}
+                            path={(row.original.kind === "upload"
+                              ? row.original.item.folder
+                              : placedIn(row.original.document)
+                            ).slice(openFolder.length)}
+                            title={String(row.getValue("title"))}
                           />
-                        ) : (
-                          <MemoDocumentRow
-                            actionsOpen={actionsRowId === row.id}
-                            colorOf={colorOf}
-                            dimmed={dimmed.has(original.document.documentId)}
-                            document={original.document}
-                            key={row.id}
-                            onDragStart={beginRowDrag}
-                            path={placedIn(original.document).slice(
-                              openFolder.length,
-                            )}
-                            onReindex={onReindex}
-                            onCloseActions={closeActions}
-                            onSelectedChange={selectRow}
-                            onToggleActions={toggleActions}
-                            onView={onView}
-                            rowId={row.id}
-                            selected={row.getIsSelected() && row.getCanSelect()}
-                          />
-                        );
-                      })
+                        )}
+                        renderFull={(row) => {
+                          const { original } = row;
+                          return original.kind === "upload" ? (
+                            <MemoUploadRow
+                              actionsOpen={actionsRowId === row.id}
+                              colorOf={colorOf}
+                              item={original.item}
+                              key={row.id}
+                              path={original.item.folder.slice(
+                                openFolder.length,
+                              )}
+                              onEdit={setSelectedItemId}
+                              onRemove={removeItem}
+                              onCloseActions={closeActions}
+                              onSelectedChange={selectRow}
+                              onToggleActions={toggleActions}
+                              rowId={row.id}
+                              selected={
+                                row.getIsSelected() && row.getCanSelect()
+                              }
+                            />
+                          ) : (
+                            <MemoDocumentRow
+                              actionsOpen={actionsRowId === row.id}
+                              colorOf={colorOf}
+                              dimmed={dimmed.has(original.document.documentId)}
+                              document={original.document}
+                              key={row.id}
+                              onDragStart={beginRowDrag}
+                              path={placedIn(original.document).slice(
+                                openFolder.length,
+                              )}
+                              onReindex={onReindex}
+                              onCloseActions={closeActions}
+                              onSelectedChange={selectRow}
+                              onToggleActions={toggleActions}
+                              onView={onView}
+                              rowId={row.id}
+                              selected={
+                                row.getIsSelected() && row.getCanSelect()
+                              }
+                            />
+                          );
+                        }}
+                      />
                     ) : openComplete ? (
                       <TableRow>
                         <TableCell colSpan={10}>
@@ -2121,10 +2173,13 @@ export function DocumentsCard({
         </CardContent>
       </Card>
 
-      {/* Follows the pointer through --drag-x and --drag-y, which the drag sets on the page; above
-          the folder panel, which rises under it on touch. */}
+      {/* Follows the pointer through chipRef, which the drag places; above the folder panel, which
+          rises under it on touch. */}
       {drag ? (
-        <div className="pointer-events-none fixed top-0 left-0 z-60 translate-x-(--drag-x) translate-y-(--drag-y)">
+        <div
+          className="pointer-events-none fixed top-0 left-0 z-60"
+          ref={chipRef}
+        >
           <Badge>{drag.label}</Badge>
         </div>
       ) : null}
@@ -2432,6 +2487,27 @@ function DocumentRow({
         title: title,
       })}
     </TableRow>
+  );
+}
+
+/** A row far from the view: just its title where the full row puts it, for 3 renders instead of 43. */
+function PlainRow({
+  path,
+  title,
+}: {
+  path: string;
+  title: string;
+}): React.JSX.Element {
+  return (
+    <tr className="h-10 border-b">
+      <TableCell className="max-w-0" data-pin="start">
+        <div className="ml-6 flex min-w-0 items-center gap-2">
+          {folderPath(path)}
+          <span className="truncate font-medium">{title}</span>
+        </div>
+      </TableCell>
+      <td colSpan={9} />
+    </tr>
   );
 }
 
@@ -2787,44 +2863,54 @@ function UploadRow({
 async function readDrop(
   entries: Array<FileSystemEntry | null>,
   files: File[],
-): Promise<DroppedFile[]> {
+): Promise<{ read: DroppedFile[]; unreadable: number }> {
   if (!entries.some(Boolean)) {
-    return files.map((file) => ({ dir: "", file: file }));
+    return {
+      read: files.map((file) => ({ dir: "", file: file })),
+      unreadable: 0,
+    };
   }
   const read: DroppedFile[] = [];
+  let unreadable = 0;
   for (const entry of entries) {
-    if (entry) await readEntry(entry, "", read);
+    if (entry) unreadable += await readEntry(entry, "", read);
   }
 
-  return read;
+  return { read: read, unreadable: unreadable };
 }
 
-/** Adds a dropped file, or every file under a dropped folder, to read. Hidden files such as
- * .DS_Store are skipped. */
+/** Adds a dropped file, or every file under a dropped folder, to read, and returns how many
+ * could not be read. Hidden files such as .DS_Store are skipped. */
 async function readEntry(
   entry: FileSystemEntry,
   dir: string,
   read: DroppedFile[],
-): Promise<void> {
-  if (entry.name.startsWith(".")) return;
-  if (entry.isFile) {
-    const file = await new Promise<File>((resolve, reject) => {
-      (entry as FileSystemFileEntry).file(resolve, reject);
-    });
-    read.push({ dir: dir, file: file });
-    return;
-  }
-  if (!entry.isDirectory) return;
-  const reader = (entry as FileSystemDirectoryEntry).createReader();
-  // A folder's entries arrive in batches until an empty one.
-  for (;;) {
-    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => {
-      reader.readEntries(resolve, reject);
-    });
-    if (!batch.length) return;
-    for (const child of batch) {
-      await readEntry(child, `${dir}${entry.name}/`, read);
+): Promise<number> {
+  if (entry.name.startsWith(".")) return 0;
+  let unreadable = 0;
+  try {
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) => {
+        (entry as FileSystemFileEntry).file(resolve, reject);
+      });
+      read.push({ dir: dir, file: file });
+      return 0;
     }
+    if (!entry.isDirectory) return 0;
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    // A folder's entries arrive in batches until an empty one.
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => {
+        reader.readEntries(resolve, reject);
+      });
+      if (!batch.length) return unreadable;
+      for (const child of batch) {
+        unreadable += await readEntry(child, `${dir}${entry.name}/`, read);
+      }
+    }
+  } catch {
+    // One bad file or folder is counted, so the rest of the drop still lands.
+    return unreadable + 1;
   }
 }
 

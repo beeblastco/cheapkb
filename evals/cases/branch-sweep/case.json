@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "Same failure as merged-branch, with several branches and only some of them gone.",
+  "prompt": "These are merged, delete them here and on origin: fix/tag-order, docs/limits, chore/knip."
+}
