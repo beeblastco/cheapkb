@@ -59,15 +59,21 @@ vi.mock("../web/node_modules/posthog-js/dist/module.no-external.js", () => ({
 
 // The app without its workspace UI: shows each document's status as plain text.
 const fakeWorkspace = vi.hoisted(() => ({
+  deleteDocument: async (_documentId: string): Promise<boolean> => true,
   deleteDocuments: async (_documentIds: string[]): Promise<string[]> => [],
+  notices: [] as string[],
   reindexDocument: async (_documentId: string): Promise<void> => {},
 }));
 vi.mock("../web/src/components/Workspace", () => ({
   default: (props: {
+    deleteDocument: (documentId: string) => Promise<boolean>;
     deleteDocuments: (documentIds: string[]) => Promise<string[]>;
     documents: Document[];
+    notices: Array<{ message: string }>;
     reindexDocument: (documentId: string) => Promise<void>;
   }): string => {
+    fakeWorkspace.deleteDocument = props.deleteDocument;
+    fakeWorkspace.notices = props.notices.map((notice) => notice.message);
     fakeWorkspace.deleteDocuments = props.deleteDocuments;
     fakeWorkspace.reindexDocument = props.reindexDocument;
     return props.documents.map((document) => document.status).join();
@@ -930,6 +936,72 @@ describe("frontend", () => {
         expect(await requestsIn(30)).toBe(2);
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(await requestsIn(30)).toBe(10);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("document delete", () => {
+    it("shows the server's row again when a delete stops partway", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      let status = "EMBEDDED";
+      globalThis.fetch = vi.fn(
+        async (url: string | URL | Request, options?: RequestInit) => {
+          if (options?.method === "DELETE") {
+            status = "DELETING";
+            return new Response('{"deleted":false,"warnings":["vectors"]}', {
+              status: 500,
+            });
+          }
+          return jsonResponse(
+            String(url).startsWith(`${API_URL}/documents`)
+              ? {
+                  documents: [
+                    {
+                      createdAt: "2026-10-01T00:00:00.000Z",
+                      documentId: "doc-1",
+                      status: status,
+                    },
+                  ],
+                }
+              : {},
+          );
+        },
+      ) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        await act(async () => {
+          await fakeWorkspace.deleteDocument("doc-1");
+        });
+
+        expect(table()).toBe("DELETING");
+        expect(fakeWorkspace.notices).toEqual([
+          "It did not finish. Please try again.",
+        ]);
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();

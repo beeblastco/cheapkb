@@ -447,7 +447,7 @@ export default function App(): React.JSX.Element {
         }
         return true;
       } catch (error) {
-        const { message } = error as Error;
+        const { message, status } = error as Error & { status?: number };
         // Built from the newest rows, so deletes finishing together keep each other's changes.
         setDocuments((current) => {
           let restored = current;
@@ -467,7 +467,12 @@ export default function App(): React.JSX.Element {
 
           return restored;
         });
-        notify("Delete failed", message);
+        // A delete that stops partway answers 500 without a message.
+        notify(
+          "Delete failed",
+          status === 500 ? "It did not finish. Please try again." : message,
+        );
+        if (refresh) await loadDocuments();
         return false;
       }
     },
