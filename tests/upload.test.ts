@@ -334,6 +334,21 @@ describe("upload validation", () => {
     });
   });
 
+  it("stores the filename as the title when the given one is blank", async () => {
+    await handler(
+      jsonApiEvent({
+        filename: "paper.pdf",
+        mimeType: "application/pdf",
+        title: "  ",
+      }),
+    );
+
+    expect(
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems![1].Put!.Item!.title,
+    ).toBe("paper.pdf");
+  });
+
   it("rejects title, tags and authors over the shared metadata budget", async () => {
     const response = await handler(
       jsonApiEvent({
