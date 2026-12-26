@@ -43,7 +43,6 @@ export function useTags(token: string): TagVocabulary {
   const { data: serverTags = NO_TAGS, error: loadError } = useQuery({
     queryKey: queryKey,
     queryFn: () => listTags(token),
-    enabled: Boolean(token),
   });
 
   // A failed mutation leaves this list, so its edit disappears on its own and
@@ -89,13 +88,10 @@ export function useTags(token: string): TagVocabulary {
       createTagRequest(token, variables.name, variables.color),
     onMutate: begin,
     onSuccess: (saved) =>
-      patch((current) => {
-        return current.some((tag) => byName(tag.name) === byName(saved.name))
-          ? current.map((tag) => {
-              return byName(tag.name) === byName(saved.name) ? saved : tag;
-            })
-          : [...current, saved];
-      }),
+      patch((current) => [
+        ...current.filter((tag) => byName(tag.name) !== byName(saved.name)),
+        saved,
+      ]),
     onError: fail,
     onSettled: settle,
   });
@@ -185,7 +181,6 @@ function byName(name: string) {
 function applyInFlight(serverTags: Tag[], inFlight: TagMutation[]): Tag[] {
   let tags = serverTags;
   for (const variables of inFlight) {
-    if (variables === undefined) continue;
     if (variables.type === "create") {
       const { name, color } = variables;
       if (!tags.some((tag) => byName(tag.name) === byName(name))) {

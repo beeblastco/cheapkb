@@ -39,7 +39,6 @@ export function Notices({
               <p>{notice.message}</p>
               {notice.retry ? (
                 <Button
-                  className="cursor-pointer"
                   onClick={() => {
                     onDismiss(notice.id);
                     notice.retry?.();
@@ -54,7 +53,6 @@ export function Notices({
             <AlertAction>
               <Button
                 aria-label="Dismiss"
-                className="cursor-pointer"
                 onClick={() => onDismiss(notice.id)}
                 size="icon-sm"
                 variant="ghost"

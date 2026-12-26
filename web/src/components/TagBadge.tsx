@@ -26,20 +26,13 @@ export function TagBadge({
 }
 
 /** Small colored dot for a tag color, used in the picker and color panel. */
-export function TagSwatch({
-  className,
-  color,
-}: {
-  className?: string;
-  color: TagColor;
-}) {
+export function TagSwatch({ color }: { color: TagColor }) {
   return (
     <span
       aria-hidden
       className={cn(
         "size-2.5 shrink-0 rounded-full",
         TAG_SWATCH_CLASSES[color],
-        className,
       )}
     />
   );
