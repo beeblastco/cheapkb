@@ -93,9 +93,10 @@ theorem truncate_loses_at_most_three (bs : List UInt8) (maxBytes : Nat)
   exact hv (e + 1) ⟨hm (e + 1) (by omega) (by omega), hm (e + 2) (by omega) (by omega),
     hm (e + 3) (by omega) (by omega), hm (e + 4) (by omega) (by omega)⟩
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/embed/index.ts", "while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;"),
-   ("functions/embed/index.ts", "const MAX_VECTOR_TEXT_BYTES = 32 * 1024;")]
+   ("functions/embed/index.ts", "const MAX_VECTOR_TEXT_BYTES = 32 * 1024;"),
+   ("functions/logic/truncate.rs", "while end > 0 && (bytes[end] & 0xc0) == 0x80 {")]
 
 end Proofs.Truncate

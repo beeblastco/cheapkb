@@ -158,6 +158,72 @@ theorem stillQueued_not_deleting (m : Bool) (h t : Nat) (d : Option Lifecycle.Do
   | none => simp [eval, stillQueued, docItem] at hq
   | some x => cases hs : x.status <;> simp_all [eval, stillQueued, docItem, docVals, statusName]
 
+/-! ### Taking a settled document
+
+`reserve`, `reindex` and `acquire` write over the status they read, `:expected`, which the
+handlers check first. The rest of their guard is that no replacement can still land. -/
+
+/-- The document row with its owner and file identity, which these conditions also check. -/
+def ownedItem (token : Nat) (owner : String) (dedupe : Option String) (d : Option Lifecycle.Doc) : Item :=
+  fun a => if d.isNone then none else if a = "userId" then some (.str owner)
+    else if a = "dedupeKey" then dedupe.map .str else docItem token d a
+
+def takeVals (user key : String) (read : Status) (readAt limit : Nat) : String → Val := fun v =>
+  if v = ":userId" then .str user else if v = ":dedupeKey" then .str key
+  else if v = ":expected" ∨ v = ":current" then .str (statusName read)
+  else if v = ":updatedAt" then .num readAt
+  else if v = ":now" ∨ v = ":replacementCutoff" then .num limit else .str v
+
+def noLateReplacement : Cond :=
+  .absent "replacementToken" OR .absent "replacementExpiresAt" OR .lt "replacementExpiresAt" ":replacementCutoff"
+def reserveSettled : Cond :=
+  .eq "userId" ":userId" AND .eq "#s" ":expected" AND
+    (.absent "replacementToken" OR .lt "replacementExpiresAt" ":now") AND
+    (.absent "dedupeKey" OR .eq "dedupeKey" ":dedupeKey")
+def reindexRead : Cond :=
+  .eq "#s" ":current" AND .eq "updatedAt" ":updatedAt" AND noLateReplacement
+
+/-- `Step.reserve`: the document still has the status that was read, belongs to the caller, and
+any reservation on it has expired. -/
+theorem reserveSettled_sound (m : Bool) (t : Nat) (owner user key : String) (dedupe : Option String)
+    (read : Status) (readAt now : Nat) (d : Option Lifecycle.Doc)
+    (h : eval m (takeVals user key read readAt now) (ownedItem t owner dedupe d) reserveSettled = true) :
+    ∃ x, d = some x ∧ x.status = read ∧ owner = user ∧ ∀ e, x.replacement = some e → e < now := by
+  cases d with
+  | none => simp [eval, reserveSettled, ownedItem] at h
+  | some x =>
+    simp only [eval, reserveSettled, ownedItem, docItem, takeVals, Bool.and_eq_true] at h
+    obtain ⟨h1, h2, h3, _⟩ := h
+    refine ⟨x, rfl, (statusName_inj _ _).1 (by simpa using h2), by simpa using h1, fun e he => ?_⟩
+    simpa [he, numCmp] using h3
+
+/-- The replacement guard of `Step.acquire` and `Step.reindex`, `pendingReplacement = false`, for
+the cutoff the handlers send: the current time less the grace. -/
+theorem noLateReplacement_iff (m : Bool) (t : Nat) (owner user key : String) (dedupe : Option String)
+    (read : Status) (readAt now : Nat) (p : Lifecycle.Params) (hg : p.grace ≤ now) (x : Lifecycle.Doc) :
+    eval m (takeVals user key read readAt (now - p.grace)) (ownedItem t owner dedupe (some x))
+      noLateReplacement = true ↔ Lifecycle.pendingReplacement p x now = false := by
+  cases hr : x.replacement with
+  | none => simp [eval, noLateReplacement, ownedItem, docItem, Lifecycle.pendingReplacement, hr]
+  | some e =>
+    simp [eval, noLateReplacement, ownedItem, docItem, takeVals, Lifecycle.pendingReplacement, hr, numCmp]
+    omega
+
+/-- `Step.reindex`: the row is the one that was read, with no replacement pending. -/
+theorem reindexRead_sound (m : Bool) (t : Nat) (owner user key : String) (dedupe : Option String)
+    (read : Status) (readAt now : Nat) (p : Lifecycle.Params) (hg : p.grace ≤ now) (d : Option Lifecycle.Doc)
+    (h : eval m (takeVals user key read readAt (now - p.grace)) (ownedItem t owner dedupe d) reindexRead = true) :
+    ∃ x, d = some x ∧ x.status = read ∧ Lifecycle.pendingReplacement p x now = false := by
+  cases d with
+  | none => simp [eval, reindexRead, ownedItem] at h
+  | some x =>
+    simp only [reindexRead] at h
+    rw [eval, Bool.and_eq_true] at h
+    obtain ⟨h1, h2⟩ := h
+    rw [eval, Bool.and_eq_true] at h2
+    refine ⟨x, rfl, (statusName_inj _ _).1 ?_, (noLateReplacement_iff m t owner user key dedupe read readAt now p hg x).1 h2.2⟩
+    simpa [eval, ownedItem, docItem, takeVals] using h1
+
 /-! ### Chunk rows and the embedding counter -/
 
 /-- A chunk row. Before it is EMBEDDED its status is missing or something else. -/
@@ -323,6 +389,9 @@ def anchors : List (String × String) :=
    ("functions/admin/upload.ts", quoted (seqUnchanged "uploadSeq")),
    ("functions/tags/create.ts", quoted (seqUnchanged "seq")),
    ("functions/s3/ingest-adapter.ts", quoted recountAgain),
-   ("functions/s3/ingest-adapter.ts", quoted recountFirst)]
+   ("functions/s3/ingest-adapter.ts", quoted recountFirst),
+   ("functions/admin/upload.ts", quoted reserveSettled),
+   ("functions/admin/reindex.ts", quoted reindexRead),
+   ("functions/admin/update.ts", s!" AND ({render noLateReplacement})")]
 
 end Proofs.Conditions

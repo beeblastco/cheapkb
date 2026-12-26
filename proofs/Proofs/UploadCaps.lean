@@ -296,7 +296,7 @@ theorem uncapped_overwrite_breaks :
     ∃ s, Reachable ⟨1, 1, 1, 1⟩ ⟨true, false⟩ s ∧ 1 + 1 * 1 < s.storage :=
   ⟨_, .step _ _ .init (.overwrite {} 3 (fun h => nomatch h)), by decide⟩
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/admin/upload.ts", "const MAX_DOCUMENTS = 1000;"),

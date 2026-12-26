@@ -68,6 +68,8 @@ describe("Lean models agree with the TypeScript", () => {
     for (const { file, text } of vectors<{ file: string; text: string }>(
       "anchors",
     )) {
+      // functions/logic/tests/proofs.rs checks the Rust ones.
+      if (!file.endsWith(".ts") && !file.endsWith(".yml")) continue;
       const source = readFileSync(new URL(`../${file}`, import.meta.url), {
         encoding: "utf8",
       });

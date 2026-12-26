@@ -224,13 +224,17 @@ theorem billed_once (costOf : Nat → Nat) :
       · exact Or.inl (Or.inr h)
       · exact Or.inr h
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "while (monthAnchor(year, month + index + 1, anchorDay) <= nowMs) index += 1;"),
    ("functions/utils.ts", "return Date.UTC(year, monthIndex, Math.min(day, lastDay));"),
    ("functions/utils.ts", "return Math.round(prorated * PRICING.storagePerGbMonth);"),
    ("functions/utils.ts", "Item: { pk: pk, sk: `USAGEEVENT#${operationId}`, ttl: ttl },"),
    ("functions/utils.ts", "const nowMs = skewTolerantNow(previousUpdateMs);"),
-   ("functions/utils.ts", "const nowMs = skewTolerantNow(storageUpdatedAt);")]
+   ("functions/utils.ts", "const nowMs = skewTolerantNow(storageUpdatedAt);"),
+   ("functions/logic/billing.rs", "while month_anchor(year, month + index + 1, anchor_day) <= now_ms {"),
+   ("functions/logic/billing.rs", "round(prorated * STORAGE_PER_GB_MONTH)"),
+   ("functions/logic/billing.rs", "if cap.is_some_and(|bytes| delta > 0.0 && storage_bytes + delta > bytes) {"),
+   ("functions/logic/billing.rs", "let now_ms = skew_tolerant_now(previous_update, now_ms);")]
 
 end Proofs.Billing

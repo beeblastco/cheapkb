@@ -267,7 +267,7 @@ theorem drifts_without_keepEmbedded :
     exact .step _ _ r3 (.chunkRow s3 0 3 0 (by decide) (Nat.le_refl _) (fun h => nomatch h))
   · decide
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/chunk/index.ts", "resetAt && now <= resetAt"),

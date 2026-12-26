@@ -137,12 +137,14 @@ theorem fit_title_from_input (fits : Meta → Bool) (m : Meta) :
       addGreedy_other fits getTags putTags Meta.title (fun _ _ => rfl)]
     simp only [addOptional]; split <;> split <;> simp
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "const MAX_FILTERABLE_METADATA_BYTES = 2048;"),
    ("functions/utils.ts", "if (sourceKey !== undefined && fits({ ...fitted, sourceKey: sourceKey })) {"),
    ("functions/utils.ts", "if (title !== undefined && fits({ ...fitted, title: title })) {"),
    ("functions/utils.ts", "if (fits({ ...fitted, [field]: next })) fitted[field] = next;"),
-   ("functions/utils.ts", ") <= MAX_FILTERABLE_METADATA_BYTES;")]
+   ("functions/utils.ts", ") <= MAX_FILTERABLE_METADATA_BYTES;"),
+   ("functions/logic/metadata.rs", "const MAX_FILTERABLE_METADATA_BYTES: usize = 2048;"),
+   ("functions/logic/metadata.rs", "let fits = self.total + bytes <= MAX_FILTERABLE_METADATA_BYTES;")]
 
 end Proofs.Metadata

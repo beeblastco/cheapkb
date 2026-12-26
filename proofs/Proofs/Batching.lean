@@ -204,7 +204,7 @@ theorem packAll_error (lim : Limits) (items : List Item) (e : String)
             exact absurd hbig this.2.2
         · cases hstep
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/embed/index.ts", "const MAX_COHERE_ITEMS = 96;"),
    ("functions/embed/index.ts", "const MAX_COHERE_REQUEST_BYTES = 19 * 1024 * 1024;"),
@@ -214,6 +214,8 @@ def anchors : List (String × String) :=
    ("functions/utils.ts", "for (let i = 0; i < chunkItems.length; i += 25) {"),
    ("functions/chunk/index.ts", "const sendSize = 10;"),
    ("functions/embed/index.ts", "requestBytes > MAX_COHERE_REQUEST_BYTES)"),
-   ("functions/embed/index.ts", "if (currentBytes > MAX_COHERE_REQUEST_BYTES) {")]
+   ("functions/embed/index.ts", "if (currentBytes > MAX_COHERE_REQUEST_BYTES) {"),
+   ("functions/logic/batching.rs", "const MAX_COHERE_ITEMS: usize = 96;"),
+   ("functions/logic/batching.rs", "const MAX_COHERE_REQUEST_BYTES: usize = 19 * 1024 * 1024;")]
 
 end Proofs.Batching

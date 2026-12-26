@@ -195,7 +195,7 @@ theorem folder_key_isolated (valid : String → Entry V → Bool) (toPath : V �
         · cases h1; exact done _ _ _ (hof scope) (List.prefix_refl _) rfl
         · cases h1
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/query/index.ts", "if (!scope) return filters;"),
    ("functions/query/index.ts", "!prefix.startsWith(scope) &&\n    !scope.startsWith(prefix)"),
@@ -203,6 +203,10 @@ def anchors : List (String × String) :=
    ("functions/query/index.ts", "return { ...filters, folder: conditions };"),
    ("functions/query/index.ts", "if (key === \"userId\") continue;"),
    ("functions/query/index.ts", "{ userId: { $eq: userId } },"),
-   ("functions/query/index.ts", "return { $and: conditions };")]
+   ("functions/query/index.ts", "return { $and: conditions };"),
+   ("functions/logic/query_filter.rs", "if key == \"userId\" {\n            continue;"),
+   ("functions/logic/query_filter.rs", "json!({ \"userId\": { \"$eq\": user_id } }),"),
+   ("functions/logic/query_filter.rs", "Ok(json!({ \"$and\": conditions }))"),
+   ("functions/logic/query_filter.rs", "scoped.insert(\"folder\".to_string(), Value::Object(conditions));")]
 
 end Proofs.QueryFilter

@@ -433,7 +433,7 @@ theorem parseGuard_sound (maxT overlap maxChunks : Nat) (hlt : overlap < maxT) (
     _ ≤ 16 * ((windows maxT overlap sepToks pages).length * maxT) := Nat.mul_le_mul_left 16 hb
     _ = _ := by rw [Nat.mul_comm]
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
   [("functions/chunk/index.ts", "if (out.length > maxChunks) {"),
    ("functions/chunk/index.ts", "const keepFrom = Math.max(0, buffer.length - overlapTokens);"),
@@ -441,6 +441,9 @@ def anchors : List (String × String) :=
    ("functions/parse/index.ts", "const MAX_CHARS_PER_TOKEN = 16;"),
    ("functions/parse/index.ts", "if (textLength > maxChunks * maxTokens * MAX_CHARS_PER_TOKEN) {"),
    (".github/workflows/deploy.yml", "CHUNK_MAX_TOKENS: \"700\""),
-   (".github/workflows/deploy.yml", "CHUNK_OVERLAP_TOKENS: \"100\"")]
+   (".github/workflows/deploy.yml", "CHUNK_OVERLAP_TOKENS: \"100\""),
+   ("functions/documents/chunk.rs", "if chunks.len() > max_chunks {"),
+   ("functions/documents/chunk.rs", "let keep_from = buffer.len().saturating_sub(overlap_tokens);"),
+   ("functions/documents/chunk.rs", "if buffer.len() >= max_tokens {")]
 
 end Proofs.Chunker

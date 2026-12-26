@@ -177,7 +177,7 @@ theorem no_finalize_during_edit (p : Params) (s : St) (h : Reachable ⟨true⟩ 
   obtain ⟨h1, h2⟩ := leaseInv_reachable p s h d hd hu
   have := h2 e he; omega
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&")]

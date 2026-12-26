@@ -221,7 +221,7 @@ theorem drifts_without_snapAtMark :
   have r5 : Reachable v s5 := .step _ _ r4 (.markDeleting s4 0 (by decide) rfl)
   exact .step _ _ r5 (.refund s5 0 5 (by decide) rfl rfl rfl)
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes.
+/-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/utils.ts", "ConditionExpression: `storageBytes = :currentBytes AND ${storageUpdatedCondition}`,"),
