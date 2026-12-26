@@ -145,6 +145,7 @@ def anchors : List (String × String) :=
    ("functions/utils.ts", "if (fits({ ...fitted, [field]: next })) fitted[field] = next;"),
    ("functions/utils.ts", ") <= MAX_FILTERABLE_METADATA_BYTES;"),
    ("functions/logic/metadata.rs", "const MAX_FILTERABLE_METADATA_BYTES: usize = 2048;"),
-   ("functions/logic/metadata.rs", "let fits = self.total + bytes <= MAX_FILTERABLE_METADATA_BYTES;")]
+   ("functions/logic/metadata.rs", "let fits = self.total + bytes <= MAX_FILTERABLE_METADATA_BYTES;"),
+   ("functions/embed/mod.rs", "let mut metadata = fit_filterable_metadata(metadata);")]
 
 end Proofs.Metadata

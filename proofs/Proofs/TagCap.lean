@@ -70,6 +70,8 @@ theorem tags_le_cap (cap : Nat) (s : St) (h : Reachable cap s) : s.tags ≤ cap 
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/tags/create.ts", "const MAX_TAGS_PER_USER = 200;"),
-   ("functions/tags/create.ts", "if ((countRes.Count ?? 0) >= MAX_TAGS_PER_USER) {")]
+   ("functions/tags/create.ts", "if ((countRes.Count ?? 0) >= MAX_TAGS_PER_USER) {"),
+   ("functions/tags/create.rs", "const MAX_TAGS_PER_USER: i32 = 200;"),
+   ("functions/tags/create.rs", "if count.count >= MAX_TAGS_PER_USER {")]
 
 end Proofs.TagCap

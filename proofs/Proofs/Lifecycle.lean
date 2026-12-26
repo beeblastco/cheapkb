@@ -180,6 +180,7 @@ theorem no_finalize_during_edit (p : Params) (s : St) (h : Reachable ⟨true⟩ 
 /-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&")]
+  [("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&"),
+   ("functions/admin/reindex.rs", "\"QUEUED\" | \"PARSING\" | \"PARSED\" | \"CHUNKING\" | \"CHUNKED\" | \"EMBEDDING\"")]
 
 end Proofs.Lifecycle

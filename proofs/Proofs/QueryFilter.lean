@@ -207,6 +207,9 @@ def anchors : List (String × String) :=
    ("functions/logic/query_filter.rs", "if key == \"userId\" {\n            continue;"),
    ("functions/logic/query_filter.rs", "json!({ \"userId\": { \"$eq\": user_id } }),"),
    ("functions/logic/query_filter.rs", "Ok(json!({ \"$and\": conditions }))"),
-   ("functions/logic/query_filter.rs", "scoped.insert(\"folder\".to_string(), Value::Object(conditions));")]
+   ("functions/logic/query_filter.rs", "scoped.insert(\"folder\".to_string(), Value::Object(conditions));"),
+   ("functions/query/mod.rs", "let filters = scope_filters(filters, scope)?;"),
+   ("functions/query/mod.rs", "filter: build_filter(filters.as_ref(), user_id, &embedding_model())?,"),
+   ("functions/query/mod.rs", ".filter(to_document(&request.filter))")]
 
 end Proofs.QueryFilter

@@ -392,6 +392,23 @@ def anchors : List (String × String) :=
    ("functions/s3/ingest-adapter.ts", quoted recountFirst),
    ("functions/admin/upload.ts", quoted reserveSettled),
    ("functions/admin/reindex.ts", quoted reindexRead),
-   ("functions/admin/update.ts", s!" AND ({render noLateReplacement})")]
+   ("functions/admin/update.ts", s!" AND ({render noLateReplacement})"),
+   ("functions/utils.rs", quoted notDeleting),
+   ("functions/chunk/mod.rs", quoted notDeleting),
+   ("functions/utils.rs", quoted startStage),
+   ("functions/sweeper/mod.rs", quoted sweeperFail),
+   ("functions/admin/update.rs", quoted leaseHeld),
+   ("functions/embed/mod.rs", quoted markChunk),
+   ("functions/embed/mod.rs", quoted countChunk),
+   ("functions/chunk/mod.rs", quoted putChunkFirst),
+   ("functions/chunk/mod.rs", quoted putChunkAfterReset),
+   ("functions/embed/mod.rs", quoted finishEmbed),
+   ("functions/chunk/mod.rs", quoted finishChunk),
+   ("functions/utils.rs", quoted bucketUnchanged),
+   ("functions/admin/upload.rs", quoted (seqUnchanged "uploadSeq")),
+   ("functions/tags/create.rs", quoted (seqUnchanged "seq")),
+   ("functions/admin/upload.rs", quoted reserveSettled),
+   ("functions/admin/reindex.rs", quoted reindexRead),
+   ("functions/admin/update.rs", s!" AND ({render noLateReplacement})")]
 
 end Proofs.Conditions

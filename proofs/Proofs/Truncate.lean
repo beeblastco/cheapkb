@@ -97,6 +97,8 @@ theorem truncate_loses_at_most_three (bs : List UInt8) (maxBytes : Nat)
 def anchors : List (String × String) :=
   [("functions/embed/index.ts", "while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;"),
    ("functions/embed/index.ts", "const MAX_VECTOR_TEXT_BYTES = 32 * 1024;"),
-   ("functions/logic/truncate.rs", "while end > 0 && (bytes[end] & 0xc0) == 0x80 {")]
+   ("functions/logic/truncate.rs", "while end > 0 && (bytes[end] & 0xc0) == 0x80 {"),
+   ("functions/embed/mod.rs", "const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;"),
+   ("functions/embed/mod.rs", "truncate_utf8(&item.text, MAX_VECTOR_TEXT_BYTES).into(),")]
 
 end Proofs.Truncate

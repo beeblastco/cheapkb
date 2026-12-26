@@ -216,6 +216,16 @@ def anchors : List (String × String) :=
    ("functions/embed/index.ts", "requestBytes > MAX_COHERE_REQUEST_BYTES)"),
    ("functions/embed/index.ts", "if (currentBytes > MAX_COHERE_REQUEST_BYTES) {"),
    ("functions/logic/batching.rs", "const MAX_COHERE_ITEMS: usize = 96;"),
-   ("functions/logic/batching.rs", "const MAX_COHERE_REQUEST_BYTES: usize = 19 * 1024 * 1024;")]
+   ("functions/logic/batching.rs", "const MAX_COHERE_REQUEST_BYTES: usize = 19 * 1024 * 1024;"),
+   ("functions/embed/mod.rs", "const MAX_TRANSACT_CHUNKS: usize = 99;"),
+   ("functions/embed/mod.rs", "for group in chunks.chunks(MAX_TRANSACT_CHUNKS) {"),
+   ("functions/embed/mod.rs", "pack_embedding_batches(&sizes, embedding_request(&[]).len())"),
+   ("functions/embed/mod.rs", "size => size.clamp(1, 500) as usize,"),
+   ("functions/utils.rs", "const VECTOR_GET_BATCH: usize = 100;"),
+   ("functions/utils.rs", "const VECTOR_DELETE_BATCH: usize = 500;"),
+   ("functions/utils.rs", "vector_keys.chunks(VECTOR_DELETE_BATCH)"),
+   ("functions/utils.rs", "for batch in chunk_items.chunks(25) {"),
+   ("functions/chunk/mod.rs", "const SEND_BATCH: usize = 10;"),
+   ("functions/chunk/mod.rs", "stream::iter(messages.chunks(SEND_BATCH))")]
 
 end Proofs.Batching

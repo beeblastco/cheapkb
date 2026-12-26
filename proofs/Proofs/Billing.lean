@@ -235,6 +235,8 @@ def anchors : List (String × String) :=
    ("functions/logic/billing.rs", "while month_anchor(year, month + index + 1, anchor_day) <= now_ms {"),
    ("functions/logic/billing.rs", "round(prorated * STORAGE_PER_GB_MONTH)"),
    ("functions/logic/billing.rs", "if cap.is_some_and(|bytes| delta > 0.0 && storage_bytes + delta > bytes) {"),
-   ("functions/logic/billing.rs", "let now_ms = skew_tolerant_now(previous_update, now_ms);")]
+   ("functions/logic/billing.rs", "let now_ms = skew_tolerant_now(previous_update, now_ms);"),
+   ("functions/utils.rs", "let event_key = json!({ \"pk\": pk, \"sk\": format!(\"USAGEEVENT#{operation_id}\") });"),
+   ("functions/utils.rs", "let next = next_storage(&account, delta_bytes, cap_bytes, expected_bytes, now_ms());")]
 
 end Proofs.Billing

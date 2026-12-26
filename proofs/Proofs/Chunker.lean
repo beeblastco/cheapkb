@@ -444,6 +444,9 @@ def anchors : List (String × String) :=
    (".github/workflows/deploy.yml", "CHUNK_OVERLAP_TOKENS: \"100\""),
    ("functions/documents/chunk.rs", "if chunks.len() > max_chunks {"),
    ("functions/documents/chunk.rs", "let keep_from = buffer.len().saturating_sub(overlap_tokens);"),
-   ("functions/documents/chunk.rs", "if buffer.len() >= max_tokens {")]
+   ("functions/documents/chunk.rs", "if buffer.len() >= max_tokens {"),
+   ("functions/parse/mod.rs", "const MAX_CHARS_PER_TOKEN: i64 = 16;"),
+   ("functions/parse/mod.rs", "if text_length as i64 > max_chunks * max_tokens * MAX_CHARS_PER_TOKEN {"),
+   ("functions/chunk/mod.rs", "env_int(\"CHUNK_OVERLAP_TOKENS\", 100) as usize,")]
 
 end Proofs.Chunker

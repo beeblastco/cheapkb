@@ -153,6 +153,8 @@ def anchors : List (String × String) :=
    ("functions/utils.ts", "skewTolerantNow(Date.parse(String(item?.lastRefill ?? \"\"))),"),
    ("functions/utils.ts", "const MAX_CLOCK_SKEW_MS = 60 * 1000;"),
    ("functions/logic/rate_limit.rs", "let refilled = max.min(tokens + hours * refill_per_hour);"),
-   ("functions/logic/rate_limit.rs", "(refilled >= 1.0).then_some(refilled - 1.0)")]
+   ("functions/logic/rate_limit.rs", "(refilled >= 1.0).then_some(refilled - 1.0)"),
+   ("functions/utils.rs", "let now = skew_tolerant_now(js::parse_date(text(&bucket, \"lastRefill\")), now_ms());"),
+   ("functions/utils.rs", "let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {")]
 
 end Proofs.RateLimit

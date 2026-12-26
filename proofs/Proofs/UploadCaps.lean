@@ -313,6 +313,15 @@ def anchors : List (String × String) :=
    ("functions/utils.ts", "storageBytes + deltaBytes > capBytes"),
    ("functions/admin/upload.ts", "Math.floor((Date.parse(now) + REPLACEMENT_TTL_MS - Date.now()) / 1000)"),
    ("functions/utils.ts", "process.env.MAX_UPLOAD_BYTES ?? \"52428800\","),
-   ("functions/admin/upload.ts", "ProjectionExpression: \"uploadSeq, recentUploads, storageBytes\",")]
+   ("functions/admin/upload.ts", "ProjectionExpression: \"uploadSeq, recentUploads, storageBytes\","),
+   ("functions/admin/upload.rs", "const MAX_DOCUMENTS: usize = 1000;"),
+   ("functions/admin/upload.rs", "const MAX_IN_FLIGHT_DOCUMENTS: usize = 10;"),
+   ("functions/utils.rs", "env_int(\"MAX_STORAGE_BYTES\", 1_073_741_824)"),
+   ("functions/utils.rs", "env_int(\"MAX_UPLOAD_BYTES\", 52_428_800)"),
+   ("functions/admin/upload.rs", "if storage_bytes >= max_storage_bytes() as f64 {"),
+   ("functions/admin/upload.rs", "if upload.document.is_none() && document_ids.len() >= MAX_DOCUMENTS {"),
+   ("functions/admin/upload.rs", "if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS {"),
+   ("functions/admin/upload.rs", "((upload.now_ms + REPLACEMENT_TTL_MS - now).div_euclid(1000) - 1).max(1);"),
+   ("functions/admin/upload.rs", ".projection_expression(\"uploadSeq, recentUploads, storageBytes\")")]
 
 end Proofs.UploadCaps

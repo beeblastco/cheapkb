@@ -81,6 +81,9 @@ def anchors : List (String × String) :=
    ("functions/logic/lifecycle.rs", "const IN_FLIGHT_WINDOW_MS: i64 = 60 * 60 * 1000;"),
    ("functions/logic/lifecycle.rs", "const LATE_REPLACEMENT_GRACE_MS: i64 = 15 * 60 * 1000;"),
    ("functions/logic/lifecycle.rs", "pub(crate) const MAX_CLOCK_SKEW_MS: i64 = 60 * 1000;"),
-   ("functions/logic/lifecycle.rs", "const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;")]
+   ("functions/logic/lifecycle.rs", "const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;"),
+   ("functions/admin/upload.rs", "if is_document_in_flight(&document, now) {"),
+   ("functions/utils.rs", "pub const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;"),
+   ("functions/utils.rs", "pub const LATE_REPLACEMENT_GRACE_MS: i64 = 15 * 60 * 1000;")]
 
 end Proofs.InFlight
