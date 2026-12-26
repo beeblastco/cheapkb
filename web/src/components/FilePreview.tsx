@@ -1,4 +1,5 @@
 import { buttonVariants } from "@/components/ui/button";
+import { openPdf } from "@/lib/pdf-open";
 import { ExternalLink } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useEffect, useRef, useState } from "react";
@@ -137,14 +138,19 @@ function PdfPage({
   );
 }
 
-/** Loads a PDF once and lists its pages; each page draws itself near the viewport. */
+/** Loads a PDF and lists its pages; each page draws itself near the viewport. */
 function PdfPages({ url }: { url: string }): React.JSX.Element {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    let destroy = (): void => {};
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fail = (): void => {
+      if (signal.aborted) return;
+      setFailed(true);
+      controller.abort();
+    };
     // Lazy, so pdf.js only loads when a PDF is opened.
     import("pdfjs-dist")
       .then((pdfjs) => {
@@ -152,22 +158,14 @@ function PdfPages({ url }: { url: string }): React.JSX.Element {
           "pdfjs-dist/build/pdf.worker.mjs",
           import.meta.url,
         ).href;
-        const task = pdfjs.getDocument({ url: url });
-        destroy = () => void task.destroy();
-        if (cancelled) destroy();
-        return task.promise;
+        return openPdf(pdfjs, url, signal, fail);
       })
       .then((loaded) => {
-        if (!cancelled) setPdf(loaded);
+        if (!signal.aborted) setPdf(loaded);
         return undefined;
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-      destroy();
-    };
+      .catch(fail);
+    return () => controller.abort();
   }, [url]);
 
   if (failed) return <PreviewNote text="Couldn't load this PDF." />;
