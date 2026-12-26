@@ -7,16 +7,21 @@ use aws_lc_rs::digest::{SHA256, digest};
 use aws_sdk_bedrockruntime::{
     config::{
         ConfigBag, Intercept, RuntimeComponents,
-        interceptors::BeforeDeserializationInterceptorContextRef,
+        interceptors::{
+            BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef,
+        },
     },
     error::BoxError,
     operation::RequestId,
     primitives::Blob,
     types::Trace,
 };
-use aws_sdk_dynamodb::types::{
-    CancellationReason, DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem,
-    Update, WriteRequest,
+use aws_sdk_dynamodb::{
+    operation::update_item::{UpdateItemError, builders::UpdateItemFluentBuilder},
+    types::{
+        CancellationReason, DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem,
+        Update, WriteRequest,
+    },
 };
 use aws_sdk_s3::types::{Delete, ObjectIdentifier};
 use aws_sdk_s3vectors::types::PutInputVector;
@@ -31,7 +36,10 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     env,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -83,6 +91,10 @@ enum CohereEmbeddings {
     Plain(Vec<Vec<f32>>),
 }
 
+/// Counts how often the SDK sent one request, its own retries included.
+#[derive(Debug)]
+struct CountSends(Arc<AtomicU32>);
+
 /// What an edit sets on every vector of a document.
 #[derive(Default)]
 pub struct DocumentFields<'a> {
@@ -109,6 +121,23 @@ impl Intercept for CaptureInputTokens {
             .and_then(parse_int)
             .filter(|tokens| *tokens > 0)
             .and_then(|tokens| u32::try_from(tokens).ok());
+
+        Ok(())
+    }
+}
+
+impl Intercept for CountSends {
+    fn name(&self) -> &'static str {
+        "CountSends"
+    }
+
+    fn read_before_transmit(
+        &self,
+        _: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
 
         Ok(())
     }
@@ -706,7 +735,7 @@ pub async fn record_query_usage(
         results = "queryResults = if_not_exists(queryResults, :zero) + :n, ";
         values[":n"] = result_count.into();
     }
-    dynamo()
+    let update = dynamo()
         .update_item()
         .table_name(table_name)
         .set_key(item(
@@ -714,11 +743,9 @@ pub async fn record_query_usage(
         ))
         .update_expression(format!("SET queryOps = if_not_exists(queryOps, :zero) + :one, {results}costNano = if_not_exists(costNano, :zero) + :c, #day = :day, updatedAt = :t, #ttl = :ttl"))
         .set_expression_attribute_names(names([("#day", "day"), ("#ttl", "ttl")]))
-        .set_expression_attribute_values(item(values))
-        .send()
-        .await?;
+        .set_expression_attribute_values(item(values));
 
-    Ok(())
+    send_usage_update(update).await
 }
 
 /// Records a pipeline stage failure on its document, marking it FAILED on the third
@@ -834,67 +861,74 @@ pub async fn record_usage(
         ":ttl": ttl,
     }));
     let Some(operation_id) = operation_id else {
-        dynamo()
+        let update = dynamo()
             .update_item()
             .table_name(table_name)
             .set_key(key)
             .update_expression(expression)
             .set_expression_attribute_names(attribute_names)
-            .set_expression_attribute_values(values)
-            .send()
-            .await?;
-        return Ok(());
+            .set_expression_attribute_values(values);
+        return send_usage_update(update).await;
     };
 
     let event_key = json!({ "pk": pk, "sk": format!("USAGEEVENT#{operation_id}") });
     let mut event = event_key.clone();
     event["ttl"] = ttl.into();
-    let written = dynamo()
-        .transact_write_items()
-        .transact_items(
-            TransactWriteItem::builder()
-                .update(
-                    Update::builder()
-                        .table_name(table_name)
-                        .set_key(key)
-                        .update_expression(expression)
-                        .set_expression_attribute_names(attribute_names)
-                        .set_expression_attribute_values(values)
-                        .build()?,
-                )
-                .build(),
-        )
-        .transact_items(
-            TransactWriteItem::builder()
-                .put(
-                    Put::builder()
-                        .table_name(table_name)
-                        .set_item(item(event))
-                        .condition_expression("attribute_not_exists(pk)")
-                        .build()?,
-                )
-                .build(),
-        )
-        .send()
-        .await
-        .map_err(anyhow::Error::from);
-    if let Err(error) = written {
-        if cancellation_reasons(&error).is_none() {
+    let transact_items = vec![
+        TransactWriteItem::builder()
+            .update(
+                Update::builder()
+                    .table_name(table_name)
+                    .set_key(key)
+                    .update_expression(expression)
+                    .set_expression_attribute_names(attribute_names)
+                    .set_expression_attribute_values(values)
+                    .build()?,
+            )
+            .build(),
+        TransactWriteItem::builder()
+            .put(
+                Put::builder()
+                    .table_name(table_name)
+                    .set_item(item(event))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?,
+            )
+            .build(),
+    ];
+    let mut attempt = 0;
+    loop {
+        let written = dynamo()
+            .transact_write_items()
+            .set_transact_items(Some(transact_items.clone()))
+            .send()
+            .await
+            .map_err(anyhow::Error::from);
+        let Err(error) = written else {
+            return Ok(());
+        };
+        let Some(reasons) = cancellation_reasons(&error) else {
             return Err(error);
-        }
+        };
         let existing = dynamo()
             .get_item()
             .table_name(table_name)
-            .set_key(item(event_key))
+            .set_key(item(event_key.clone()))
             .consistent_read(true)
             .send()
             .await?;
-        if existing.item.is_none() {
+        if existing.item.is_some() {
+            return Ok(());
+        }
+        let is_conflict = reasons
+            .iter()
+            .any(|reason| reason.code() == Some("TransactionConflict"));
+        attempt += 1;
+        if !is_conflict || attempt == CONFLICT_ATTEMPTS {
             return Err(error);
         }
+        wait_after_conflict(attempt - 1).await;
     }
-
-    Ok(())
 }
 
 /// Sets the tags and folder on a document's vectors and returns how many were rewritten.
@@ -1443,6 +1477,33 @@ pub fn truthy(value: Option<&Value>) -> bool {
 
 pub async fn delay_ms(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+/// Adds to the day's usage row, again after an ingest charge that held it. Only a first send that
+/// DynamoDB refused is repeated: an earlier one that got no answer may have been counted.
+async fn send_usage_update(update: UpdateItemFluentBuilder) -> Result<()> {
+    let mut attempt = 0;
+    loop {
+        let sends = Arc::new(AtomicU32::new(0));
+        let written = update
+            .clone()
+            .customize()
+            .interceptor(CountSends(sends.clone()))
+            .send()
+            .await;
+        let Err(error) = written else {
+            return Ok(());
+        };
+        let is_conflict = matches!(
+            error.as_service_error(),
+            Some(UpdateItemError::TransactionConflictException(_))
+        );
+        attempt += 1;
+        if !is_conflict || sends.load(Ordering::Relaxed) > 1 || attempt == CONFLICT_ATTEMPTS {
+            return Err(error.into());
+        }
+        wait_after_conflict(attempt - 1).await;
+    }
 }
 
 /// Sums the nano USD cost of a user's daily usage rows between two days.
