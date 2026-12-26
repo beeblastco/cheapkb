@@ -959,17 +959,19 @@ export async function setDocumentStatus(
 }
 
 /** Moves a document into the parse or chunk stage. Reindex and replacement leave EMBEDDED
- * first, so an EMBEDDED document means a late redelivery, refused like a deleted one. */
+ * first, so an EMBEDDED document means a late redelivery, refused like a deleted one.
+ * Returns the updated row, so a stage does not read it again. */
 export async function startStage(
   documentId: string,
   tableName: string,
   status: "CHUNKING" | "PARSING",
   now: string,
-): Promise<void> {
-  await dynamo.send(
+): Promise<DocumentRow> {
+  const { Attributes } = await dynamo.send(
     new UpdateCommand({
       TableName: tableName,
       Key: { pk: `DOC#${documentId}`, sk: "META" },
+      ReturnValues: "ALL_NEW",
       UpdateExpression: "SET #s = :s, updatedAt = :t",
       ConditionExpression:
         "attribute_exists(pk) AND NOT #s IN (:deleting, :embedded)",
@@ -982,6 +984,8 @@ export async function startStage(
       },
     }),
   );
+
+  return Attributes as DocumentRow;
 }
 
 /** Adds deltaBytes to the account's storage and accrued cost, once per operationId.

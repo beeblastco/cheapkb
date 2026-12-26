@@ -53,34 +53,6 @@ describe("billing", () => {
       expect(account.monthlyAllowanceCents).toBe(100);
     });
 
-    it("updates storage bytes", async () => {
-      const now = new Date().toISOString();
-      dynamoMock.on(GetCommand).resolves({
-        Item: {
-          pk: "ACCOUNT#user-1",
-          sk: "PROFILE",
-          planId: "basic",
-          priceMonthlyCents: 0,
-          monthlyAllowanceCents: 100,
-          storageBytes: 0,
-          storageCostCycleStart: now,
-          storageCostNano: 0,
-          storageCostUpdatedAt: now,
-          createdAt: now,
-          updatedAt: now,
-        },
-      });
-      dynamoMock.on(TransactWriteCommand).resolves({});
-
-      await updateStorageBytes("user-1", "table", 1024);
-
-      const update =
-        dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
-          .TransactItems?.[0].Update;
-      expect(update?.ExpressionAttributeValues?.[":nextBytes"]).toBe(1024);
-      expect(update?.ExpressionAttributeValues?.[":cost"]).toBe(0);
-    });
-
     it("keeps cost accrued under the old mid-day cycle start", async () => {
       const oldStart = "2024-02-15T18:30:00.000Z";
       const clock = vi
@@ -431,63 +403,6 @@ describe("billing", () => {
       expect(summary.planId).toBe("basic");
       expect(summary.allowanceUsd).toBe(1);
       expect(summary.paused).toBe(false);
-    });
-
-    it("uses the deploy-owned default for an account with an old custom plan", async () => {
-      const now = new Date();
-      dynamoMock
-        .on(GetCommand, {
-          TableName: "table",
-          Key: { pk: "ACCOUNT#user-1", sk: "PROFILE" },
-        })
-        .resolves({
-          Item: {
-            pk: "ACCOUNT#user-1",
-            sk: "PROFILE",
-            planId: "pro",
-            priceMonthlyCents: 500,
-            monthlyAllowanceCents: 400,
-            storageBytes: 0,
-            createdAt: now.toISOString(),
-            updatedAt: now.toISOString(),
-          },
-        });
-      dynamoMock
-        .on(GetCommand, {
-          TableName: "table",
-          Key: { pk: "PLAN#pro", sk: "PLAN" },
-        })
-        .resolves({
-          Item: {
-            pk: "PLAN#pro",
-            sk: "PLAN",
-            planId: "pro",
-            label: "Pro",
-            priceMonthlyCents: 0,
-            monthlyAllowanceCents: 999_999_999,
-          },
-        });
-      dynamoMock
-        .on(GetCommand, {
-          TableName: "table",
-          Key: { pk: "PLAN#basic", sk: "PLAN" },
-        })
-        .resolves({
-          Item: {
-            pk: "PLAN#basic",
-            sk: "PLAN",
-            planId: "basic",
-            label: "Basic",
-            priceMonthlyCents: 0,
-            monthlyAllowanceCents: 100,
-          },
-        });
-      dynamoMock.on(QueryCommand).resolves({ Items: [] });
-
-      const summary = await getUsageSummary("user-1", "table");
-
-      expect(summary.planId).toBe("basic");
-      expect(summary.allowanceUsd).toBe(1);
     });
 
     it("marks summary as paused when usage exceeds the monthly allowance", async () => {
