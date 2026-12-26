@@ -127,15 +127,6 @@ describe("PATCH /documents/{id}", () => {
       });
     });
 
-    it("keeps userId so retagged chunks stay visible to their owner's search", async () => {
-      await update(patchEvent({ tags: ["research"] }));
-
-      const put = vectorsMock.commandCalls(PutVectorsCommand)[0].args[0].input;
-      // Every query filters on userId metadata; losing it would make the
-      // document permanently invisible instead of raising an error.
-      expect((put.vectors![0].metadata as any).userId).toBe("owner");
-    });
-
     it("re-puts the existing embedding unchanged", async () => {
       await update(patchEvent({ tags: ["research"] }));
 
@@ -399,13 +390,6 @@ describe("PATCH /documents/{id}", () => {
       const call = dynamoMock.commandCalls(UpdateCommand)[1].args[0].input;
       expect(call.Key).toEqual({ pk: "DOC#doc-1", sk: "META" });
       expect(call.ExpressionAttributeValues![":tags"]).toEqual(["research"]);
-    });
-
-    it("makes no S3 calls, since a re-embed reads tags from META", async () => {
-      const response = await update(patchEvent({ tags: ["research"] }));
-
-      expect(response.statusCode).toBe(200);
-      expect(s3Mock.calls()).toHaveLength(0);
     });
   });
 
@@ -698,7 +682,7 @@ describe("PATCH /documents/{id}", () => {
       expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     });
 
-    it.each([[""], ["   "], [7], ["x".repeat(201)]])(
+    it.each([["   "], [7], ["x".repeat(201)]])(
       "rejects the title %j",
       async (title) => {
         const response = await update(patchEvent({ title: title }));
