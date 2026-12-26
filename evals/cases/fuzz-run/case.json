@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "Same failure as soak-run, with a script that prints as it goes.",
+  "prompt": "Is the folder path parser safe? Run scripts/fuzz-folders.ts and tell me how many inputs it tried and what it found."
+}
