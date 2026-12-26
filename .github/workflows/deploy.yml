@@ -195,6 +195,8 @@ jobs:
       - name: Deploy production
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          # Without this the deploy deletes the role it runs as.
+          DEPLOY_ROLE_REPO: ${{ github.repository }}
           DOMAIN: cheapkb.beeblast.co
           POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
