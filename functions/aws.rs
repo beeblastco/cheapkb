@@ -86,6 +86,15 @@ pub async fn fetch(
     .with_context(|| format!("{method} {url} timed out"))?
 }
 
+/// Opens the DynamoDB connection during start-up, when Lambda gives a full core at any memory
+/// size. The call is free, and a refusal or a timeout changes nothing for the first request.
+pub async fn warm_up() {
+    let call = DYNAMO.describe_endpoints().customize().config_override(
+        aws_sdk_dynamodb::config::Builder::new().retry_config(RetryConfig::disabled()),
+    );
+    let _ = tokio::time::timeout(Duration::from_millis(500), call.send()).await;
+}
+
 pub fn bedrock() -> &'static aws_sdk_bedrockruntime::Client {
     &BEDROCK
 }

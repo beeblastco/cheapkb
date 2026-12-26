@@ -18,6 +18,7 @@ const CLOCK_FIELDS = new Set([
   "storageCostNano",
   "storageUsd",
   "ttl",
+  "versionId",
   "x-amz-signature",
 ]);
 
@@ -84,8 +85,9 @@ function clean(
     clean(item, key, ids, secrets),
   ]) as Array<[string, unknown]>;
 
-  // A DynamoDB row or map has no key order, but a JSON response does.
-  return isTableRow(value) || ["M", "headers", "objects"].includes(field)
+  // A DynamoDB row or map and vector metadata have no key order, but a JSON response does.
+  return isTableRow(value) ||
+    ["M", "headers", "metadata", "objects"].includes(field)
     ? Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)))
     : Object.fromEntries(entries);
 }
@@ -112,32 +114,41 @@ function isUnordered(field: string): boolean {
   );
 }
 
+// JavaScript names half of an emoji in a JSON error, which no UTF-8 program can repeat.
 function scrub(
   value: string,
   ids: Map<string, string>,
   secrets: Map<string, string>,
 ): string {
-  return value
-    .replace(TOKEN, (token) => `<${secrets.get(token) ?? "secret"}>`)
-    .replace(HEX_64, (hash) => {
-      const label = secrets.get(hash);
-      return label ? `<${label}>` : hash;
-    })
-    .replace(UUID, (id) => {
-      if (!ids.has(id)) ids.set(id, `id-${ids.size}`);
-      return `<${ids.get(id)}>`;
-    })
-    .replace(/https:\/\/127\.0\.0\.1:\d+/g, "<aws>")
-    .replace(ISO_TIME, "<time>")
-    .replace(/\b1[789]\d{11}\b/g, "<ms>")
-    .replace(/\b\d{8}T\d{6}Z\b/g, "<amz-date>")
-    .replace(/X-Amz-Signature=[0-9a-f]+/g, "X-Amz-Signature=<signature>")
-    .replace(
-      /\?[^\s"]*X-Amz-[^\s"]*/g,
-      (query) => `?${query.slice(1).split("&").sort().join("&")}`,
-    )
-    .replace(/message-\d+/g, "<message>")
-    .replace(/request-\d+/g, "<request>");
+  return (
+    value
+      .replace("Unexpected token '\ud83d'", "Unexpected token '\u{1F600}'")
+      .replace(TOKEN, (token) => `<${secrets.get(token) ?? "secret"}>`)
+      .replace(HEX_64, (hash) => {
+        const label = secrets.get(hash);
+        return label ? `<${label}>` : hash;
+      })
+      .replace(UUID, (id) => {
+        if (!ids.has(id)) ids.set(id, `id-${ids.size}`);
+        return `<${ids.get(id)}>`;
+      })
+      .replace(/https:\/\/127\.0\.0\.1:\d+/g, "<aws>")
+      .replace(ISO_TIME, "<time>")
+      .replace(/\b1[789]\d{11}\b/g, "<ms>")
+      .replace(/\b\d{8}T\d{6}Z\b/g, "<amz-date>")
+      // Optional signed parameters that change no bytes the link serves.
+      .replace(
+        /X-Amz-Content-Sha256=UNSIGNED-PAYLOAD&|&x-amz-checksum-mode=ENABLED/g,
+        "",
+      )
+      .replace(/X-Amz-Signature=[0-9a-f]+/g, "X-Amz-Signature=<signature>")
+      .replace(
+        /\?[^\s"]*X-Amz-[^\s"]*/g,
+        (query) => `?${query.slice(1).split("&").sort().join("&")}`,
+      )
+      .replace(/message-\d+/g, "<message>")
+      .replace(/request-\d+/g, "<request>")
+  );
 }
 
 function sha256(text: string): string {

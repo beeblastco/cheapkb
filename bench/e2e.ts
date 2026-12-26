@@ -9,7 +9,6 @@ import { normalize, type Step } from "./normalize.ts";
 // vector and queued message. Usage: node bench/e2e.ts [node rust]
 // One side alone: node bench/e2e.ts record node out.json
 const args = process.argv.slice(2);
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 if (args[0] === "record") {
   await startServices();
   let failed = false;

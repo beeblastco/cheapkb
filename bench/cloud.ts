@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { FUNCTIONS, ROUTES } from "./functions.ts";
 import { type Invocation, Sandbox, type Version } from "./lambda.ts";
 
@@ -367,6 +369,10 @@ export class Cloud {
 
 /** Starts DynamoDB Local and the AWS fakes on their own cores. */
 export async function startServices(): Promise<void> {
+  setDefaultCACertificates([
+    ...getCACertificates("default"),
+    readFileSync(`${LAB}/tls/ca.pem`, "utf8"),
+  ]);
   services = [
     spawn(
       "taskset",

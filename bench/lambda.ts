@@ -17,6 +17,10 @@ const CGROUP = "/sys/fs/cgroup";
 // Lambda gives one vCPU per 1,769 MB, handed out in 20 ms periods.
 const MB_PER_VCPU = 1769;
 const PERIOD_US = 20_000;
+const VERSIONS = ["node", "rust"];
+// Arguments: the cgroup root, the sandbox id, the task folder, the cores, the root and the runtime.
+const START_SCRIPT = `for c in cpu cpuacct memory; do echo $$ > "$0/$c/$1/cgroup.procs"; done
+cd "$2" && exec /usr/bin/taskset -c "$3" /usr/sbin/chroot "$4" "$5"`;
 // The fakes run on the other cores, so they never take CPU from the function.
 const FUNCTION_CPUS = "0,1";
 
@@ -55,6 +59,11 @@ export class Sandbox {
     memory = FUNCTIONS[name].memory,
     limited = true,
   ) {
+    if (!Object.hasOwn(FUNCTIONS, name)) throw new Error(`No function ${name}`);
+    if (!VERSIONS.includes(version)) throw new Error(`No version ${version}`);
+    if (!Number.isInteger(memory) || memory < 128 || memory > 10_240) {
+      throw new Error(`${memory} MB is not a Lambda memory size`);
+    }
     this.name = name;
     this.version = version;
     this.memory = memory;
@@ -94,7 +103,13 @@ export class Sandbox {
       "/bin/sh",
       [
         "-c",
-        `for c in cpu cpuacct memory; do echo $$ > ${CGROUP}/$c/${this.id}/cgroup.procs; done; cd ${ROOT}${task}; exec /usr/bin/taskset -c ${FUNCTION_CPUS} /usr/sbin/chroot ${ROOT} ${command}`,
+        START_SCRIPT,
+        CGROUP,
+        this.id,
+        `${ROOT}${task}`,
+        FUNCTION_CPUS,
+        ROOT,
+        command,
       ],
       {
         env: {

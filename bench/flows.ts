@@ -206,6 +206,7 @@ export function allFlows(): Record<string, (flow: Flow) => Promise<void>> {
     "two customers": twoCustomersFlow,
     limits: limitsFlow,
     failures: failuresFlow,
+    "removed in S3": removedInS3Flow,
     reset: resetFlow,
   };
 }
@@ -1286,6 +1287,24 @@ async function failuresFlow(flow: Flow): Promise<void> {
   await flow.state("unusable messages");
   await flow.cloud.invoke("sweeper", {});
   await flow.settle();
+}
+
+/** A file deleted in the S3 console takes its document with it, but not one that lost no file. */
+async function removedInS3Flow(flow: Flow): Promise<void> {
+  const fields = { filename: "gone.md", mimeType: "text/markdown" };
+  const kept = await flow.add({ ...fields, filename: "kept.md" }, text(60, 61));
+  const gone = await flow.add(fields, text(900, 62));
+  await flow.settle();
+  await control("/delete-file", { documentId: gone });
+  await flow.settle();
+  await flow.api("removed", "GET", `/documents/${gone}`);
+  await flow.api("kept", "GET", `/documents/${kept}`);
+  await flow.api("list", "GET", "/documents");
+  await flow.api("usage", "GET", "/account/usage");
+  await flow.state("after removal");
+  await flow.add(fields, text(900, 62));
+  await flow.settle();
+  await flow.api("same file again", "GET", "/documents");
 }
 
 async function resetFlow(flow: Flow): Promise<void> {

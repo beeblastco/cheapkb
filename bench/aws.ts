@@ -157,6 +157,13 @@ async function control(
   } else if (url.pathname === "/events") {
     output = events;
     events = [];
+  } else if (url.pathname === "/delete-file") {
+    // Someone deletes an uploaded file in the S3 console, which hides it behind a marker.
+    for (const key of [...objects.keys()].filter((name) =>
+      name.includes(`/raw/${input.documentId}/`),
+    )) {
+      markDeleted(key);
+    }
   } else if (url.pathname === "/receive") {
     output = receive(input.queue, input.max);
   } else if (url.pathname === "/settle") {
@@ -341,10 +348,14 @@ async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
       reply = problem
         ? s3Error(403, "SignatureDoesNotMatch", problem)
         : await handle();
-      if (problem) console.error(`[aws] ${service}:${op} ${problem}`);
+      if (problem) console.error("[aws] %s:%s %s", service, op, problem);
     } catch (error) {
-      console.error(`[aws] ${service}:${op}`, error);
-      reply = { status: 500, body: JSON.stringify({ message: String(error) }) };
+      console.error("[aws] %s:%s", service, op, error);
+      reply = {
+        status: 500,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: "The fake failed, see its log" }),
+      };
     }
   }
 
@@ -555,6 +566,19 @@ function putObject(
   return version;
 }
 
+function markDeleted(key: string): void {
+  sequence += 1;
+  const marker = {
+    versionId: `v${sequence}`,
+    marker: true,
+    body: Buffer.alloc(0),
+    headers: {},
+    modified: new Date().toISOString(),
+  };
+  objects.set(key, [marker, ...(objects.get(key) ?? [])]);
+  pushS3Event("ObjectRemoved:DeleteMarkerCreated", key, marker);
+}
+
 function pushS3Event(
   eventName: string,
   path: string,
@@ -651,16 +675,7 @@ function s3(op: string, url: URL, req: IncomingMessage, body: Buffer): Reply {
     if (versionId) {
       removeVersion(key, versionId);
     } else {
-      sequence += 1;
-      const marker = {
-        versionId: `v${sequence}`,
-        marker: true,
-        body: Buffer.alloc(0),
-        headers: {},
-        modified: new Date().toISOString(),
-      };
-      objects.set(key, [marker, ...(objects.get(key) ?? [])]);
-      pushS3Event("ObjectRemoved:DeleteMarkerCreated", key, marker);
+      markDeleted(key);
     }
     return { status: 204 };
   }
@@ -842,7 +857,10 @@ function s3vectors(op: string, input: Record<string, unknown>): Reply {
       }),
     };
   } else {
-    const query = (input.queryVector as { float32: number[] }).float32;
+    // S3 Vectors keeps 32 bits of every number, in the query as in the stored vectors.
+    const query = Float32Array.from(
+      (input.queryVector as { float32: number[] }).float32,
+    );
     const norm = Math.hypot(...query);
     output = {
       distanceMetric: "cosine",
