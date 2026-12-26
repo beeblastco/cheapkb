@@ -34,11 +34,11 @@ const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
 // A transaction holds up to 100 items: the chunk rows plus their META row.
 const MAX_TRANSACT_CHUNKS: usize = 99;
 
-// A throttled chunk is sent again after a wait that doubles up to the longest delay SQS allows,
-// then takes the usual three receives, so it still reaches the dead-letter queue.
-const THROTTLE_FIRST_WAIT_SECONDS: f64 = 120.0;
+// A throttled chunk is sent again, first soon and then after waits that double up to SQS's longest
+// delay, over an hour in all. After that it takes the usual three receives to the dead-letter queue.
+const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
 const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
-const THROTTLE_RESENDS: i32 = 8;
+const THROTTLE_RESENDS: i32 = 12;
 const SEND_BATCH: usize = 10;
 
 type LoadedDocuments = HashMap<String, Result<Option<Row>, Arc<anyhow::Error>>>;

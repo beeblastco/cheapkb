@@ -10,8 +10,8 @@ use cheapkb_logic::{is_owned_in_scope, js};
 use futures::future::try_join;
 use serde_json::{Value, json};
 
-// SQS gives a message 3 receives at 900s visibility, so a document still in a
-// processing status after an hour is stuck and safe to restart.
+// A document still processing after an hour is stuck or waiting out a throttled Bedrock. Either is
+// safe to restart, since the embed stage drops chunks made before the reindex.
 const STALE_PROCESSING_MS: i64 = 60 * 60 * 1000;
 // Matches the ingest adapter's grace for a late replacement POST, so a reindex
 // never races a replacement that may still land.
