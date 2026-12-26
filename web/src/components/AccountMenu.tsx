@@ -65,7 +65,6 @@ export function AccountMenu({
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label="Account menu"
-          className="cursor-pointer"
           render={<Button size="icon-sm" variant="ghost" />}
         >
           <Avatar>
@@ -92,35 +91,22 @@ export function AccountMenu({
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="cursor-pointer"
-              onClick={() => onOpenSettings("usage")}
-            >
+            <DropdownMenuItem onClick={() => onOpenSettings("usage")}>
               <Settings /> Settings
             </DropdownMenuItem>
-            <DropdownMenuItem
-              className="cursor-pointer"
-              onClick={() => onOpenSettings("agent")}
-            >
+            <DropdownMenuItem onClick={() => onOpenSettings("agent")}>
               <Plug /> Connect agent
             </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem
-              className="cursor-pointer"
-              onClick={() => setPolicy("terms")}
-            >
+            <DropdownMenuItem onClick={() => setPolicy("terms")}>
               <Scale /> Terms and conditions
             </DropdownMenuItem>
-            <DropdownMenuItem
-              className="cursor-pointer"
-              onClick={() => setPolicy("privacy")}
-            >
+            <DropdownMenuItem onClick={() => setPolicy("privacy")}>
               <Shield /> Privacy policy
             </DropdownMenuItem>
             <DropdownMenuItem
-              className="cursor-pointer"
               render={
                 <a
                   href="https://github.com/beeblastco/cheapkb/issues"
@@ -134,11 +120,7 @@ export function AccountMenu({
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem
-              className="cursor-pointer"
-              onClick={onSignOut}
-              variant="destructive"
-            >
+            <DropdownMenuItem onClick={onSignOut} variant="destructive">
               <LogOut /> Log out
             </DropdownMenuItem>
             <DropdownMenuItem

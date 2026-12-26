@@ -81,7 +81,7 @@ const PERMISSION_HINTS: Record<McpPermission, string> = {
 export type SettingsTab = "usage" | "agent" | "account";
 
 /** Settings dialog with usage, MCP agent connection and account data tabs.
- * App opens it from the account menu's Settings item. */
+ * Workspace opens it from the account menu's Settings item. */
 export function SettingsDialog({
   documents,
   folders,
@@ -234,15 +234,9 @@ export function SettingsDialog({
           value={tab ?? "usage"}
         >
           <TabsList>
-            <TabsTrigger className="cursor-pointer" value="usage">
-              Usage
-            </TabsTrigger>
-            <TabsTrigger className="cursor-pointer" value="agent">
-              Connect agent
-            </TabsTrigger>
-            <TabsTrigger className="cursor-pointer" value="account">
-              Account
-            </TabsTrigger>
+            <TabsTrigger value="usage">Usage</TabsTrigger>
+            <TabsTrigger value="agent">Connect agent</TabsTrigger>
+            <TabsTrigger value="account">Account</TabsTrigger>
           </TabsList>
 
           <TabsContent value="usage">
@@ -277,7 +271,6 @@ export function SettingsDialog({
                       : `${keys.length} ${keys.length === 1 ? "key" : "keys"}`}
                 </p>
                 <Button
-                  className="cursor-pointer"
                   disabled={keys === undefined}
                   onClick={openNewKey}
                   size="sm"
@@ -325,21 +318,15 @@ export function SettingsDialog({
               ) : null}
               <Tabs defaultValue="claude">
                 <TabsList variant="line">
-                  <TabsTrigger className="cursor-pointer" value="claude">
-                    Claude Code
-                  </TabsTrigger>
-                  <TabsTrigger className="cursor-pointer" value="broods">
-                    Broods
-                  </TabsTrigger>
+                  <TabsTrigger value="claude">Claude Code</TabsTrigger>
+                  <TabsTrigger value="broods">Broods</TabsTrigger>
                 </TabsList>
                 <TabsContent value="claude">
-                  <div className="flex flex-col gap-2">
-                    <CodeLine
-                      lang="shell"
-                      onCopy={copy}
-                      text={`claude mcp add --transport http cheapkb ${mcpUrl} \\\n  --header "Authorization: Bearer ${shownKey}"`}
-                    />
-                  </div>
+                  <CodeLine
+                    lang="shell"
+                    onCopy={copy}
+                    text={`claude mcp add --transport http cheapkb ${mcpUrl} \\\n  --header "Authorization: Bearer ${shownKey}"`}
+                  />
                 </TabsContent>
                 <TabsContent value="broods">
                   <div className="flex flex-col gap-2">
@@ -378,12 +365,7 @@ export function SettingsDialog({
                       text={created.apiKey}
                     />
                     <DialogFooter>
-                      <Button
-                        className="cursor-pointer"
-                        onClick={() => setCreating(false)}
-                      >
-                        Done
-                      </Button>
+                      <Button onClick={() => setCreating(false)}>Done</Button>
                     </DialogFooter>
                   </>
                 ) : (
@@ -412,7 +394,7 @@ export function SettingsDialog({
                           <DropdownMenuTrigger
                             render={
                               <Button
-                                className="cursor-pointer justify-between"
+                                className="justify-between"
                                 variant="outline"
                               />
                             }
@@ -487,18 +469,13 @@ export function SettingsDialog({
                     </FieldGroup>
                     <DialogFooter>
                       <Button
-                        className="cursor-pointer"
                         onClick={() => setCreating(false)}
                         type="button"
                         variant="outline"
                       >
                         Cancel
                       </Button>
-                      <Button
-                        className="cursor-pointer"
-                        disabled={savingKey}
-                        type="submit"
-                      >
+                      <Button disabled={savingKey} type="submit">
                         <KeyRound data-icon="inline-start" />
                         Create key
                       </Button>
@@ -535,7 +512,7 @@ export function SettingsDialog({
 }
 
 /** Syntax-highlighted snippet with a copy button, for the MCP key and agent setup.
- * An optional note labels it, such as the file it belongs in. */
+ * An optional note labels it. */
 function CodeLine({
   lang,
   note,
@@ -561,7 +538,6 @@ function CodeLine({
       </div>
       <Button
         aria-label="Copy"
-        className="cursor-pointer"
         onClick={() => onCopy(text)}
         size="icon-xs"
         variant="ghost"
@@ -591,7 +567,7 @@ function ConfirmButton({
   label?: string;
   onConfirm: () => void;
   title: string;
-  variant: "destructive" | "ghost" | "outline";
+  variant: "destructive" | "ghost";
 }): React.JSX.Element {
   return (
     <AlertDialog>
@@ -599,7 +575,6 @@ function ConfirmButton({
         render={
           <Button
             aria-label={label}
-            className="cursor-pointer"
             disabled={disabled}
             size={label ? "icon-sm" : "sm"}
             variant={variant}

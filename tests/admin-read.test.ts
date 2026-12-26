@@ -7,6 +7,7 @@ import {
   type QueryCommandInput,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
+import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Real signing needs a bucket, a region and any credentials; nothing is sent.
@@ -444,6 +445,54 @@ describe("document read APIs", () => {
         { path: "team/", count: 1, failed: 0, files: 1, indexed: 1 },
       ]);
       expect(outside.statusCode).toBe(403);
+    });
+  });
+
+  describe("gzip", () => {
+    it.each(["GET /documents", "GET /folders"])(
+      "compresses a large %s response for a client that takes gzip",
+      async (routeKey) => {
+        mockFolders(100);
+
+        const plain = await listDocuments(apiEvent({ routeKey: routeKey }));
+        const zipped = await listDocuments(
+          apiEvent({
+            routeKey: routeKey,
+            headers: { "accept-encoding": "gzip, deflate, br" },
+          }),
+        );
+
+        expect(zipped).toMatchObject({
+          statusCode: 200,
+          isBase64Encoded: true,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+            Vary: "Accept-Encoding",
+          },
+        });
+        expect(gunzipSync(Buffer.from(zipped.body!, "base64")).toString()).toBe(
+          plain.body,
+        );
+      },
+    );
+
+    it.each([
+      ["no accept-encoding", {}, 100],
+      ["only br", { "accept-encoding": "br" }, 100],
+      ["gzip;q=0", { "accept-encoding": "br, gzip;q=0" }, 100],
+      ["gzip; q=0.0", { "accept-encoding": "gzip; q=0.0" }, 100],
+      ["a small body", { "accept-encoding": "gzip" }, 1],
+    ])("answers plain JSON for %s", async (_, headers, count) => {
+      mockFolders(count);
+
+      const response = await listDocuments(
+        apiEvent({ routeKey: "GET /documents", headers: headers }),
+      );
+
+      expect(response.isBase64Encoded).toBeUndefined();
+      expect(response.headers).toEqual({ "Content-Type": "application/json" });
+      expect(JSON.parse(response.body!).count).toBe(count);
     });
   });
 
@@ -972,6 +1021,16 @@ describe("document read APIs", () => {
     });
   });
 });
+
+/** Answers the index with this many documents, each in its own folder, and no empty folders. */
+function mockFolders(count: number): void {
+  dynamoMock.on(QueryCommand).resolves({ Items: [] });
+  dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+    Items: Array.from({ length: count }, (_, index) =>
+      row(`doc-${index}`, `f${index}/`, "2026-03-01T00:00:00.000Z"),
+    ),
+  });
+}
 
 /** The item with only the fields a query's ProjectionExpression names, or all without one. */
 function project(
