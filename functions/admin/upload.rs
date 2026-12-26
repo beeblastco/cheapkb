@@ -60,6 +60,7 @@ struct Upload<'a> {
     folder: String,
     mime_type: &'a str,
     now_ms: i64,
+    /// Empty on a first upload, whose form carries no token.
     replacement_token: String,
     source_key: String,
     user_id: &'a str,
@@ -287,7 +288,7 @@ async fn create_document(upload: &Upload<'_>, account_update: TransactWriteItem)
         "folder": upload.folder,
         "filename": upload.filename,
         "dedupeKey": upload.dedupe_key,
-        "title": title(upload),
+        "title": title(upload.body, &upload.filename),
         "sourceKey": upload.source_key,
         "mimeType": upload.mime_type,
         "status": "UPLOADED",
@@ -368,7 +369,7 @@ async fn reserve_replacement(
                     ":expires": js::iso(upload.now_ms + REPLACEMENT_TTL_MS),
                     ":previous": document["status"],
                     ":filename": upload.filename,
-                    ":title": title(upload),
+                    ":title": title(upload.body, &upload.filename),
                     ":tags": normalize_tags(upload.body.get("tags")),
                     ":authors": upload.body.get("authors"),
                     ":year": upload.body.get("year"),
@@ -423,12 +424,15 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
 
     let now_ms = now_ms();
     let mut document = None;
+    let mut open_form = None;
     if let Some(mapping) = &mapping {
         document = get_document(text(mapping, "documentId"), &table_name, true).await?;
         let Some(document) = &document else {
             return Ok(error_response(409, "Document mapping is invalid"));
         };
-        if !matches!(text(document, "status"), "EMBEDDED" | "FAILED")
+        open_form = open_form_issued_at(document, body, &dedupe_key, &filename, now_ms);
+        if open_form.is_none()
+            && !matches!(text(document, "status"), "EMBEDDED" | "FAILED")
             && !is_abandoned(document, now_ms)
         {
             return Ok(error_response(409, "Document is being processed"));
@@ -478,6 +482,11 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         Some(document) => text(document, "sourceKey").to_owned(),
         None => format!("raw/{document_id}/{filename}"),
     };
+    let replacement_token = match &document {
+        Some(document) if open_form.is_some() => text(document, "replacementToken").to_owned(),
+        Some(_) => Uuid::new_v4().to_string(),
+        None => String::new(),
+    };
     let upload = Upload {
         body,
         claim_content,
@@ -487,12 +496,15 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         filename,
         folder,
         mime_type,
-        now_ms,
-        replacement_token: Uuid::new_v4().to_string(),
+        now_ms: open_form.unwrap_or(now_ms),
+        replacement_token,
         source_key,
         user_id,
     };
-    if let Some(refusal) = commit_within_caps(&upload).await? {
+    // An open form already holds its place in the caps, so signing it again commits nothing.
+    if open_form.is_none()
+        && let Some(refusal) = commit_within_caps(&upload).await?
+    {
         return Ok(refusal);
     }
 
@@ -560,6 +572,54 @@ fn is_abandoned(document: &Row, now_ms: i64) -> bool {
         })
 }
 
+/// When the form of an upload still under way was issued, if this request sends the same bytes
+/// and details, such as a retry after a dropped connection. Both files landing counts once.
+fn open_form_issued_at(
+    document: &Row,
+    body: &Row,
+    dedupe_key: &str,
+    filename: &str,
+    now_ms: i64,
+) -> Option<i64> {
+    let (keys, issued_at) = if !text(document, "replacementToken").is_empty() {
+        (
+            [
+                "pendingContentSha256",
+                "pendingTitle",
+                "pendingTags",
+                "pendingAuthors",
+                "pendingYear",
+            ],
+            js::parse_date(text(document, "replacementExpiresAt"))? - REPLACEMENT_TTL_MS,
+        )
+    } else if text(document, "status") == "UPLOADED" {
+        (
+            ["contentSha256", "title", "tags", "authors", "year"],
+            js::parse_date(text(document, "updatedAt"))?,
+        )
+    } else {
+        return None;
+    };
+    let sent = [
+        body.get("contentSha256").cloned().unwrap_or_default(),
+        title(body, filename),
+        json!(normalize_tags(body.get("tags"))),
+        body.get("authors").cloned().unwrap_or_default(),
+        body.get("year").cloned().unwrap_or_default(),
+    ];
+    let is_same = keys
+        .iter()
+        .zip(&sent)
+        .all(|(key, value)| document.get(*key).unwrap_or(&Value::Null) == value);
+
+    (is_same
+        && !text(body, "contentSha256").is_empty()
+        && text(document, "status") != "DELETING"
+        && ["", dedupe_key].contains(&text(document, "dedupeKey"))
+        && now_ms < issued_at + REPLACEMENT_TTL_MS)
+        .then_some(issued_at)
+}
+
 /// DocumentsCard's bulk sync waits and retries on this code.
 fn processing_limit_response(message: &str) -> Value {
     json_response(429, json!({ "error": message, "code": "PROCESSING_LIMIT" }))
@@ -602,8 +662,8 @@ fn sign_form(upload: &Upload<'_>, max_upload_bytes: i64) -> Result<Row> {
         json!(["eq", "$Content-Type", upload.mime_type]),
     ];
     fields.insert("Content-Type".to_owned(), upload.mime_type.into());
-    if upload.document.is_some() {
-        let token = &upload.replacement_token;
+    let token = &upload.replacement_token;
+    if !token.is_empty() {
         fields.insert("x-amz-meta-upload-token".to_owned(), token.as_str().into());
         conditions.push(json!(["eq", "$x-amz-meta-upload-token", token]));
     }
@@ -645,12 +705,8 @@ fn sign_form(upload: &Upload<'_>, max_upload_bytes: i64) -> Result<Row> {
 }
 
 /// The title to store: a missing one falls back to the filename.
-fn title(upload: &Upload<'_>) -> Value {
-    upload
-        .body
-        .get("title")
-        .cloned()
-        .unwrap_or(upload.filename.as_str().into())
+fn title(body: &Row, filename: &str) -> Value {
+    body.get("title").cloned().unwrap_or(filename.into())
 }
 
 /// Where the browser posts the form.
