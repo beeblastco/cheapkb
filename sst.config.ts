@@ -508,9 +508,8 @@ export default $config({
       {
         ...rustFunction,
         timeout: "300 seconds",
-        // Measured peaks: ~570 MB embedding ten 5 MB images, ~470 MB parsing and
-        // chunking a 2,000-page PDF, so 1 GB keeps about 1.8x headroom.
-        memory: "1024 MB",
+        // Measured peak: 214 MB embedding ten 5 MB images, so 512 MB keeps about 2.4x headroom.
+        memory: "512 MB",
         description:
           "Route pipeline messages to the parse, chunk, embed and move stages",
         environment: {
@@ -581,7 +580,7 @@ export default $config({
     const queryFn = new sst.aws.Function("Query", {
       ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Vector similarity search with metadata filters",
       environment: { ...embedEnv, CHEAPKB_FUNCTION: "query" },
       permissions: [
@@ -743,7 +742,7 @@ export default $config({
     const adminUpdateFn = new sst.aws.Function("AdminUpdate", {
       ...rustFunction,
       timeout: "60 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description:
         "Update document title, tags and folder in metadata and vectors",
       environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-update" },
@@ -919,7 +918,7 @@ export default $config({
     const accountResetFn = new sst.aws.Function("AccountReset", {
       ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Delete every document, folder and tag the caller owns",
       environment: { ...baseEnv, CHEAPKB_FUNCTION: "account-reset" },
       permissions: [
@@ -963,7 +962,7 @@ export default $config({
     const adminFoldersFn = new sst.aws.Function("AdminFolders", {
       ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Create, move, rename or delete a folder of documents",
       environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-folders" },
       permissions: [
@@ -1064,7 +1063,7 @@ export default $config({
       ...rustFunction,
       // Matches AdminUpdate: a large retag outlives the 30 s API wait and must finish its cleanup.
       timeout: "60 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Stateless MCP 2026-07-28 server for agents",
       environment: { ...embedEnv, CHEAPKB_FUNCTION: "mcp" },
       permissions: [
@@ -1133,7 +1132,7 @@ export default $config({
     const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
       ...rustFunction,
       timeout: "60 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description:
         "Finalize uploads, clean replaced data, and queue document ingestion",
       environment: { ...baseEnv, CHEAPKB_FUNCTION: "ingest-adapter" },
