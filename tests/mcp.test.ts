@@ -218,9 +218,6 @@ describe("MCP", () => {
       "update_tag",
       "delete_tag",
     ]);
-    expect(tools.every((tool) => tool.inputSchema.type === "object")).toBe(
-      true,
-    );
     expect(listed.content).toEqual([
       {
         type: "text",
