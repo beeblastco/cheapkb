@@ -34,11 +34,11 @@ const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
 // A transaction holds up to 100 items: the chunk rows plus their META row.
 const MAX_TRANSACT_CHUNKS: usize = 99;
 
-// A throttled chunk is sent again soon, in case Bedrock was only just short, then after waits that
-// double up to SQS's longest delay. After those come the usual three receives before the DLQ.
+// Throttled chunks are sent again soon, then after waits that double up to SQS's longest delay.
+// With three receives after those, they fail inside the hour that reindex and the limit wait for.
 const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
 const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
-const THROTTLE_RESENDS: i32 = 9;
+const THROTTLE_RESENDS: i32 = 5;
 const THROTTLE_SECOND_WAIT_SECONDS: f64 = 120.0;
 const SEND_BATCH: usize = 10;
 
@@ -46,7 +46,7 @@ type LoadedDocuments = HashMap<String, Result<Option<Row>, Arc<anyhow::Error>>>;
 
 enum Claim {
     /// Holds the embedClaimedAt this delivery wrote, which names the claim as its own.
-    Claimed(i64),
+    Claimed(f64),
     Embedded,
     Held,
     Missing,
@@ -80,7 +80,7 @@ struct EmbeddingWork {
     attempt: i64,
     body: Value,
     chunk_id: String,
-    claimed_at: i64,
+    claimed_at: f64,
     created_at: String,
     document_id: String,
     /// The Cohere input as JSON, written once and used for both the size and the request.
@@ -211,7 +211,7 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
     for (item, embedding) in work.iter().zip(embeddings) {
         let embedding = match embedding {
             Ok(embedding) => embedding,
-            Err(error) if can_send_again(item, &error) => {
+            Err(error) if is_throttled(&error) && throttles(&item.body) < THROTTLE_RESENDS => {
                 throttled.push((item, error));
                 continue;
             }
@@ -318,7 +318,8 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
 /// Claims a chunk for this delivery. A failed claim returns the row it saw, which tells an
 /// embedded chunk from a live claim, a row from a newer chunking, or one that no longer exists.
 async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
-    let now = now_ms();
+    // The random fraction tells this claim from a duplicate's made in the same millisecond.
+    let now = now_ms() as f64 + random();
     let claimed = dynamo()
         .update_item()
         .table_name(env("TABLE_NAME"))
@@ -329,7 +330,7 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
         .set_expression_attribute_values(item(json!({
             ":createdAt": chunk.created_at,
             ":embedded": "EMBEDDED",
-            ":expired": now - EMBED_CLAIM_LEASE_MS,
+            ":expired": now - EMBED_CLAIM_LEASE_MS as f64,
             ":now": now,
         })))
         .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld)
@@ -345,22 +346,22 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
         Some(None) => Ok(Claim::Missing),
         Some(Some(seen)) if text(&seen, "createdAt") != chunk.created_at => Ok(Claim::Stale),
         Some(Some(seen)) if text(&seen, "status") == "EMBEDDED" => Ok(Claim::Embedded),
+        // The SDK repeats a claim whose answer was lost, and the repeat finds the first one's.
+        Some(Some(seen)) if float(&seen, "embedClaimedAt") == now => Ok(Claim::Claimed(now)),
         Some(Some(_)) => Ok(Claim::Held),
     }
 }
 
 /// Embeds one packed request and returns a vector or an error per item, halving the request on
-/// error to isolate the failing item. A throttled request that is sent again later is not halved,
-/// since no item is at fault and every half would be throttled too.
+/// error to isolate the failing item. A throttled request is not halved, since no item is at
+/// fault and every half would be throttled too.
 fn embed_items(
     items: &[EmbeddingWork],
 ) -> BoxFuture<'_, Vec<Result<Vec<f32>, Arc<anyhow::Error>>>> {
     async move {
         match request_embeddings(items).await {
             Ok(embeddings) => embeddings.into_iter().map(Ok).collect(),
-            Err(error)
-                if items.len() == 1 || items.iter().all(|item| can_send_again(item, &error)) =>
-            {
+            Err(error) if items.len() == 1 || is_throttled(&error) => {
                 let error = Arc::new(error);
                 items.iter().map(|_| Err(error.clone())).collect()
             }
@@ -452,9 +453,9 @@ async fn claim_and_build(chunk: &EmbeddingChunk, document: &Row) -> Result<Loade
     let (claimed_at, reason) = match claim_chunk(chunk).await? {
         Claim::Claimed(claimed_at) => (claimed_at, ""),
         Claim::Embedded => return Ok(Loaded::Embedded),
-        Claim::Held => (0, "claimed by another delivery"),
-        Claim::Missing => (0, "missing, its document was deleted or re-chunked"),
-        Claim::Stale => (0, "stale, its document was deleted or re-chunked"),
+        Claim::Held => (0.0, "claimed by another delivery"),
+        Claim::Missing => (0.0, "missing, its document was deleted or re-chunked"),
+        Claim::Stale => (0.0, "stale, its document was deleted or re-chunked"),
     };
     if !reason.is_empty() {
         println!("[embed] {} is {reason}, dropping", chunk.chunk_id);
@@ -818,15 +819,6 @@ async fn transact(items: Vec<TransactWriteItem>) -> Result<()> {
     }
 }
 
-/// Whether Bedrock throttled the item and its message may still go back on the queue.
-fn can_send_again(item: &EmbeddingWork, error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<SdkError<InvokeModelError>>()
-        .and_then(SdkError::as_service_error)
-        .is_some_and(InvokeModelError::is_throttling_exception)
-        && throttles(&item.body) < THROTTLE_RESENDS
-}
-
 fn chunk_key(document_id: &str, chunk_id: &str) -> Value {
     json!({ "pk": format!("DOC#{document_id}"), "sk": format!("CHUNK#{chunk_id}") })
 }
@@ -914,6 +906,13 @@ fn is_conflict(error: &anyhow::Error) -> bool {
 
 fn is_deleting(document: &Row) -> bool {
     text(document, "status") == "DELETING"
+}
+
+fn is_throttled(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<SdkError<InvokeModelError>>()
+        .and_then(SdkError::as_service_error)
+        .is_some_and(InvokeModelError::is_throttling_exception)
 }
 
 /// Reads one embed record, or returns None after logging why it is unusable.

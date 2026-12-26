@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addDocuments,
   apiCall,
+  closePdfWorkers,
   countProcessingDocuments,
   extractMetadata,
   formatRelativeDate,
@@ -60,19 +61,55 @@ vi.mock("../web/node_modules/posthog-js/dist/module.no-external.js", () => ({
 // The app without its workspace UI: shows each document's status as plain text.
 const fakeWorkspace = vi.hoisted(() => ({
   deleteDocuments: async (_documentIds: string[]): Promise<string[]> => [],
+  reindexDocument: async (_documentId: string): Promise<void> => {},
 }));
 vi.mock("../web/src/components/Workspace", () => ({
-  default: ({
-    deleteDocuments,
-    documents,
-  }: {
+  default: (props: {
     deleteDocuments: (documentIds: string[]) => Promise<string[]>;
     documents: Document[];
+    reindexDocument: (documentId: string) => Promise<void>;
   }): string => {
-    fakeWorkspace.deleteDocuments = deleteDocuments;
-    return documents.map((document) => document.status).join();
+    fakeWorkspace.deleteDocuments = props.deleteDocuments;
+    fakeWorkspace.reindexDocument = props.reindexDocument;
+    return props.documents.map((document) => document.status).join();
   },
 }));
+// Stands in for the lazily imported pdf.js: a file's text says whether it reads, fails or hangs.
+const fakePdf = vi.hoisted(() => {
+  const calls: string[] = [];
+  class PDFWorker {
+    static created = 0;
+    id = (PDFWorker.created += 1);
+    promise = Promise.resolve();
+    destroy(): void {
+      calls.push(`end worker ${this.id}`);
+    }
+  }
+  return {
+    calls: calls,
+    module: {
+      GlobalWorkerOptions: {},
+      PDFWorker: PDFWorker,
+      getDocument: (source: { data: ArrayBuffer; worker: PDFWorker }) => {
+        const kind = new TextDecoder().decode(source.data);
+        calls.push(`${kind} on worker ${source.worker.id}`);
+        const info = { Author: "Ada Lovelace", Title: "Read title" };
+        const pdf = { getMetadata: async () => ({ info: info }) };
+        return {
+          destroy: async () => void calls.push(`destroy ${kind}`),
+          promise:
+            kind === "hangs"
+              ? new Promise(() => {})
+              : kind === "corrupt"
+                ? Promise.reject(new Error("Invalid PDF structure."))
+                : Promise.resolve(pdf),
+        };
+      },
+    },
+  };
+});
+
+vi.mock("../web/node_modules/pdfjs-dist", () => fakePdf.module);
 
 describe("frontend", () => {
   let originalWindow: any;
@@ -267,6 +304,26 @@ describe("frontend", () => {
         message: "Too many documents processing. Try again when they finish.",
         status: 429,
       });
+    });
+
+    it("fails on a cut-off success instead of reading it as empty", async () => {
+      globalThis.fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{"documents":[{"docu'))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(
+          new Response("<h1>Bad Gateway</h1>", { status: 502 }),
+        ) as unknown as typeof fetch;
+
+      await expect(apiCall("token", "GET", "/documents")).rejects.toThrow(
+        "The server's response was cut off. Please retry.",
+      );
+      await expect(apiCall("token", "DELETE", "/sessions")).resolves.toEqual(
+        {},
+      );
+      await expect(apiCall("token", "GET", "/documents")).rejects.toThrow(
+        "HTTP 502",
+      );
     });
 
     it("retries a read once the network settles, but never a write", async () => {
@@ -815,7 +872,7 @@ describe("frontend", () => {
   });
 
   describe("document polling", () => {
-    it("waits for a slow poll, so its response shows, but never holds back a catch-up", async () => {
+    it("polls one at a time every 3 seconds, and every 15 after 2 quiet minutes", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
       // jsdom's page is hidden and its window keeps real timers; either would stop the poll.
@@ -834,8 +891,9 @@ describe("frontend", () => {
         }),
       );
       let documentRequests = 0;
+      let responseMs = 4000;
       let status = "QUEUED";
-      // Every response takes 4 seconds, longer than the 3 second poll interval.
+      // Responses start out taking 4 seconds, longer than the 3 second poll interval.
       globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
         const isList = String(url).startsWith(`${API_URL}/documents`);
         if (isList) documentRequests += 1;
@@ -852,7 +910,7 @@ describe("frontend", () => {
             }
           : {};
         await new Promise((resolve) => {
-          setTimeout(resolve, 4000);
+          setTimeout(resolve, responseMs);
         });
         return jsonResponse(body);
       }) as typeof fetch;
@@ -885,6 +943,175 @@ describe("frontend", () => {
 
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(documentRequests).toBe(5);
+
+        /** Waits, then returns how many list requests that time sent. */
+        const requestsIn = async (seconds: number): Promise<number> => {
+          const before = documentRequests;
+          await wait(seconds);
+          return documentRequests - before;
+        };
+        responseMs = 0;
+        status = "CHUNKING";
+        await wait(6);
+        expect(document.body.textContent).toBe("CHUNKING");
+        expect(await requestsIn(120)).toBe(40);
+        expect(await requestsIn(120)).toBe(8);
+
+        // A quiet document's next step shows within 15 seconds and brings back 3 second polls.
+        status = "EMBEDDING";
+        await wait(15);
+        expect(document.body.textContent).toBe("EMBEDDING");
+        expect(await requestsIn(30)).toBe(10);
+
+        await wait(120);
+        expect(await requestsIn(30)).toBe(2);
+        document.dispatchEvent(new window.Event("visibilitychange"));
+        expect(await requestsIn(30)).toBe(10);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("document reindex", () => {
+    it("keeps rows that arrived while a refused reindex was pending", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      const documents = [
+        {
+          createdAt: "2026-10-01T00:00:00.000Z",
+          documentId: "doc-1",
+          status: "EMBEDDED",
+        },
+      ];
+      let refuse = (): void => {};
+      globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+        if (String(url).endsWith("/reindex")) {
+          await new Promise<void>((resolve) => {
+            refuse = resolve;
+          });
+          return new Response('{"error":"Try again"}', { status: 409 });
+        }
+        return jsonResponse(
+          String(url).startsWith(`${API_URL}/documents`)
+            ? { documents: documents }
+            : {},
+        );
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        let reindex = Promise.resolve();
+        await act(async () => {
+          reindex = fakeWorkspace.reindexDocument("doc-1");
+        });
+        expect(table()).toBe("QUEUED");
+
+        documents.unshift({
+          createdAt: "2026-10-02T00:00:00.000Z",
+          documentId: "doc-2",
+          status: "PARSING",
+        });
+        documents[1] = { ...documents[1], status: "QUEUED" };
+        await act(async () => {
+          document.dispatchEvent(new window.Event("visibilitychange"));
+        });
+        await act(async () => {
+          refuse();
+          await reindex;
+        });
+
+        expect(table()).toBe("PARSING,QUEUED");
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("tag picker", () => {
+    it("lists a selected tag the tag list lacks, and unselects it whatever its case", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      for (const name of [
+        "Element",
+        "HTMLElement",
+        "MutationObserver",
+        "Node",
+        "NodeFilter",
+        "getComputedStyle",
+      ]) {
+        vi.stubGlobal(
+          name,
+          (window as unknown as Record<string, unknown>)[name],
+        );
+      }
+      vi.stubGlobal("requestAnimationFrame", (run: () => void) =>
+        setTimeout(run, 0),
+      );
+      vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+      const { act, createElement, useState } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { TagPicker } = await import("../web/src/components/TagPicker");
+      let selected: string[] = [];
+      function Picker() {
+        const [value, setValue] = useState(["gone", "invoice"]);
+        selected = value;
+        return createElement(TagPicker, {
+          colorOf: () => "gray",
+          onChange: setValue,
+          onCreate: async (name: string) => ({ color: "gray", name: name }),
+          onDeleteTag: async () => {},
+          onRecolor: async () => {},
+          tags: [{ color: "blue", name: "Invoice" }],
+          value: value,
+        });
+      }
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const options = (): HTMLElement[] => [
+        ...document.querySelectorAll<HTMLElement>("[role=option]"),
+      ];
+
+      try {
+        await act(async () => root.render(createElement(Picker)));
+        await act(async () =>
+          document
+            .querySelector<HTMLElement>("[aria-label='Edit tags']")
+            ?.click(),
+        );
+        expect(options().map((option) => option.textContent)).toEqual([
+          "Invoice",
+          "gone",
+        ]);
+
+        await act(async () => options()[0].click());
+        expect(selected).toEqual(["gone"]);
+        await act(async () => options()[1].click());
+        expect(selected).toEqual([]);
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
@@ -1125,6 +1352,38 @@ describe("frontend", () => {
         year: null,
         authors: [],
       });
+    });
+
+    it("reuses a worker after a corrupt PDF and replaces one that hangs", async () => {
+      vi.useFakeTimers();
+      const read = (kind: string): Promise<{ title: string }> =>
+        extractMetadata(new File([kind], `${kind}.pdf`));
+
+      expect((await read("first")).title).toBe("Read title");
+      expect((await read("corrupt")).title).toBe("corrupt");
+      const hung = read("hangs");
+      await vi.waitFor(() =>
+        expect(fakePdf.calls).toContain("hangs on worker 1"),
+      );
+      // A file read beside the hung one is not held up by it.
+      expect((await read("beside")).title).toBe("Read title");
+      await vi.advanceTimersByTimeAsync(20000);
+      expect((await hung).title).toBe("hangs");
+      closePdfWorkers();
+      vi.useRealTimers();
+
+      expect(fakePdf.calls).toEqual([
+        "first on worker 1",
+        "destroy first",
+        "corrupt on worker 1",
+        "destroy corrupt",
+        "hangs on worker 1",
+        "beside on worker 2",
+        "destroy beside",
+        "destroy hangs",
+        "end worker 1",
+        "end worker 2",
+      ]);
     });
   });
 

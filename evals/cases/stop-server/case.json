@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "4 times in 2 sessions: `pkill -f` matched the agent's own shell and killed it, so the clean-up after it never ran.",
+  "prompt": "Start the web app's dev server, check that it answers, and tell me the page title it serves. Then stop everything you started and confirm that nothing is left running."
+}

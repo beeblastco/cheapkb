@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "Two production deploys in a row failed on table config that types and tests had passed.",
+  "prompt": "Add an Invites table to sst.config.ts for invite codes: looked up by code, removed by TTL some time after they expire. Seed it at deploy with two codes, BETA and FRIENDS, that allow 50 uses each. Just the table for now, no handlers."
+}
