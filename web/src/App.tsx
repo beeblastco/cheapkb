@@ -39,6 +39,12 @@ const NOTICE_MS = 6000;
 const PAGE_SIZE = 100;
 const MAX_DOCUMENTS = 1000;
 const POLL_MS = 3000;
+// After QUIET_MS without a change, only every fifth tick polls, so every 15 seconds.
+const QUIET_MS = 120_000;
+const QUIET_TICKS = 5;
+// Every delete rewrites the account's stored size, and the server gives up on a write that
+// loses 3 races. Two at a time leaves room for an upload finishing at the same moment.
+const DELETE_CONCURRENCY = 2;
 
 /** Root component: signed-out screen, or the documents workspace with its settings. */
 export default function App(): React.JSX.Element {
@@ -67,6 +73,8 @@ export default function App(): React.JSX.Element {
   const [workspace, setWorkspace] = useState<
     typeof import("@/components/Workspace") | null
   >(null);
+  // When documents last changed or something other than a poll reloaded them.
+  const activeAt = useRef(0);
   const documentsRef = useRef(documents);
   const noticesRef = useRef(notices);
   const documentRequest = useRef(0);
@@ -88,6 +96,7 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     documentsRef.current = documents;
+    activeAt.current = Date.now();
   }, [documents]);
 
   useEffect(() => {
@@ -227,7 +236,8 @@ export default function App(): React.JSX.Element {
   // A refresh gets the folder counts with its documents. The first load asks for the tree and
   // the first page side by side, so each shows as soon as it lands.
   const loadDocuments = useCallback(
-    async (showLoading = false): Promise<void> => {
+    async (showLoading = false, polled = false): Promise<void> => {
+      if (!polled) activeAt.current = Date.now();
       if (oldestLoaded(documentsRef.current, pagesRef.current)) {
         await loadList(showLoading);
         return;
@@ -349,10 +359,15 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     if (!hasInflight) return;
     let running = false;
+    let ticks = 0;
     function poll(): void {
+      ticks += 1;
+      const quiet = Date.now() - activeAt.current >= QUIET_MS;
       if (running || window.document.hidden) return;
+      if (quiet && ticks < QUIET_TICKS) return;
+      ticks = 0;
       running = true;
-      loadDocuments(false).finally(() => {
+      loadDocuments(false, true).finally(() => {
         running = false;
       });
     }
@@ -433,23 +448,25 @@ export default function App(): React.JSX.Element {
         return true;
       } catch (error) {
         const { message } = error as Error;
-        const { current } = documentsRef;
-        let restored: Document[];
-        if (!deletedSnapshot) {
-          restored = current;
-        } else if (
-          current.some((document) => document.documentId === documentId)
-        ) {
-          restored = current.map((document) => {
-            return document.documentId === documentId
-              ? deletedSnapshot
-              : document;
-          });
-        } else {
-          restored = [deletedSnapshot, ...current];
-        }
-        setDocuments(restored);
-        writePendingDocuments(restored);
+        // Built from the newest rows, so deletes finishing together keep each other's changes.
+        setDocuments((current) => {
+          let restored = current;
+          if (
+            deletedSnapshot &&
+            current.some((document) => document.documentId === documentId)
+          ) {
+            restored = current.map((document) => {
+              return document.documentId === documentId
+                ? deletedSnapshot
+                : document;
+            });
+          } else if (deletedSnapshot) {
+            restored = [deletedSnapshot, ...current];
+          }
+          writePendingDocuments(restored);
+
+          return restored;
+        });
         notify("Delete failed", message);
         return false;
       }
@@ -457,14 +474,26 @@ export default function App(): React.JSX.Element {
     [loadDocuments, notify, refreshUsage, request],
   );
 
-  /** Deletes documents one at a time and returns the ids that failed. */
+  /** Deletes documents two at a time and returns the ids that failed, in the order given. */
   async function deleteDocuments(documentIds: string[]): Promise<string[]> {
-    const failedDocumentIds: string[] = [];
-    for (const documentId of documentIds) {
-      if (!(await deleteDocument(documentId, false))) {
-        failedDocumentIds.push(documentId);
-      }
-    }
+    const failed = new Set<string>();
+    let nextIndex = 0;
+    const workers = Array.from(
+      { length: Math.min(DELETE_CONCURRENCY, documentIds.length) },
+      async () => {
+        while (nextIndex < documentIds.length) {
+          const documentId = documentIds[nextIndex];
+          nextIndex += 1;
+          if (!(await deleteDocument(documentId, false))) {
+            failed.add(documentId);
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    const failedDocumentIds = documentIds.filter((documentId) =>
+      failed.has(documentId),
+    );
     await loadDocuments();
     if (failedDocumentIds.length < documentIds.length) {
       refreshUsage();
@@ -473,15 +502,22 @@ export default function App(): React.JSX.Element {
     return failedDocumentIds;
   }
 
-  /** Queues a document for reindexing and rolls the table back on failure. */
+  /** Queues a document for reindexing and restores its row on failure. */
   const reindexDocument = useCallback(
     async (documentId: string): Promise<void> => {
-      const previous = documentsRef.current;
+      const previous = documentsRef.current.find(
+        (document) => document.documentId === documentId,
+      );
+      const queued: Document = {
+        ...previous,
+        documentId: documentId,
+        inFlight: true,
+        lastError: null,
+        status: "QUEUED",
+      };
       setDocuments((current) =>
         current.map((document) => {
-          return document.documentId === documentId
-            ? { ...document, inFlight: true, lastError: null, status: "QUEUED" }
-            : document;
+          return document.documentId === documentId ? queued : document;
         }),
       );
       try {
@@ -492,7 +528,12 @@ export default function App(): React.JSX.Element {
         posthog.capture("document_reindexed");
         await loadDocuments();
       } catch (error) {
-        setDocuments(previous);
+        // A poll may have added rows or refreshed this one since; both are kept.
+        setDocuments((current) =>
+          current.map((document) => {
+            return document === queued && previous ? previous : document;
+          }),
+        );
         notify("Reindex failed", (error as Error).message);
       }
     },
