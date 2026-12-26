@@ -58,31 +58,6 @@ describe("rate limit buckets", () => {
     expect(update.args[0].input.ExpressionAttributeValues![":t"]).toBe(0);
   });
 
-  it("treats a lastRefill far in the future as a bad clock and resets it", async () => {
-    const lastRefill = new Date(
-      Date.now() + 365 * 24 * 3600 * 1000,
-    ).toISOString();
-    dynamoMock
-      .on(GetCommand)
-      .resolves({ Item: { tokens: 1, lastRefill: lastRefill } });
-
-    const result = await callRust(
-      "checkRateLimit",
-      "user",
-      "table",
-      "QUERY",
-      100,
-      100,
-    );
-
-    // Refill never goes negative, and the row moves back to the real time.
-    expect(result.allowed).toBe(true);
-    const [update] = dynamoMock.commandCalls(UpdateCommand);
-    expect(
-      Date.parse(update.args[0].input.ExpressionAttributeValues![":lr"]),
-    ).toBeLessThan(Date.parse(lastRefill));
-  });
-
   it("refills a bucket whose lastRefill is far in the future, so it never stays locked", async () => {
     const lastRefill = new Date(
       Date.now() + 365 * 24 * 3600 * 1000,
@@ -101,5 +76,10 @@ describe("rate limit buckets", () => {
     );
 
     expect(result).toEqual({ allowed: true, remaining: 99 });
+    const [update] = dynamoMock.commandCalls(UpdateCommand);
+    // The row moves back to the real time.
+    expect(
+      Date.parse(update.args[0].input.ExpressionAttributeValues![":lr"]),
+    ).toBeLessThan(Date.parse(lastRefill));
   });
 });

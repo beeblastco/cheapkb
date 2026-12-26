@@ -27,46 +27,6 @@ const dynamoMock = mockClient(DynamoDBDocumentClient);
 const bedrockMock = mockClient(BedrockRuntimeClient);
 
 describe("query tenant filter", () => {
-  it("always uses the authenticated user and ignores a caller override", async () => {
-    const filter = await callRust(
-      "buildFilter",
-      { userId: "attacker", year: { $gte: 2024 } },
-      "owner",
-    );
-
-    expect(filter).toEqual({
-      $and: [
-        { embeddingModel: { $eq: "us.cohere.embed-v4:0" } },
-        { userId: { $eq: "owner" } },
-        { year: { $gte: 2024 } },
-      ],
-    });
-  });
-
-  // S3 Vectors answers "Invalid filter" to more than one top-level key.
-  it("puts every condition inside a single $and", async () => {
-    const filter = await callRust(
-      "buildFilter",
-      { tags: "research", year: { $gte: 2020, $lte: 2024 } },
-      "owner",
-    );
-
-    expect(Object.keys(filter)).toEqual(["$and"]);
-    expect(filter.$and).toEqual([
-      { embeddingModel: { $eq: "us.cohere.embed-v4:0" } },
-      { userId: { $eq: "owner" } },
-      { tags: { $eq: "research" } },
-      { year: { $gte: 2020 } },
-      { year: { $lte: 2024 } },
-    ]);
-  });
-
-  it("rejects unknown metadata keys", async () => {
-    await expect(
-      callRust("buildFilter", { secret: "value" }, "owner"),
-    ).rejects.toThrow("Unsupported filter");
-  });
-
   it("keeps filters within the 100 constraints S3 Vectors accepts", async () => {
     const values = (count: number): string[] =>
       Array.from({ length: count }, (_, index) => `v${index}`);

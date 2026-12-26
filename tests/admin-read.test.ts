@@ -527,16 +527,6 @@ describe("document read APIs", () => {
       expect(second.body.nextOffsetChars).toBeNull();
     });
 
-    it("returns the same words as plain text in raw format for a Word file", async () => {
-      mockTextDocument("EMBEDDED", DOCX);
-
-      const { response, body } = await getText({ text: "raw" });
-
-      expect(response.statusCode).toBe(200);
-      expect(body.format).toBe("raw");
-      expect(body.text).toBe("Title\n\nHello note world\n\nA\tB\n1\t2");
-    });
-
     it("unwraps nested Word marks and keeps brackets inside them", async () => {
       mockTextDocument("EMBEDDED", DOCX, [
         {

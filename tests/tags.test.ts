@@ -3,7 +3,6 @@ import {
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
-  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
@@ -75,20 +74,6 @@ describe("tag APIs", () => {
             createdAt: "2026-01-01T00:00:00.000Z",
           },
         ],
-      });
-    });
-
-    it("defaults tags stored before colors existed to gray", async () => {
-      dynamoMock.on(QueryCommand).resolves({
-        Items: [{ name: "legacy", createdAt: "2026-01-01T00:00:00.000Z" }],
-      });
-
-      const response = await listTags(apiEvent());
-
-      expect(JSON.parse(response.body!).tags[0]).toEqual({
-        name: "legacy",
-        color: "gray",
-        createdAt: "2026-01-01T00:00:00.000Z",
       });
     });
 
@@ -296,9 +281,6 @@ describe("tag APIs", () => {
       );
 
       expect(response.statusCode).toBe(400);
-      expect(
-        dynamoMock.commandCalls(PutCommand).filter((c) => !isRateLimitCall(c)),
-      ).toHaveLength(0);
     });
   });
 

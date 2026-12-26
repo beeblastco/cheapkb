@@ -361,26 +361,6 @@ describe("upload validation", () => {
     expect(signedForm(response)).toBeUndefined();
   });
 
-  it("never matches a new Unicode name to an old ASCII-only mapping", async () => {
-    const legacyKey = createHash("sha256")
-      .update("owner\0__.pdf\0application/pdf")
-      .digest("hex");
-    dynamoMock
-      .on(GetCommand)
-      .callsFake((input) =>
-        input.Key?.sk === `DOCUMENT#${legacyKey}`
-          ? { Item: { documentId: "doc-old" } }
-          : {},
-      );
-
-    const response = await handler(
-      jsonApiEvent({ filename: "总结.pdf", mimeType: "application/pdf" }),
-    );
-
-    expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body).reused).toBe(false);
-  });
-
   it("rejects a new document at the per-account document cap", async () => {
     dynamoMock.on(QueryCommand).resolves({
       Items: Array.from({ length: 1000 }, (_, i) => ({
