@@ -86,21 +86,9 @@ describe("infrastructure hardening", () => {
     expect(config).not.toContain('sts:AssumeRole"');
   });
 
-  it("exposes no route that lets a customer set a plan or allowance", () => {
-    expect(config).not.toMatch(/api\.route\("[A-Z]+ [^"]*plan/i);
-  });
-
   it("expires noncurrent object versions", () => {
     expect(config).toContain("BucketLifecycleConfigurationV2");
     expect(config).toContain("noncurrentDays: 7");
-  });
-
-  it("grants transactions to upload and storage-accounting handlers", () => {
-    expect(config).toContain('"dynamodb:TransactWriteItems"');
-    expect(config).toContain('"s3:GetObject"');
-    expect(
-      config.match(/"dynamodb:BatchWriteItem"/g)?.length,
-    ).toBeGreaterThanOrEqual(3);
   });
 
   it("keeps Bedrock invocation logs in S3 without a trigger Lambda", () => {

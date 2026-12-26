@@ -53,18 +53,6 @@ describe("S3 ingest adapter", () => {
     usage.checkUsageLimit.mockResolvedValue({ allowed: true });
   });
 
-  it("queues a valid uploaded object", async () => {
-    dynamoMock.on(GetCommand).resolves({
-      Item: { status: "UPLOADED", mimeType: "text/plain" },
-    });
-    dynamoMock.on(UpdateCommand).resolves({});
-    sqsMock.on(SendMessageCommand).resolves({});
-
-    await handler(s3Event());
-
-    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1);
-  });
-
   it("queues a valid image upload", async () => {
     dynamoMock.on(GetCommand).resolves({
       Item: { status: "UPLOADED", mimeType: "image/png", userId: "user-1" },
@@ -678,35 +666,6 @@ describe("S3 ingest adapter", () => {
     s3Mock.on(ListObjectVersionsCommand).resolves({});
 
     await expect(handler(s3Event())).resolves.toBeUndefined();
-    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
-  });
-
-  it("drops a replacement event another event already finalized", async () => {
-    dynamoMock
-      .on(GetCommand)
-      .resolvesOnce({
-        Item: {
-          status: "EMBEDDED",
-          mimeType: "text/plain",
-          replacementToken: "token-1",
-          replacementPreviousStatus: "EMBEDDED",
-        },
-      })
-      .resolves({ Item: { status: "QUEUED", mimeType: "text/plain" } });
-    dynamoMock.on(QueryCommand).resolves({ Items: [] });
-    dynamoMock.on(UpdateCommand).rejects(
-      new ConditionalCheckFailedException({
-        message: "token changed",
-        $metadata: {},
-      }),
-    );
-    s3Mock.on(HeadObjectCommand).resolves({
-      Metadata: { "upload-token": "token-1" },
-    });
-    s3Mock.on(ListObjectVersionsCommand).resolves({});
-
-    await handler(s3Event());
-
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 

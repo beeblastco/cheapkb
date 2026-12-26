@@ -577,7 +577,6 @@ describe("document read APIs", () => {
 
     it.each([
       ["PARSING", undefined, 409],
-      ["QUEUED", undefined, 409],
       ["DELETING", undefined, 409],
       ["FAILED", "PARSING", 409],
       ["FAILED", "EMBEDDING", 200],

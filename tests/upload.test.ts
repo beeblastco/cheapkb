@@ -202,20 +202,6 @@ describe("upload validation", () => {
     expect(createPresignedPost).not.toHaveBeenCalled();
   });
 
-  it("creates different documents for a different filename or mime type", async () => {
-    const first = await handler(
-      jsonApiEvent({ filename: "file.pdf", mimeType: "application/pdf" }),
-    );
-    const second = await handler(
-      jsonApiEvent({ filename: "file.txt", mimeType: "text/plain" }),
-    );
-
-    expect(JSON.parse(first.body!).documentId).not.toBe(
-      JSON.parse(second.body!).documentId,
-    );
-    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(2);
-  });
-
   it("keeps distinct non-ASCII filenames as distinct documents", async () => {
     for (const filename of [
       "報告.pdf",

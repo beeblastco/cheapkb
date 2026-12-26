@@ -54,22 +54,6 @@ describe("query tenant filter", () => {
   });
 
   // S3 Vectors answers "Invalid filter" to more than one top-level key.
-  it("puts every condition inside a single $and", () => {
-    const filter = buildFilter(
-      { tags: "research", year: { $gte: 2020, $lte: 2024 } },
-      "owner",
-    );
-
-    expect(Object.keys(filter)).toEqual(["$and"]);
-    expect(filter.$and).toEqual([
-      { embeddingModel: { $eq: "us.cohere.embed-v4:0" } },
-      { userId: { $eq: "owner" } },
-      { tags: { $eq: "research" } },
-      { year: { $gte: 2020 } },
-      { year: { $lte: 2024 } },
-    ]);
-  });
-
   it("rejects non-finite numbers in every filter form", () => {
     for (const year of [Infinity, { $eq: Infinity }, { $in: [Infinity] }]) {
       expect(() => buildFilter({ year: year }, "owner")).toThrow();

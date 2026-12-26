@@ -19,6 +19,8 @@ const BUDGETS_PATH = "scripts/render-budgets.json";
 const APP_ORIGIN = "http://cheapkb.test";
 // The API_URL origin the CI web build bakes in.
 const API_ORIGIN = "https://example.execute-api.us-east-1.amazonaws.com";
+// The VITE_STORAGE_ORIGIN the CI web build allows in its CSP.
+const STORAGE_ORIGIN = "https://example-storage.s3.us-east-1.amazonaws.com";
 // The CI build sets a PostHog key like production; its hosts get empty answers.
 const POSTHOG_ORIGINS = new Set([
   "https://eu.i.posthog.com",
@@ -112,13 +114,25 @@ if (!existsSync(join(DIST_DIR, "index.html"))) {
   console.error("web/dist/index.html is missing; run the web build first.");
   process.exit(2);
 }
+const index = new JSDOM(readFileSync(join(DIST_DIR, "index.html"), "utf8"))
+  .window.document;
 // The CI build preconnects to the API origin it was built for.
-const preconnect = new JSDOM(
-  readFileSync(join(DIST_DIR, "index.html"), "utf8"),
-).window.document.querySelector("link[rel=preconnect]");
+const preconnect = index.querySelector("link[rel=preconnect]");
 if (preconnect?.getAttribute("href") !== API_ORIGIN) {
   console.error(`Build the web app with API_URL=${API_ORIGIN}/v1 first.`);
   process.exit(2);
+}
+// The built page keeps its CSP, with the build's API and storage origins filled in.
+const csp =
+  index
+    .querySelector('meta[http-equiv="Content-Security-Policy"]')
+    ?.getAttribute("content") ?? "";
+const missing = ["script-src 'self';", API_ORIGIN, STORAGE_ORIGIN].filter(
+  (part) => !csp.includes(part),
+);
+if (missing.length > 0 || csp.includes("__")) {
+  console.error(`The built CSP lacks ${missing.join(", ")}: ${csp}`);
+  process.exit(1);
 }
 
 // CHROME_PATH points at a local Chromium; CI uses the headless shell Playwright installs.

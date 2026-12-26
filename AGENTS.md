@@ -54,7 +54,7 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 - `.codeant/configuration.json` turns off CodeAnt's antipattern scan, since oxlint now owns those rules. Its security, secrets, dependency, IaC and docstring scans stay on.
 - `bun install` sets `core.hooksPath` to `.githooks`, whose pre-commit runs gitleaks, oxlint and prettier on staged files. `.claude/settings.json` formats and lints every file an agent edits.
 - Editing a source line a proof is anchored to fails `tests/proofs.test.ts`. Update the model in `proofs/Proofs/*.lean`, run `cd proofs && lake build && lake exe vectors`, and commit the regenerated vectors. See `proofs/README.md`.
-- CI runs three jobs on every PR and push. Check runs lint, knip, format, typecheck, tests, the web build, the bundle budget and the render budget, plus a `bun audit` gate on PRs whose allowed advisories expire once a fix ships. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after all three pass.
+- CI runs these jobs on every PR and push. Lint and test runs lint, knip, format, typecheck and tests, plus a `bun audit` gate on PRs whose allowed advisories expire once a fix ships. Web budgets runs the web build, the bundle budget and the render budget with its CSP check. Check passes only when both do. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after they all pass.
 
 ## Performance
 
