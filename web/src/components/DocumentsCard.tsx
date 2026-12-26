@@ -78,6 +78,7 @@ import { startHold, useMoveDrag } from "@/hooks/use-move-drag";
 import { useNowMinute } from "@/hooks/use-now-minute";
 import type { TagVocabulary } from "@/hooks/use-tags";
 import {
+  closePdfWorkers,
   countProcessingDocuments,
   createFolder,
   delay,
@@ -187,6 +188,9 @@ const PROCESSING_RETRIES = 3;
 const STALLED_AFTER_MS = 5 * 60 * 1000;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const UPLOAD_CONCURRENCY = 3;
+const READ_CONCURRENCY = 3;
+// Files read within this time show together, so a large drop does not render once per file.
+const READ_FLUSH_MS = 250;
 const SUPPORTED_EXTENSIONS = [
   ".docx",
   ".gif",
@@ -530,23 +534,36 @@ export function DocumentsCard({
 
       if (!queued.length) return;
       setItems((current) => [...current, ...queued]);
-      for (const item of queued) {
-        const metadata = await extractMetadata(item.file);
+      const read = new Map<
+        string,
+        Awaited<ReturnType<typeof extractMetadata>>
+      >();
+      let timer: number | undefined;
+      const flush = (): void => {
+        timer = undefined;
+        const batch = new Map(read);
+        read.clear();
         setItems((current) =>
-          current.map((currentItem) => {
-            return currentItem.id === item.id
-              ? {
-                  ...currentItem,
-                  authors: metadata.authors.join(", "),
-                  progress: "Ready to sync",
-                  state: "READY",
-                  title: metadata.title || currentItem.title,
-                  year: metadata.year?.toString() || "",
-                }
-              : currentItem;
+          current.map((item) => {
+            const metadata = batch.get(item.id);
+            return metadata ? withMetadata(item, metadata) : item;
           }),
         );
-      }
+      };
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from({ length: READ_CONCURRENCY }, async () => {
+          while (nextIndex < queued.length) {
+            const item = queued[nextIndex];
+            nextIndex += 1;
+            read.set(item.id, await extractMetadata(item.file));
+            timer ??= window.setTimeout(flush, READ_FLUSH_MS);
+          }
+        }),
+      );
+      window.clearTimeout(timer);
+      flush();
+      closePdfWorkers();
     },
     [notify],
   );
@@ -3013,4 +3030,21 @@ function statusBucket(row: DocumentTableRow): StatusFilter {
   if (row.document.status === "EMBEDDED") return "indexed";
 
   return row.document.status === "FAILED" ? "failed" : "processing";
+}
+
+/** A staged file with the metadata read from it, keeping what the user typed meanwhile. */
+function withMetadata(
+  item: UploadQueueItem,
+  metadata: Awaited<ReturnType<typeof extractMetadata>>,
+): UploadQueueItem {
+  const edited = item.title !== item.file.name.replace(/\.[^/.]+$/, "");
+
+  return {
+    ...item,
+    authors: item.authors || metadata.authors.join(", "),
+    progress: "Ready to sync",
+    state: "READY",
+    title: edited ? item.title : metadata.title || item.title,
+    year: item.year || metadata.year?.toString() || "",
+  };
 }
