@@ -182,7 +182,7 @@ describe("query handler usage", () => {
       vectors: [
         {
           key: "chunk_doc-1_0",
-          distance: 0.25,
+          distance: 0.41610199213027954,
           metadata: {
             documentId: "doc-1",
             text: "The full chunk text",
@@ -196,6 +196,7 @@ describe("query handler usage", () => {
 
     const [result] = JSON.parse(response.body!).results;
     expect(result.text).toBe("The full chunk text");
+    expect(result.score).toBe(0.5838980078697205);
     expect(result.source.key).toBe("raw/doc-1/report.pdf");
     expect(s3Mock.calls()).toHaveLength(0);
   });

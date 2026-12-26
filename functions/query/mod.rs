@@ -293,10 +293,7 @@ fn read_request<'a>(body: &'a Value, user_id: &str, scope: &str) -> Result<Searc
     })
 }
 
-/// Turns a distance into a score. The distance is read by its shortest decimal form, since
-/// widening its 32 bits would add digits S3 Vectors never sent.
+/// S3 Vectors sends each 32-bit distance with all its digits, so widening it is exact.
 fn score(distance: Option<f32>) -> f64 {
-    let distance = distance.unwrap_or(0.0).to_string();
-
-    1.0 - distance.parse::<f64>().unwrap_or(0.0)
+    1.0 - f64::from(distance.unwrap_or(0.0))
 }
