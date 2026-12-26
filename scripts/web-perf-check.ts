@@ -33,6 +33,8 @@ const PAGE_SIZE = 50;
 const RUNS = 3;
 const QUIET_MS = 300;
 const SETTLE_TIMEOUT_MS = 20_000;
+// Every loaded row, drawn in full near the view or as a plain title away from it.
+const ROWS = "tbody tr:has(td[data-pin=start])";
 const SEARCH_TEXT = "contract";
 const VIEWPORT = { width: 1440, height: 900 };
 const CORS_HEADERS = {
@@ -271,7 +273,7 @@ async function measure(browser: Browser): Promise<Record<string, RenderCount>> {
 
   const session = await openSession(browser, true);
   const { page } = session;
-  const rows = await page.locator('tr[aria-label^="View "]').count();
+  const rows = await page.locator(ROWS).count();
   if (rows !== PAGE_SIZE) {
     throw new Error(`signed-in boot showed ${rows} rows, not ${PAGE_SIZE}`);
   }
@@ -327,6 +329,25 @@ async function measure(browser: Browser): Promise<Record<string, RenderCount>> {
   counts["document-close"] = await takeCounts(session);
   await assertClean(session);
   await session.page.context().close();
+
+  // With every document loaded, rows away from the view must stay as cheap as titles.
+  const large = await openSession(browser, true);
+  const largeRows = large.page.locator(ROWS);
+  large.documentLoads = Infinity;
+  while ((await largeRows.count()) < DOCUMENT_COUNT) {
+    await largeRows.last().scrollIntoViewIfNeeded();
+    await settle(large);
+  }
+  await takeCounts(large);
+  await large.page
+    .getByRole("checkbox", { name: "Select loaded documents" })
+    .click();
+  counts["select-all-loaded"] = await takeCounts(large);
+  await large.page
+    .getByRole("button", { name: new RegExp(`^Delete ?${DOCUMENT_COUNT}$`) })
+    .waitFor();
+  await assertClean(large);
+  await large.page.context().close();
 
   return counts;
 }
