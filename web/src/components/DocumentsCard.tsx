@@ -804,6 +804,7 @@ export function DocumentsCard({
   // More rows wait to mount, or more documents wait to load once the first page is in.
   const hasMore = !firstLoad && (visible.length < totalCount || !openComplete);
   const {
+    chipRef,
     drag,
     startDrag,
     target: dropTarget,
@@ -2104,10 +2105,13 @@ export function DocumentsCard({
         </CardContent>
       </Card>
 
-      {/* Follows the pointer through --drag-x and --drag-y, which the drag sets on the page; above
-          the folder panel, which rises under it on touch. */}
+      {/* Follows the pointer through chipRef, which the drag places; above the folder panel, which
+          rises under it on touch. */}
       {drag ? (
-        <div className="pointer-events-none fixed top-0 left-0 z-60 translate-x-(--drag-x) translate-y-(--drag-y)">
+        <div
+          className="pointer-events-none fixed top-0 left-0 z-60"
+          ref={chipRef}
+        >
           <Badge>{drag.label}</Badge>
         </div>
       ) : null}
