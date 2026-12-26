@@ -125,9 +125,12 @@ if (preconnect?.getAttribute("href") !== API_ORIGIN) {
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH || undefined,
 });
-const runs: Record<string, RenderCount>[] = [];
+let runs: Record<string, RenderCount>[] = [];
 try {
-  for (let run = 0; run < RUNS; run += 1) runs.push(await measure(browser));
+  // Runs mostly wait for the page to go quiet, so they share the wait in separate contexts.
+  runs = await Promise.all(
+    Array.from({ length: RUNS }, () => measure(browser)),
+  );
 } finally {
   await browser.close();
 }
