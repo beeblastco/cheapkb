@@ -78,22 +78,16 @@ export async function handler(
   const { userId, folder: scope, response: authError } = extractUserId(event);
   if (authError) return authError;
 
-  // Each edit rewrites every vector, so edits are rate limited.
-  const { allowed } = await checkRateLimit(
-    userId,
-    RateLimitsTableName,
-    "UPDATE",
-    20,
-    20,
-  );
-  if (!allowed) {
+  // Each edit rewrites every vector, so edits are rate limited. Both limits are read at
+  // once; the rate limit still answers first.
+  const [{ allowed: rateAllowed }, { allowed: usageAllowed }] =
+    await Promise.all([
+      checkRateLimit(userId, RateLimitsTableName, "UPDATE", 20, 20),
+      checkUsageLimit(userId, AccountsTableName),
+    ]);
+  if (!rateAllowed) {
     return json(429, { error: "Rate limit exceeded. Try again later." });
   }
-
-  const { allowed: usageAllowed } = await checkUsageLimit(
-    userId,
-    AccountsTableName,
-  );
   if (!usageAllowed) {
     return json(429, {
       error: "Monthly usage allowance reached. Upgrade to continue.",
