@@ -224,21 +224,20 @@ theorem drifts_without_snapAtMark :
 /-- Source the model above stands for; the proof tests fail when any of it changes.
 Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "ConditionExpression: `storageBytes = :currentBytes AND ${storageUpdatedCondition}`,"),
-   ("functions/utils.ts", "if (deltaBytes === 0 && !alsoWrite) return true;"),
-   ("functions/s3/ingest-adapter.ts", "UpdateExpression: \"SET countedBytes = :counted\","),
-   ("functions/admin/delete.ts", "({ countedBytes } = await markDeleting(documentId, null, scope));"),
-   ("functions/s3/cleanup-adapter.ts", "({ countedBytes } = marked);"),
-   ("functions/admin/delete.ts", "`delete:${documentId}`,"),
-   ("functions/s3/cleanup-adapter.ts", "`delete:${documentId}`,"),
-   ("functions/s3/ingest-adapter.ts", "if (latest?.countedBytes === objectSize) return;"),
-   ("functions/s3/ingest-adapter.ts", "\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\","),
-   ("functions/utils.rs", "\"storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate\""),
+  [("functions/utils.rs", "\"storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate\""),
    ("functions/utils.rs", "\"storageBytes = :currentBytes AND attribute_not_exists(storageCostUpdatedAt)\""),
    ("functions/utils.rs", "if delta_bytes == 0.0 && also_write.is_none() {"),
    ("functions/utils.rs", "transact_items.extend(also_write.clone());"),
    ("functions/admin/delete.rs", "let counted_bytes = match mark_deleting(document_id, None, &scope).await {"),
    ("functions/admin/delete.rs", "Some(counted_bytes) => counted_bytes,"),
-   ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),")]
+   ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),"),
+   ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET countedBytes = :counted\")"),
+   ("functions/s3/ingest_adapter.rs", "\"#s = :queued\",\n            json!({ \":counted\""),
+   ("functions/s3/ingest_adapter.rs", "latest.get(\"countedBytes\").and_then(Value::as_f64) == Some(object_size)"),
+   ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET #s = :s, lastError = :e, failedStep = :f, updatedAt = :t\")"),
+   ("functions/s3/ingest_adapter.rs", "object_size - counted_bytes,"),
+   ("functions/s3/ingest_adapter.rs", "object_size - float(document, \"countedBytes\"),"),
+   ("functions/s3/cleanup_adapter.rs", "counted_bytes = marked_bytes;"),
+   ("functions/s3/cleanup_adapter.rs", "Some(&format!(\"delete:{document_id}\")),")]
 
 end Proofs.StorageAccounting

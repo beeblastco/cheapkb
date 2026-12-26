@@ -3,9 +3,9 @@ import Proofs
 
 /-!
 `lake exe vectors` writes the test vectors in proofs/vectors/. Each one runs a proved
-model on a deterministic input; tests/proofs.test.ts runs the TypeScript on the same input
-and expects the same output, and checks the source still contains every anchored snippet.
-functions/logic/tests/proofs.rs does the same for the Rust.
+model on a deterministic input. functions/logic/tests/proofs.rs and
+functions/documents/tests/proofs.rs run the Rust on the same input and expect the same output,
+and the first also checks the source still contains every anchored snippet.
 
 `lake exe vectors <dir> <seed> <rounds>` writes other random cases to another folder.
 -/

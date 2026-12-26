@@ -377,23 +377,7 @@ def quoted (c : Cond) : String := "\"" ++ render c ++ "\""
 
 /-- Where the code uses each condition; the text is generated from the tree proved above. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", quoted notDeleting), ("functions/s3/ingest-adapter.ts", quoted notDeleting),
-   ("functions/chunk/index.ts", quoted notDeleting), ("functions/utils.ts", quoted startStage),
-   ("functions/sweeper/index.ts", quoted sweeperFail), ("functions/admin/update.ts", quoted leaseHeld),
-   ("functions/s3/ingest-adapter.ts", quoted replacementHeld),
-   ("functions/s3/ingest-adapter.ts", quoted stillQueued),
-   ("functions/embed/index.ts", quoted markChunk), ("functions/embed/index.ts", quoted countChunk),
-   ("functions/chunk/index.ts", quoted putChunkFirst), ("functions/chunk/index.ts", quoted putChunkAfterReset),
-   ("functions/embed/index.ts", quoted finishEmbed), ("functions/chunk/index.ts", quoted finishChunk),
-   ("functions/utils.ts", quoted bucketUnchanged),
-   ("functions/admin/upload.ts", quoted (seqUnchanged "uploadSeq")),
-   ("functions/tags/create.ts", quoted (seqUnchanged "seq")),
-   ("functions/s3/ingest-adapter.ts", quoted recountAgain),
-   ("functions/s3/ingest-adapter.ts", quoted recountFirst),
-   ("functions/admin/upload.ts", quoted reserveSettled),
-   ("functions/admin/reindex.ts", quoted reindexRead),
-   ("functions/admin/update.ts", s!" AND ({render noLateReplacement})"),
-   ("functions/utils.rs", quoted notDeleting),
+  [("functions/utils.rs", quoted notDeleting),
    ("functions/chunk/mod.rs", quoted notDeleting),
    ("functions/utils.rs", quoted startStage),
    ("functions/sweeper/mod.rs", quoted sweeperFail),
@@ -409,6 +393,11 @@ def anchors : List (String × String) :=
    ("functions/tags/create.rs", quoted (seqUnchanged "seq")),
    ("functions/admin/upload.rs", quoted reserveSettled),
    ("functions/admin/reindex.rs", quoted reindexRead),
-   ("functions/admin/update.rs", s!" AND ({render noLateReplacement})")]
+   ("functions/admin/update.rs", s!" AND ({render noLateReplacement})"),
+   ("functions/s3/ingest_adapter.rs", quoted notDeleting),
+   ("functions/s3/ingest_adapter.rs", quoted replacementHeld),
+   ("functions/s3/ingest_adapter.rs", quoted recountAgain),
+   ("functions/s3/ingest_adapter.rs", quoted recountFirst),
+   ("functions/s3/ingest_adapter.rs", quoted stillQueued)]
 
 end Proofs.Conditions

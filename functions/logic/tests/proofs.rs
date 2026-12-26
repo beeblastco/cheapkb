@@ -58,14 +58,11 @@ fn keeps_every_source_snippet_a_model_stands_for() {
     let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     for case in vectors("anchors") {
         let (file, snippet) = (text(&case["file"]), text(&case["text"]));
-        // tests/proofs.test.ts checks the others.
-        if file.ends_with(".rs") {
-            let source = std::fs::read_to_string(root.join(file)).unwrap();
-            assert!(
-                source.contains(snippet),
-                "{file} no longer contains: {snippet}"
-            );
-        }
+        let source = std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(
+            source.contains(snippet),
+            "{file} no longer contains: {snippet}"
+        );
     }
 }
 
