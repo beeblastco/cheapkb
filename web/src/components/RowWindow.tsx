@@ -5,9 +5,8 @@ const OVERSCAN = 15;
 // The window moves this many rows at a time, so most scroll events render nothing.
 const STEP = 5;
 
-/** Draws the rows near the view in full and the rest as plain titles, so 1,000 loaded rows cost
- * little more than one screen of them, a fast scroll never shows a blank, and the browser's find
- * still sees every title. Rows are all one height either way. */
+/** Draws rows near the view in full and the rest as plain titles of the same height, so 1,000 rows
+ * cost little more than a screenful, fast scrolls show no blank and find sees every title. */
 export function RowWindow<Row extends { id: string }>({
   renderFull,
   renderPlain,
