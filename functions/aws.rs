@@ -23,7 +23,6 @@ use cheapkb_logic::{Row, js};
 use serde_json::Value;
 use std::{collections::HashMap, env, sync::LazyLock, time::Duration};
 
-
 static BEDROCK: LazyLock<aws_sdk_bedrockruntime::Client> =
     LazyLock::new(|| aws_sdk_bedrockruntime::Client::new(&CONFIG));
 // Built by hand, since the aws-config crate only adds credential sources Lambda never uses.
@@ -235,9 +234,7 @@ fn attribute(value: Value) -> AttributeValue {
 fn attribute_json(value: AttributeValue) -> Value {
     match value {
         AttributeValue::Bool(value) => Value::Bool(value),
-        AttributeValue::L(values) => {
-            Value::Array(values.into_iter().map(attribute_json).collect())
-        }
+        AttributeValue::L(values) => Value::Array(values.into_iter().map(attribute_json).collect()),
         AttributeValue::M(fields) => Value::Object(row(fields)),
         AttributeValue::N(value) => js::number(value.parse().unwrap_or_default()),
         AttributeValue::S(value) => Value::String(value),

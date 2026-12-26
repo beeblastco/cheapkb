@@ -646,6 +646,7 @@ dependencies = [
  "lambda_runtime",
  "regex",
  "ryu-js",
+ "serde",
  "serde_json",
  "tokio",
  "unicode-normalization",

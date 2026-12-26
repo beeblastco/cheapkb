@@ -1,0 +1,388 @@
+use crate::{
+    aws::{dynamo, item, row},
+    utils::{
+        doc_id, env, error_response, extract_user_id, get_documents_by_id, json_response, now_ms,
+        object, or_null, some, text,
+    },
+};
+use anyhow::{Result, anyhow};
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use cheapkb_logic::{Row, is_document_in_flight, is_owned_in_scope, js, parse_folder};
+use futures::future::try_join;
+use icu_collator::{Collator, options::CollatorOptions};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+// An account holds at most 1,000 documents, so one page never needs more.
+const MAX_PAGE: usize = 1000;
+
+#[derive(Default)]
+struct FolderCounts {
+    count: usize,
+    failed: usize,
+    files: usize,
+    indexed: usize,
+}
+
+/// Which of the caller's documents a request covers.
+struct Listing<'a> {
+    folder: &'a str,
+    scope: &'a str,
+    user_id: &'a str,
+}
+
+/// GET /documents lists documents newest first (?folder=, ?limit= with ?cursor=, ?since= adding
+/// folder counts); GET /folders gives the counts alone, so the tree draws before the list.
+pub async fn handler(event: Value) -> Result<Value> {
+    let (user_id, scope) = match extract_user_id(&event) {
+        Ok(caller) => caller,
+        Err(response) => return Ok(response),
+    };
+
+    let query = &event["queryStringParameters"];
+    let folder = match parse_folder(query.get("folder")) {
+        Ok(folder) => folder,
+        Err(message) => return Ok(error_response(400, &message)),
+    };
+    if !folder.starts_with(&scope) {
+        return Ok(error_response(
+            403,
+            "This key cannot list outside its folder",
+        ));
+    }
+    let listing = Listing {
+        folder: &folder,
+        scope: &scope,
+        user_id: &user_id,
+    };
+
+    if event["routeKey"] == "GET /folders" {
+        let (documents, markers) =
+            try_join(list_documents(&listing), list_markers(&user_id, &folder)).await?;
+        let summaries = summarize(&documents, &markers, &folder)?;
+        return Ok(json_response(200, json!({ "folders": summaries })));
+    }
+
+    let limit = match query["limit"].as_str().map(parse_limit) {
+        Some(None) => {
+            return Ok(error_response(
+                400,
+                &format!("limit must be 1 to {MAX_PAGE}"),
+            ));
+        }
+        limit => limit.flatten(),
+    };
+    let cursor = match query["cursor"].as_str().map(parse_cursor) {
+        Some(None) => return Ok(error_response(400, "cursor is not valid")),
+        cursor => cursor.flatten(),
+    };
+    let since = query["since"].as_str();
+    if since.is_some_and(|since| js::len(since) > 64 || js::parse_date(since).is_none()) {
+        return Ok(error_response(400, "since must be an ISO time"));
+    }
+
+    let now = now_ms();
+    if let Some(limit) = limit {
+        let (documents, cursor) = page_documents(&listing, limit, cursor).await?;
+        return Ok(json_response(
+            200,
+            json!({
+                "count": documents.len(),
+                "cursor": cursor,
+                "documents": to_documents(documents.iter(), now),
+            }),
+        ));
+    }
+
+    let (documents, markers) =
+        try_join(list_documents(&listing), list_markers(&user_id, &folder)).await?;
+    if let Some(since) = since {
+        // A refresh also gets the folder counts from the same read, so a poll is one request.
+        let changed: Vec<&Row> = documents
+            .iter()
+            .filter(|document| uploaded_at(document) >= since)
+            .collect();
+        return Ok(json_response(
+            200,
+            json!({
+                "count": changed.len(),
+                "documents": to_documents(changed.iter().copied(), now),
+                "folders": markers,
+                "summaries": summarize(&documents, &markers, &folder)?,
+            }),
+        ));
+    }
+
+    Ok(json_response(
+        200,
+        json!({
+            "count": documents.len(),
+            "documents": to_documents(documents.iter(), now),
+            "folders": markers,
+        }),
+    ))
+}
+
+/// Keeps rows a folder key may see, rechecked against the table in the index's order.
+async fn check_scope(rows: Vec<Row>, listing: &Listing<'_>) -> Result<Vec<Row>> {
+    if listing.scope.is_empty() {
+        return Ok(rows);
+    }
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|document| doc_id(text(document, "pk")))
+        .collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut checked = get_documents_by_id(&id_refs, &env("TABLE_NAME")).await?;
+
+    Ok(ids
+        .iter()
+        .filter_map(|id| checked.remove(id))
+        .filter(|document| is_owned_in_scope(Some(document), listing.user_id, listing.scope))
+        .filter(|document| text(document, "folder").starts_with(listing.folder))
+        .collect())
+}
+
+/// Every document under the folder, newest first. The index lags a move, so a folder key
+/// checks each row it would show against the table.
+async fn list_documents(listing: &Listing<'_>) -> Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    let mut last_key = None;
+    loop {
+        let page = dynamo()
+            .query()
+            .table_name(env("TABLE_NAME"))
+            .index_name("GSI2")
+            .key_condition_expression("gsi2pk = :pk")
+            .set_expression_attribute_values(item(
+                json!({ ":pk": format!("USER#{}", listing.user_id) }),
+            ))
+            .scan_index_forward(false)
+            .set_exclusive_start_key(last_key)
+            .send()
+            .await?;
+        rows.extend(
+            page.items
+                .into_iter()
+                .flatten()
+                .map(row)
+                .filter(|document| text(document, "folder").starts_with(listing.folder)),
+        );
+        last_key = page.last_evaluated_key;
+        if last_key.is_none() {
+            return check_scope(rows, listing).await;
+        }
+    }
+}
+
+/// The empty-folder markers POST /folders made, at or under the prefix.
+pub async fn list_markers(user_id: &str, folder: &str) -> Result<Vec<String>> {
+    let mut markers = Vec::new();
+    let mut last_key = None;
+    loop {
+        let page = dynamo()
+            .query()
+            .table_name(env("TABLE_NAME"))
+            .key_condition_expression("pk = :pk AND begins_with(sk, :prefix)")
+            .set_expression_attribute_values(item(json!({
+                ":pk": format!("USER#{user_id}"),
+                ":prefix": format!("FOLDER#{folder}"),
+            })))
+            .projection_expression("sk")
+            .set_exclusive_start_key(last_key)
+            .send()
+            .await?;
+        markers.extend(
+            page.items
+                .into_iter()
+                .flatten()
+                .map(row)
+                .map(|marker| text(&marker, "sk").replacen("FOLDER#", "", 1)),
+        );
+        last_key = page.last_evaluated_key;
+        if last_key.is_none() {
+            return Ok(markers);
+        }
+    }
+}
+
+/// Up to limit documents under the folder, newest first, after the cursor. A full page returns
+/// a cursor to the next one; it is built from the last document, so new uploads never shift it.
+async fn page_documents(
+    listing: &Listing<'_>,
+    limit: usize,
+    cursor: Option<(String, String)>,
+) -> Result<(Vec<Row>, Option<String>)> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut last_key = cursor.and_then(|(at, id)| {
+        item(json!({
+            "gsi2pk": format!("USER#{}", listing.user_id),
+            "gsi2sk": at,
+            "pk": format!("DOC#{id}"),
+            "sk": "META",
+        }))
+    });
+    loop {
+        // A folder filters after reading, so it reads whole pages instead of limit rows.
+        let page_limit = listing
+            .folder
+            .is_empty()
+            .then(|| (limit - rows.len()) as i32);
+        let page = dynamo()
+            .query()
+            .table_name(env("TABLE_NAME"))
+            .index_name("GSI2")
+            .key_condition_expression("gsi2pk = :pk")
+            .set_expression_attribute_values(item(
+                json!({ ":pk": format!("USER#{}", listing.user_id) }),
+            ))
+            .scan_index_forward(false)
+            .set_exclusive_start_key(last_key)
+            .set_limit(page_limit)
+            .send()
+            .await?;
+        let found = page
+            .items
+            .into_iter()
+            .flatten()
+            .map(row)
+            .filter(|document| text(document, "folder").starts_with(listing.folder));
+        rows.extend(found.take(limit - rows.len()));
+        last_key = page.last_evaluated_key;
+        if last_key.is_none() || rows.len() == limit {
+            break;
+        }
+    }
+    let next = rows.last().filter(|_| rows.len() == limit).map(|last| {
+        BASE64_URL_SAFE_NO_PAD.encode(js::stringify(
+            &json!({ "at": uploaded_at(last), "id": doc_id(text(last, "pk")) }),
+        ))
+    });
+
+    Ok((check_scope(rows, listing).await?, next))
+}
+
+/// The time and document id of a cursor a page returned, or None when it is not one.
+fn parse_cursor(value: &str) -> Option<(String, String)> {
+    let cursor = js::parse(
+        &String::from_utf8(
+            BASE64_URL_SAFE_NO_PAD
+                .decode(value.trim_end_matches('='))
+                .ok()?,
+        )
+        .ok()?,
+    )
+    .ok()?;
+    let (at, id) = (cursor["at"].as_str()?, cursor["id"].as_str()?);
+    let is_id = (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+
+    (js::len(at) <= 64 && is_id).then(|| (at.to_owned(), id.to_owned()))
+}
+
+/// The page size, or None when it is not 1 to MAX_PAGE.
+fn parse_limit(value: &str) -> Option<usize> {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse().ok())
+        .flatten()
+        .filter(|limit| (1..=MAX_PAGE).contains(limit))
+}
+
+/// Every folder at or under the prefix with what sits in it and under it, the prefix included.
+/// A document being deleted counts nowhere, and a running move counts as done, as the app shows.
+fn summarize(rows: &[Row], markers: &[String], folder: &str) -> Result<Vec<Value>> {
+    let mut by_path: HashMap<String, FolderCounts> = HashMap::new();
+    by_path.entry(folder.to_owned()).or_default();
+    for marker in markers {
+        for path in with_ancestors(marker, folder) {
+            by_path.entry(path.to_owned()).or_default();
+        }
+    }
+    for document in rows {
+        let placed = some(document, "movingTo")
+            .and_then(Value::as_str)
+            .unwrap_or(text(document, "folder"));
+        let status = text(document, "status");
+        if status == "DELETING" || !placed.starts_with(folder) {
+            continue;
+        }
+        by_path.entry(placed.to_owned()).or_default().files += 1;
+        for path in with_ancestors(placed, folder) {
+            let counts = by_path.entry(path.to_owned()).or_default();
+            counts.count += 1;
+            counts.indexed += usize::from(status == "EMBEDDED");
+            counts.failed += usize::from(status == "FAILED");
+        }
+    }
+
+    let collator = Collator::try_new(Default::default(), CollatorOptions::default())
+        .map_err(|error| anyhow!("{error}"))?;
+    let mut summaries: Vec<(String, FolderCounts)> = by_path.into_iter().collect();
+    summaries.sort_by(|(left, _), (right, _)| {
+        collator.compare(left, right).then_with(|| left.cmp(right))
+    });
+
+    Ok(summaries
+        .into_iter()
+        .map(|(path, counts)| {
+            json!({
+                "count": counts.count,
+                "failed": counts.failed,
+                "files": counts.files,
+                "indexed": counts.indexed,
+                "path": path,
+            })
+        })
+        .collect())
+}
+
+fn to_documents<'a>(rows: impl Iterator<Item = &'a Row>, now_ms: i64) -> Vec<Value> {
+    rows.map(|row| {
+        object([
+            ("documentId", Some(doc_id(text(row, "pk")).into())),
+            ("filename", row.get("filename").cloned()),
+            ("folder", Some(text(row, "folder").into())),
+            ("movingTo", or_null(row, "movingTo")),
+            ("title", row.get("title").cloned()),
+            ("status", row.get("status").cloned()),
+            ("userId", row.get("userId").cloned()),
+            ("lastError", or_null(row, "lastError")),
+            (
+                "retryCount",
+                Some(some(row, "retryCount").cloned().unwrap_or(0.into())),
+            ),
+            ("failedStep", or_null(row, "failedStep")),
+            ("mimeType", row.get("mimeType").cloned()),
+            ("tags", or_null(row, "tags")),
+            ("authors", or_null(row, "authors")),
+            ("year", or_null(row, "year")),
+            ("createdAt", row.get("createdAt").cloned()),
+            ("updatedAt", row.get("updatedAt").cloned()),
+            ("inFlight", Some(is_document_in_flight(row, now_ms).into())),
+            ("sizeBytes", or_null(row, "countedBytes")),
+            ("chunkCount", or_null(row, "chunkCount")),
+        ])
+    })
+    .collect()
+}
+
+/// The index's sort key, the time the document was uploaded with.
+fn uploaded_at(document: &Row) -> &str {
+    some(document, "gsi2sk")
+        .and_then(Value::as_str)
+        .unwrap_or(text(document, "createdAt"))
+}
+
+/// A path and every folder above it down to the prefix: "a/", "a/b/" for "a/b/" under "".
+fn with_ancestors<'a>(path: &'a str, prefix: &'a str) -> Vec<&'a str> {
+    let ancestors = path
+        .match_indices('/')
+        .map(|(at, _)| &path[..=at])
+        .filter(|ancestor| ancestor.starts_with(prefix) && *ancestor != prefix);
+
+    std::iter::once(prefix).chain(ancestors).collect()
+}

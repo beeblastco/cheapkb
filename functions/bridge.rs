@@ -75,10 +75,9 @@ impl HttpConnector for Bridge {
                 .map_err(|error| ConnectorError::other(error.into(), None))?;
             let mut response = HttpResponse::new(status, SdkBody::from(body));
             for (name, value) in answer["headers"].as_object().into_iter().flatten() {
-                response.headers_mut().insert(
-                    name.clone(),
-                    value.as_str().unwrap_or_default().to_owned(),
-                );
+                response
+                    .headers_mut()
+                    .insert(name.clone(), value.as_str().unwrap_or_default().to_owned());
             }
 
             Ok(response)
@@ -89,11 +88,7 @@ impl HttpConnector for Bridge {
 /// Hands a response line to the request that waits for it.
 pub fn answer(message: Value) {
     let id = message["id"].as_u64().unwrap_or_default();
-    let sender = WAITING
-        .lock()
-        .unwrap()
-        .get_or_insert_default()
-        .remove(&id);
+    let sender = WAITING.lock().unwrap().get_or_insert_default().remove(&id);
     if let Some(sender) = sender {
         // The caller may have given up on the request, as a timeout does.
         let _ = sender.send(message);

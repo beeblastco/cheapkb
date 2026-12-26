@@ -368,10 +368,7 @@ pub async fn delete_s3_prefix(prefix: &str, storage_bucket_name: &str) -> Result
             )
             .send()
             .await?;
-        ensure!(
-            response.errors().is_empty(),
-            "Failed to delete S3 versions"
-        );
+        ensure!(response.errors().is_empty(), "Failed to delete S3 versions");
         if list.is_truncated != Some(true) || list.next_key_marker.is_none() {
             return Ok(count);
         }
@@ -580,7 +577,7 @@ pub async fn get_usage_summary(user_id: &str, table_name: &str) -> Result<Value>
 /// Calls the Cohere embedding model and returns one vector per input, plus the billed input
 /// tokens, which the caller passes to record_embed_usage.
 pub async fn invoke_embedding_model(
-    body: &Value,
+    body: String,
     user_id: &str,
     accounts_table_name: &str,
     operation: &str,
@@ -601,7 +598,7 @@ pub async fn invoke_embedding_model(
             "cheapkbUserId": user_id,
         })))
         .trace(Trace::Enabled)
-        .body(Blob::new(js::stringify(body)))
+        .body(Blob::new(body))
         .customize()
         .interceptor(CaptureInputTokens(input_tokens.clone()))
         .send()
@@ -997,8 +994,7 @@ pub async fn update_storage_bytes(
     }
     let pk = format!("ACCOUNT#{user_id}");
     let profile_key = json!({ "pk": pk, "sk": "PROFILE" });
-    let operation_key =
-        operation_id.map(|id| json!({ "pk": pk, "sk": format!("STORAGE#{id}") }));
+    let operation_key = operation_id.map(|id| json!({ "pk": pk, "sk": format!("STORAGE#{id}") }));
 
     for attempt in 0..3 {
         if let Some(operation_key) = &operation_key {
@@ -1120,21 +1116,25 @@ pub fn create_dedupe_key(user_id: &str, folder: &str, filename: &str, mime_type:
     sha256_hex(&format!("{user_id}\0{folder}{filename}\0{mime_type}"))
 }
 
+/// The file as text, without a leading byte order mark. Bad bytes become U+FFFD.
+pub fn decode_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+
+    text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()
+}
+
 /// Reads a /tags/{name} path's tag name, or returns a 400 response when it is invalid.
 pub fn decode_tag_name(event: &Value) -> Result<String, Value> {
     let raw = event["pathParameters"]["name"].as_str().unwrap_or("");
     let Some(decoded) = decode_uri_component(raw) else {
-        return Err(json_response(
+        return Err(error_response(
             400,
-            json!({ "error": "Tag name contains invalid URL encoding" }),
+            "Tag name contains invalid URL encoding",
         ));
     };
     let name = js::trim(&decoded);
     if name.is_empty() {
-        return Err(json_response(
-            400,
-            json!({ "error": "Tag name is required" }),
-        ));
+        return Err(error_response(400, "Tag name is required"));
     }
 
     Ok(name.to_owned())
@@ -1174,6 +1174,11 @@ pub fn embedding_model() -> String {
     env::var("BEDROCK_EMBEDDING_MODEL").unwrap_or(COHERE_EMBEDDING_MODEL.to_owned())
 }
 
+/// A JSON API response that carries one error message.
+pub fn error_response(status: u16, message: &str) -> Value {
+    json_response(status, json!({ "error": message }))
+}
+
 /// Reads an environment variable, or "" when it is unset.
 pub fn env(name: &str) -> String {
     env::var(name).unwrap_or_default()
@@ -1190,10 +1195,7 @@ pub fn extract_user_id(event: &Value) -> Result<(String, String), Value> {
     let authorizer = &event["requestContext"]["authorizer"]["lambda"];
     let user_id = authorizer["userId"].as_str().unwrap_or("");
     if user_id.is_empty() {
-        return Err(json_response(
-            401,
-            json!({ "error": "Missing authorization token" }),
-        ));
+        return Err(error_response(401, "Missing authorization token"));
     }
 
     // Only the MCP server sets folder, for a key limited to one; "" is the whole account.
@@ -1208,11 +1210,6 @@ pub fn float(row: &Row, key: &str) -> f64 {
     row.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-/// SHA-256 of an MCP API key; the key route stores it and the MCP route compares it.
-pub fn hash_mcp_key(api_key: &str) -> String {
-    sha256_hex(api_key)
-}
-
 /// True once the parse stage has written a document's text, so reindex can re-chunk it
 /// and the preview can link its Markdown.
 pub fn has_parsed_text(status: &str, failed_step: &str) -> bool {
@@ -1220,6 +1217,15 @@ pub fn has_parsed_text(status: &str, failed_step: &str) -> bool {
         status,
         "PARSED" | "CHUNKING" | "CHUNKED" | "EMBEDDING" | "EMBEDDED"
     ) || (status == "FAILED" && matches!(failed_step, "CHUNKING" | "EMBEDDING"))
+}
+
+/// The token after "Bearer " in the Authorization header, or "" when there is none.
+pub fn bearer_token(event: &Value) -> &str {
+    let header = event["headers"]["authorization"].as_str().unwrap_or("");
+    match header.split_at_checked(7) {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer ") => token,
+        _ => "",
+    }
 }
 
 /// The object inside a JSON value, or an empty one.
@@ -1309,14 +1315,34 @@ pub fn now_ms() -> i64 {
     now
 }
 
+/// A JSON object without its missing fields, as JSON.stringify leaves out undefined ones.
+pub fn object<const N: usize>(fields: [(&str, Option<Value>); N]) -> Value {
+    fields
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+        .collect()
+}
+
+/// A field for `object` that is null when the row has none.
+pub fn or_null(row: &Row, key: &str) -> Option<Value> {
+    Some(row.get(key).cloned().unwrap_or_default())
+}
+
+/// The parsed request body, or the 400 response when it is missing or not JSON.
+pub fn parse_body(event: &Value) -> Result<Value, Value> {
+    let body = event["body"].as_str().unwrap_or("");
+    if body.is_empty() {
+        return Err(error_response(400, "Request body is required"));
+    }
+
+    js::parse(body).map_err(|message| error_response(400, &format!("Invalid JSON: {message}")))
+}
+
 /// JavaScript's parseInt in base 10: the leading digits, or None where it gives NaN.
 pub fn parse_int(text: &str) -> Option<i64> {
     let text = text.trim_start_matches(js::is_whitespace);
     let sign = usize::from(text.starts_with(['+', '-']));
-    let digits = text[sign..]
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
+    let digits = text[sign..].bytes().take_while(u8::is_ascii_digit).count();
 
     text[..sign + digits].parse().ok()
 }
@@ -1355,7 +1381,18 @@ pub fn text<'a>(row: &'a Row, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-async fn delay_ms(ms: u64) {
+/// Whether JavaScript treats the value as true: missing, null, "", 0 and false are not.
+pub fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_f64() != Some(0.0),
+        Some(Value::String(value)) => !value.is_empty(),
+        Some(_) => true,
+    }
+}
+
+pub async fn delay_ms(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
@@ -1451,11 +1488,11 @@ fn embedding_price_per_token() -> f64 {
 }
 
 /// A number from 0 up to 1 that spreads out retries.
-fn random() -> f64 {
+pub fn random() -> f64 {
     f64::from(uuid::Uuid::new_v4().as_fields().0) / (f64::from(u32::MAX) + 1.0)
 }
 
-fn sha256_hex(text: &str) -> String {
+pub fn sha256_hex(text: &str) -> String {
     hex::encode(digest(&SHA256, text.as_bytes()))
 }
 
