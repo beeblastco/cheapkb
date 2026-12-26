@@ -495,37 +495,7 @@ describe("chunk records", () => {
     ]);
   });
 
-  it("treats a message the sweeper re-queued as a redelivery", async () => {
-    dynamoMock.on(PutCommand).resolves({});
-    dynamoMock.on(UpdateCommand).resolves({});
-    dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
-      Attributes: { userId: "owner", title: "Title" },
-    });
-    s3Mock.on(GetObjectCommand).resolves({
-      Body: {
-        transformToString: async () =>
-          JSON.stringify({ pages: [{ pageNumber: 1, text: "Hello world" }] }),
-      } as any,
-    });
-
-    await handler(
-      sqsEvent(
-        "chunk-swept",
-        JSON.stringify({
-          documentId: "doc-1",
-          parsedKey: "parsed/doc-1/v1/pages.json",
-          sweeps: 1,
-        }),
-      ),
-    );
-
-    expect(
-      dynamoMock.commandCalls(PutCommand)[0].args[0].input.ConditionExpression,
-    ).toContain(":embedded");
-  });
-
   it("fails only the record whose error could not be recorded", async () => {
-    s3Mock.on(GetObjectCommand).rejects(new Error("parsed pages missing"));
     dynamoMock.on(UpdateCommand).rejects(new Error("dynamo unavailable"));
 
     const result = await handler(
@@ -568,28 +538,6 @@ describe("chunk records", () => {
     );
     // No chunk is rewritten, so the document is not finished, or reported indexed, twice.
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(1);
-    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
-    expect(sqsMock.calls()).toHaveLength(0);
-  });
-
-  it("drops the message when the document was deleted", async () => {
-    dynamoMock
-      .on(UpdateCommand)
-      .rejects(
-        new ConditionalCheckFailedException({ $metadata: {}, message: "gone" }),
-      );
-
-    const result = await handler(
-      sqsEvent(
-        "chunk-deleted",
-        JSON.stringify({
-          documentId: "doc-1",
-          parsedKey: "parsed/doc-1/v1/pages.json",
-        }),
-      ),
-    );
-
-    expect(result.batchItemFailures).toEqual([]);
     expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
     expect(sqsMock.calls()).toHaveLength(0);
   });

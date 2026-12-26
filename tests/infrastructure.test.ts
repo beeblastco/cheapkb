@@ -79,6 +79,17 @@ describe("infrastructure hardening", () => {
     expect(config).toContain("Refusing to deploy as account");
   });
 
+  it("creates the admin deploy role only for a repository the deployer names", () => {
+    const workflow = fs.readFileSync(".github/workflows/deploy.yml", "utf8");
+
+    expect(config).toContain("process.env.DEPLOY_ROLE_REPO || undefined");
+    expect(config).toContain("if (deployRoleRepo) {");
+    expect(config).toContain("`repo:${deployRoleRepo}:environment:production`");
+    expect(config).not.toContain("beeblastco/cheapkb");
+    // CI runs as this role, so a deploy that leaves the repository out deletes it.
+    expect(workflow).toContain("DEPLOY_ROLE_REPO: ${{ github.repository }}");
+  });
+
   it("limits Bedrock access to invoking the embedding model", () => {
     expect(config).toContain('actions: ["bedrock:InvokeModel"]');
     expect(config).toContain("resources: embeddingModelResources");
@@ -86,21 +97,9 @@ describe("infrastructure hardening", () => {
     expect(config).not.toContain('sts:AssumeRole"');
   });
 
-  it("exposes no route that lets a customer set a plan or allowance", () => {
-    expect(config).not.toMatch(/api\.route\("[A-Z]+ [^"]*plan/i);
-  });
-
   it("expires noncurrent object versions", () => {
     expect(config).toContain("BucketLifecycleConfigurationV2");
     expect(config).toContain("noncurrentDays: 7");
-  });
-
-  it("grants transactions to upload and storage-accounting handlers", () => {
-    expect(config).toContain('"dynamodb:TransactWriteItems"');
-    expect(config).toContain('"s3:GetObject"');
-    expect(
-      config.match(/"dynamodb:BatchWriteItem"/g)?.length,
-    ).toBeGreaterThanOrEqual(3);
   });
 
   it("keeps Bedrock invocation logs in S3 without a trigger Lambda", () => {

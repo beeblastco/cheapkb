@@ -56,35 +56,6 @@ describe("rate limit buckets", () => {
     );
     expect((update![0] as any).input.ExpressionAttributeValues[":t"]).toBe(0);
   });
-  it("treats a lastRefill far in the future as a bad clock and resets it", async () => {
-    const { checkRateLimit } = await import("../functions/utils");
-    const lastRefill = new Date(
-      Date.now() + 365 * 24 * 3600 * 1000,
-    ).toISOString();
-    const send = vi
-      .fn()
-      .mockResolvedValueOnce({ Item: { tokens: 1, lastRefill: lastRefill } })
-      .mockResolvedValue({});
-    const client = { send: send } as any;
-
-    const result = await checkRateLimit(
-      "user",
-      "table",
-      "QUERY",
-      100,
-      100,
-      client,
-    );
-
-    // Refill never goes negative, and the row moves back to the real time.
-    expect(result.allowed).toBe(true);
-    const update = send.mock.calls.find(
-      ([command]) => (command as any).constructor?.name === "UpdateCommand",
-    );
-    expect(
-      Date.parse((update![0] as any).input.ExpressionAttributeValues[":lr"]),
-    ).toBeLessThan(Date.parse(lastRefill));
-  });
   it("refills a bucket whose lastRefill is far in the future, so it never stays locked", async () => {
     const { checkRateLimit } = await import("../functions/utils");
     const lastRefill = new Date(
@@ -106,5 +77,12 @@ describe("rate limit buckets", () => {
     );
 
     expect(result).toEqual({ allowed: true, remaining: 99 });
+    const update = send.mock.calls.find(
+      ([command]) => (command as any).constructor?.name === "UpdateCommand",
+    );
+    // The row moves back to the real time.
+    expect(
+      Date.parse((update![0] as any).input.ExpressionAttributeValues[":lr"]),
+    ).toBeLessThan(Date.parse(lastRefill));
   });
 });
