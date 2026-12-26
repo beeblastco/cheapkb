@@ -5,7 +5,4 @@ export default defineConfig({
   resolve: {
     alias: { "@": path.resolve("web/src") },
   },
-  test: {
-    fileParallelism: false,
-  },
 });

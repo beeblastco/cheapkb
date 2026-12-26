@@ -47,6 +47,8 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 ## Checks and automation
 
 - Bun is the package manager: install with `bun install` (and `bun install --cwd web`), run scripts with `bun run`, and never add npm, yarn or pnpm lockfiles.
+- While iterating, run only the affected tests (`bun run test tests/query.test.ts`), then `bun run check` once at the end. If nothing changed since a run passed, use that result instead of running it again.
+- Run one heavy command at a time per machine: the full tests, the web build, `perf:check` or `lake build`.
 - Run `bun run check` (oxlint, knip, prettier, tsc, vitest) before calling work done. After `bun run web:build`, `bun run bundle:check` fails when the initial JavaScript (what `index.html` loads) or the total moves past `scripts/bundle-budgets.json` either way, and `bun run perf:check` boots the build in headless Chromium and fails on page errors or React renders that move off `scripts/render-budgets.json`. Re-record with `bun run bundle:record` or `bun run perf:record` and say why in the PR.
 - `.oxlintrc.json` runs `@shadcn/lint` on `web/src`: style shadcn components through their variants and sizes, not by overriding their color, spacing or typography. `web/src/components/ui/**` is exempt.
 - `.oxlintrc.json` also enforces `eqeqeq`, `radix`, `no-empty`, `no-implicit-coercion`, `no-plusplus`, `prefer-destructuring`, `import/no-duplicates` and the promise rules. `no-await-in-loop` stays off: pagination, retries, ordered side effects and free-tier throttling are sequential on purpose, so parallelize only when the iterations are independent.
@@ -54,7 +56,7 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 - `.codeant/configuration.json` turns off CodeAnt's antipattern scan, since oxlint now owns those rules. Its security, secrets, dependency, IaC and docstring scans stay on.
 - `bun install` sets `core.hooksPath` to `.githooks`, whose pre-commit runs gitleaks, oxlint and prettier on staged files. `.claude/settings.json` formats and lints every file an agent edits.
 - Editing a source line a proof is anchored to fails `tests/proofs.test.ts`. Update the model in `proofs/Proofs/*.lean`, run `cd proofs && lake build && lake exe vectors`, and commit the regenerated vectors. See `proofs/README.md`.
-- CI runs three jobs on every PR and push. Check runs lint, knip, format, typecheck, tests, the web build, the bundle budget and the render budget, plus a `bun audit` gate on PRs whose allowed advisories expire once a fix ships. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after all three pass.
+- CI runs these jobs on every PR and push. Lint and test runs lint, knip, format, typecheck and tests, plus a `bun audit` gate on PRs whose allowed advisories expire once a fix ships. Web budgets runs the web build, the bundle budget and the render budget with its CSP check. Check passes only when both do. Secrets scan runs gitleaks. Proofs runs `lake build`, fails on banned words or warnings, and checks the vectors are unchanged. `main` deploys to production only after they all pass.
 
 ## Performance
 
