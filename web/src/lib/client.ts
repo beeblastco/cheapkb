@@ -1,5 +1,6 @@
 import type { Badge } from "@/components/ui/badge";
 import { createShooAuth, type ShooAuthClient } from "@shoojs/auth";
+import type { PDFDocumentProxy, PDFWorker } from "pdfjs-dist";
 import type React from "react";
 import { posthog } from "./posthog";
 import {
@@ -33,6 +34,8 @@ const UPLOAD_TIMEOUT_MS = 120000;
 const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_METADATA_BYTES = 1200;
+// A PDF that pdf.js cannot finish in this time keeps its file name as the title.
+const PDF_READ_TIMEOUT_MS = 20000;
 // Mirrors the upload handler's per-account cap on documents in flight.
 export const MAX_PROCESSING_DOCUMENTS = 10;
 // Built once: toLocaleString with options builds a new formatter on every call.
@@ -70,6 +73,8 @@ interface UploadMetadata {
   reused: boolean;
 }
 
+// Each worker reads one PDF at a time, so a PDF that hangs one never blocks another file.
+let idlePdfWorkers: PDFWorker[] = [];
 let shooClient: ShooAuthClient | undefined;
 let signingOut = false;
 
@@ -431,6 +436,12 @@ export function apiUrl(): string {
   return (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 }
 
+/** Ends the pdf.js workers no file is using, which frees the memory they hold. */
+export function closePdfWorkers(): void {
+  for (const worker of idlePdfWorkers) worker.destroy();
+  idlePdfWorkers = [];
+}
+
 /** Counts documents the server marks as in flight, so a bulk sync can wait for
  * room under the upload cap instead of hitting its 429. */
 export function countProcessingDocuments(documents: Document[]): number {
@@ -751,7 +762,8 @@ export function writePendingDocuments(
   }
 }
 
-/** Reads PDF metadata, then the first 3 pages if title or authors are missing. */
+/** Reads a PDF's metadata on an idle pdf.js worker, or a new one. The document is always
+ * destroyed, and a worker that hangs is ended instead of being used again. */
 async function extractPdfMetadata(
   file: File,
   fallback: { title: string; year: number | null; authors: string[] },
@@ -765,8 +777,36 @@ async function extractPdfMetadata(
     "pdfjs-dist/build/pdf.worker.mjs",
     import.meta.url,
   ).href;
-  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() })
-    .promise;
+  const data = await file.arrayBuffer();
+  const worker = idlePdfWorkers.pop() ?? new pdfjs.PDFWorker();
+  // The time limit starts once the worker runs, so a slow download never uses it up.
+  await worker.promise;
+  const task = pdfjs.getDocument({ data: data, worker: worker });
+  const read = task.promise
+    .then((pdf) => readPdfMetadata(pdf, readPaperHeader, fallback))
+    .finally(() => task.destroy());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), PDF_READ_TIMEOUT_MS);
+  });
+  const outcome = await Promise.race([read.catch(() => fallback), timeout]);
+  clearTimeout(timer);
+  if (outcome === "timeout") {
+    void task.destroy().catch(() => {});
+    worker.destroy();
+    return fallback;
+  }
+  idlePdfWorkers.push(worker);
+
+  return outcome;
+}
+
+/** Reads a PDF's Info, then its first 3 pages if the title or authors are missing. */
+async function readPdfMetadata(
+  pdf: PDFDocumentProxy,
+  readPaperHeader: typeof import("./pdf-header").readPaperHeader,
+  fallback: { title: string; year: number | null; authors: string[] },
+): Promise<{ title: string; year: number | null; authors: string[] }> {
   const metadata = await pdf.getMetadata().catch(() => ({}));
   const info = (metadata as { info?: Record<string, string> }).info ?? {};
   let title = info.Title || info.title;

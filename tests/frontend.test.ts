@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addDocuments,
   apiCall,
+  closePdfWorkers,
   countProcessingDocuments,
   extractMetadata,
   formatRelativeDate,
@@ -73,6 +74,42 @@ vi.mock("../web/src/components/Workspace", () => ({
     return props.documents.map((document) => document.status).join();
   },
 }));
+// Stands in for the lazily imported pdf.js: a file's text says whether it reads, fails or hangs.
+const fakePdf = vi.hoisted(() => {
+  const calls: string[] = [];
+  class PDFWorker {
+    static created = 0;
+    id = (PDFWorker.created += 1);
+    promise = Promise.resolve();
+    destroy(): void {
+      calls.push(`end worker ${this.id}`);
+    }
+  }
+  return {
+    calls: calls,
+    module: {
+      GlobalWorkerOptions: {},
+      PDFWorker: PDFWorker,
+      getDocument: (source: { data: ArrayBuffer; worker: PDFWorker }) => {
+        const kind = new TextDecoder().decode(source.data);
+        calls.push(`${kind} on worker ${source.worker.id}`);
+        const info = { Author: "Ada Lovelace", Title: "Read title" };
+        const pdf = { getMetadata: async () => ({ info: info }) };
+        return {
+          destroy: async () => void calls.push(`destroy ${kind}`),
+          promise:
+            kind === "hangs"
+              ? new Promise(() => {})
+              : kind === "corrupt"
+                ? Promise.reject(new Error("Invalid PDF structure."))
+                : Promise.resolve(pdf),
+        };
+      },
+    },
+  };
+});
+
+vi.mock("../web/node_modules/pdfjs-dist", () => fakePdf.module);
 
 describe("frontend", () => {
   let originalWindow: any;
@@ -1315,6 +1352,38 @@ describe("frontend", () => {
         year: null,
         authors: [],
       });
+    });
+
+    it("reuses a worker after a corrupt PDF and replaces one that hangs", async () => {
+      vi.useFakeTimers();
+      const read = (kind: string): Promise<{ title: string }> =>
+        extractMetadata(new File([kind], `${kind}.pdf`));
+
+      expect((await read("first")).title).toBe("Read title");
+      expect((await read("corrupt")).title).toBe("corrupt");
+      const hung = read("hangs");
+      await vi.waitFor(() =>
+        expect(fakePdf.calls).toContain("hangs on worker 1"),
+      );
+      // A file read beside the hung one is not held up by it.
+      expect((await read("beside")).title).toBe("Read title");
+      await vi.advanceTimersByTimeAsync(20000);
+      expect((await hung).title).toBe("hangs");
+      closePdfWorkers();
+      vi.useRealTimers();
+
+      expect(fakePdf.calls).toEqual([
+        "first on worker 1",
+        "destroy first",
+        "corrupt on worker 1",
+        "destroy corrupt",
+        "hangs on worker 1",
+        "beside on worker 2",
+        "destroy beside",
+        "destroy hangs",
+        "end worker 1",
+        "end worker 2",
+      ]);
     });
   });
 
