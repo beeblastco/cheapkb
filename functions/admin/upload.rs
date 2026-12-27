@@ -576,6 +576,12 @@ fn duplicate_response(holder: &Row) -> Value {
     )
 }
 
+/// The title the caller sent, or None when it is missing or blank.
+fn given_title(body: &Row) -> Option<&Value> {
+    body.get("title")
+        .filter(|title| !js::trim(title.as_str().unwrap_or("")).is_empty())
+}
+
 /// Whether a document still stands for these bytes: as its file, a first upload that can
 /// still land, or a replacement that can. A claim whose document moved on is stale.
 fn holds_content(document: &Row, content_sha256: &str, now_ms: i64) -> bool {
@@ -735,9 +741,9 @@ fn sign_form(upload: &Upload<'_>, max_upload_bytes: i64) -> Result<Row> {
     Ok(fields)
 }
 
-/// The title to store: a missing one falls back to the filename.
+/// The title to store: a missing or blank one falls back to the filename.
 fn title(body: &Row, filename: &str) -> Value {
-    body.get("title").cloned().unwrap_or(filename.into())
+    given_title(body).cloned().unwrap_or(filename.into())
 }
 
 /// Where the browser posts the form.
@@ -809,8 +815,8 @@ fn validate_body(body: &Value) -> Result<(&Row, String), String> {
             "contentSha256 must be the file's SHA-256 as 64 lowercase hex characters".to_owned(),
         );
     }
-    // A missing title falls back to the filename, so that is what gets stored.
-    let title = body.get("title").or(body.get("filename"));
+    // A missing or blank title falls back to the filename, so that is what gets stored.
+    let title = given_title(body).or(body.get("filename"));
     if metadata_bytes(title, body.get("tags"), body.get("authors")) > MAX_METADATA_BYTES {
         return Err(format!(
             "Title, tags and authors together must be {MAX_METADATA_BYTES} bytes or fewer"

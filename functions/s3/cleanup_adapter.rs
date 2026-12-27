@@ -96,7 +96,7 @@ async fn clean_up(document_id: &str, key: &str) -> Result<()> {
             &env("ACCOUNTS_TABLE_NAME"),
             -counted_bytes,
             Some(&format!("delete:{document_id}")),
-            None,
+            Vec::new(),
             None,
             None,
         )

@@ -293,6 +293,30 @@ describe("document read APIs", () => {
       expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(0);
     });
 
+    it.each([
+      "2026-03-01T02:00:00+02:00",
+      "2026-03-01T00:00:00Z",
+      "2026-03-01",
+    ])("reads since %s as an instant", async (since) => {
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          row("doc-1", "", "2026-03-01T00:00:00.500Z"),
+          row("doc-2", "", "2026-02-28T23:59:59.999Z"),
+        ],
+      });
+
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: { since: since } }),
+      );
+
+      expect(
+        JSON.parse(response.body!).documents.map(
+          (doc: Document) => doc.documentId,
+        ),
+      ).toEqual(["doc-1"]);
+    });
+
     it("keeps documents created at or after since and adds the folder counts from the same read", async () => {
       dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
         Items: [
@@ -760,6 +784,20 @@ describe("document read APIs", () => {
         offsetChars: 3,
         nextOffsetChars: null,
       });
+
+      // An emoji counts as 2 characters, so a limit of 1 still returns it whole.
+      const smallest = await getText({
+        text: "formatted",
+        offset: "1",
+        limit: "1",
+      });
+
+      expect(smallest.body).toMatchObject({
+        text: "😀",
+        offsetChars: 1,
+        returnedChars: 2,
+        nextOffsetChars: 3,
+      });
     });
 
     it.each([
@@ -773,6 +811,24 @@ describe("document read APIs", () => {
       async (status, failedStep, expected) => {
         mockTextDocument(status, "application/pdf", TEXT_PAGES, {
           failedStep: failedStep,
+        });
+
+        const { response } = await getText({ text: "formatted" });
+
+        expect(response.statusCode).toBe(expected);
+      },
+    );
+
+    it.each([
+      ["EMBEDDED", undefined, 200],
+      ["FAILED", "EMBEDDING", 200],
+      ["FAILED", "PARSING", 409],
+    ])(
+      "answers for the status %s (%s) an edit is holding, with %i",
+      async (previousStatus, failedStep, expected) => {
+        mockTextDocument("UPDATING", "application/pdf", TEXT_PAGES, {
+          failedStep: failedStep,
+          previousStatus: previousStatus,
         });
 
         const { response } = await getText({ text: "formatted" });
