@@ -37,14 +37,14 @@ describe("tag APIs", () => {
       dynamoMock.on(QueryCommand).resolves({
         Items: [
           {
-            name: "product",
-            color: "blue",
-            createdAt: "2026-01-02T00:00:00.000Z",
-          },
-          {
             name: "Research",
             color: "red",
             createdAt: "2026-01-01T00:00:00.000Z",
+          },
+          {
+            name: "product",
+            color: "blue",
+            createdAt: "2026-01-02T00:00:00.000Z",
           },
         ],
       });
