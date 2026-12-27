@@ -35,6 +35,8 @@ pub struct Extractor<'a> {
     max_length: usize,
     earlier_fonts: HashMap<FontKey, Rc<LoadedFont>>,
     page_fonts: HashMap<FontKey, Rc<LoadedFont>>,
+    /// Forms that only draw, which no page has to read again.
+    textless_forms: HashSet<Ref>,
 }
 
 /// The layout of one content stream, and the text it has produced so far.
@@ -44,6 +46,7 @@ struct Layout<'a> {
     items: usize,
     last_chars: [bool; 2],
     last_position: usize,
+    may_show_text: bool,
     output: &'a mut Vec<u16>,
     view: [f64; 4],
 }
@@ -118,6 +121,7 @@ impl<'a> Extractor<'a> {
             max_length,
             earlier_fonts: HashMap::new(),
             page_fonts: HashMap::new(),
+            textless_forms: HashSet::new(),
         }
     }
 
@@ -222,7 +226,8 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Reads a content stream, adding its text to the output. Returns the number of items added.
+    /// Reads a content stream, adding its text to the output. Returns the number of items added,
+    /// and whether the stream could show text on another page, with other fonts and forms.
     fn read(
         &mut self,
         content: Source,
@@ -231,7 +236,7 @@ impl<'a> Extractor<'a> {
         view: [f64; 4],
         seen: &HashSet<Ref>,
         output: &mut Vec<u16>,
-    ) -> Res<usize> {
+    ) -> Res<(usize, bool)> {
         let mut operators = Operators::new(self.xref, content, state)?;
         let mut layout = Layout {
             chunk: Chunk::default(),
@@ -239,13 +244,14 @@ impl<'a> Extractor<'a> {
             items: 0,
             last_chars: [true; 2],
             last_position: 0,
+            may_show_text: false,
             output,
             view,
         };
         // An error ends the stream and keeps the text before it.
-        let _ = self.read_operators(&mut operators, &mut layout, resources, seen);
+        let result = self.read_operators(&mut operators, &mut layout, resources, seen);
         layout.flush();
-        Ok(layout.items)
+        Ok((layout.items, layout.may_show_text || result.is_err()))
     }
 
     fn read_form(
@@ -286,7 +292,11 @@ impl<'a> Extractor<'a> {
             return Err(Error::other("getTextContent - ignoring circular reference"));
         }
         let source = form.source();
-        let items = self.read(source, &own, state, layout.view, &seen, layout.output)?;
+        let (items, may_show_text) =
+            self.read(source, &own, state, layout.view, &seen, layout.output)?;
+        if !may_show_text {
+            self.textless_forms.extend(form.dict.id.get());
+        }
         layout.items += items;
         Ok(items == 0)
     }
@@ -338,6 +348,7 @@ impl<'a> Extractor<'a> {
             if layout.current.is_none() {
                 layout.current = Some(state.clone());
             }
+            layout.may_show_text |= matches!(&*operator, "Do" | "TJ" | "Tj" | "'" | "\"");
             match &*operator {
                 "Tf" => {
                     let name = match &args[0] {
@@ -401,7 +412,9 @@ impl<'a> Extractor<'a> {
                         _ => None,
                     };
                     if empty_forms.contains(name)
-                        || id.is_some_and(|id| empty_form_ids.contains(&id))
+                        || id.is_some_and(|id| {
+                            empty_form_ids.contains(&id) || self.textless_forms.contains(&id)
+                        })
                     {
                         continue;
                     }

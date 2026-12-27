@@ -35,6 +35,25 @@ fn keeps_lines_and_spaces_and_drops_empty_pages() {
     assert_eq!(extract_pages(damaged.into_bytes(), MAX_LENGTH), Ok(pages));
 }
 
+/// A form without its own resources takes the fonts of the page that draws it.
+#[test]
+fn reads_a_form_again_when_an_earlier_page_could_not() {
+    let form = stream("BT /F1 12 Tf 50 700 Td (shared) Tj ET");
+    let file = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R \
+         /Resources << /Font 1 /XObject << /X1 7 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R \
+         /Resources << /Font << /F1 5 0 R >> /XObject << /X1 7 0 R >> >> >>",
+        FONT,
+        &stream("/X1 Do"),
+        &form.replacen("<<", "<< /Type /XObject /Subtype /Form", 1),
+    ]);
+
+    assert_eq!(extract_pages(file, MAX_LENGTH), Ok(vec![page(2, "shared")]));
+}
+
 #[test]
 fn reads_text_through_the_font_map() {
     let file = pdf(&[

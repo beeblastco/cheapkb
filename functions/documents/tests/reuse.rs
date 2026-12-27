@@ -3,8 +3,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FONT_MAP: &str = "1 beginbfrange <0000> <FFFF> <0000> endbfrange endcmap";
-/// Reading the four fonts once allocates about 30 MB.
-const MAX_ALLOCATED: usize = 60_000_000;
+/// Reading the four fonts and the drawing once allocates about 50 MB.
+const MAX_ALLOCATED: usize = 100_000_000;
 const PAGES: usize = 20;
 
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
@@ -30,14 +30,16 @@ unsafe impl GlobalAlloc for Counting {
 /// This is the only test here, because the count covers the whole process.
 #[test]
 fn reads_what_every_page_shares_once() {
+    let drawing = "[3 2] 0 d 0 0 m 9 9 l S\n".repeat(50_000);
     let glyph_map = "ab".repeat(65_536);
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         String::new(),
         stream(FONT_MAP),
         stream(&glyph_map),
+        stream(&drawing).replacen("<<", "<< /Type /XObject /Subtype /Form", 1),
     ];
-    let (mut fonts, mut content) = (String::new(), "BT 50 700 Td ".to_owned());
+    let (mut fonts, mut content) = (String::new(), "/X1 Do BT 50 700 Td ".to_owned());
     for index in 0..4 {
         objects.push(format!(
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test{index} /CIDToGIDMap 4 0 R >>"
@@ -52,7 +54,8 @@ fn reads_what_every_page_shares_once() {
     }
     objects.push(stream(&(content + "ET")));
     let page = format!(
-        "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << {fonts} >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents {} 0 R \
+         /Resources << /Font << {fonts} >> /XObject << /X1 5 0 R >> >> >>",
         objects.len()
     );
     let mut kids = String::new();
