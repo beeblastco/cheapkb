@@ -4,7 +4,7 @@ use crate::{
     utils::{
         check_rate_limit, create_dedupe_key, delete_request, doc_id, env, error_response,
         extract_user_id, get_document, get_documents_by_id, has_parsed_text, into_row,
-        json_response, now_ms, refund_marked, some, text,
+        json_response, now_ms, queue_group, refund_marked, some, text,
     },
 };
 use anyhow::{Result, anyhow, ensure};
@@ -622,6 +622,7 @@ async fn send_moves<'a>(user_id: &str, moves: Vec<&'a Move>) -> Result<Vec<&'a M
                             "userId": user_id,
                             "to": moved.to,
                         })))
+                        .set_message_group_id(queue_group(user_id))
                         .build()
                 })
                 .collect::<Result<Vec<_>, _>>()?;

@@ -4,8 +4,8 @@ use crate::{
     pipeline::{message_id, receive_count, send_again},
     utils::{
         capture_event, delete_chunk_vectors, delete_document_chunk_records, env, env_int, float,
-        into_row, list_document_chunk_items, now_ms, record_stage_error, set_document_status,
-        start_stage, text, truthy,
+        into_row, list_document_chunk_items, now_ms, queue_group, record_stage_error,
+        set_document_status, start_stage, text, truthy,
     },
 };
 use anyhow::{Result, ensure};
@@ -60,7 +60,7 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
             );
             continue;
         }
-        if send_again(&body, &error).await {
+        if send_again(record, &body, &error).await {
             continue;
         }
         let is_content_error = error.is::<ContentError>();
@@ -101,6 +101,7 @@ async fn chunk_document(
     // The message names the reset its text was parsed after. A later one means a replacement
     // or reindex queued its own message, and this text may be the old file's.
     let document = start_stage(document_id, &table_name, "CHUNKING", &now, reindexed_at).await?;
+    let user_id = text(&document, "userId");
     let previous_count = float(&document, "chunkCount") as usize;
     // A message queued before parses carried reindexedAt has none, so META's is used.
     let reset_at = document
@@ -153,7 +154,7 @@ async fn chunk_document(
         .await?;
         let queued = put_chunk_record(record, reset_at).await?;
         let messages = if queued { vec![message] } else { Vec::new() };
-        finish_chunking(document_id, 1, &messages, &now).await?;
+        finish_chunking(document_id, user_id, 1, &messages, &now).await?;
         println!("[chunk] OK: {document_id} - image -> {chunk_id}");
         return Ok(());
     }
@@ -208,7 +209,7 @@ async fn chunk_document(
         .await?;
     let messages: Vec<Value> = written.into_iter().flatten().collect();
 
-    finish_chunking(document_id, chunks.len(), &messages, &now).await?;
+    finish_chunking(document_id, user_id, chunks.len(), &messages, &now).await?;
 
     println!(
         "[chunk] OK: {document_id} - {} chunks, {} queued",
@@ -222,6 +223,7 @@ async fn chunk_document(
 /// Marks the document CHUNKED and queues one embed message per new chunk.
 async fn finish_chunking(
     document_id: &str,
+    user_id: &str,
     chunk_count: usize,
     messages: &[Value],
     now: &str,
@@ -258,6 +260,7 @@ async fn finish_chunking(
                     SendMessageBatchRequestEntry::builder()
                         .id(index.to_string())
                         .message_body(js::stringify(message))
+                        .set_message_group_id(queue_group(user_id))
                         .build()
                 })
                 .collect::<Result<Vec<_>, _>>()?;
