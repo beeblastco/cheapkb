@@ -114,7 +114,9 @@ function PdfPage({
             canvas.width = viewport.width;
             canvas.height = viewport.height;
             render = page.render({ canvas: canvas, viewport: viewport });
-            return render.promise;
+            // pdf.js holds a page's decoded images, up to 9 MB for a scan, until told. Nothing
+            // needs them once a draw ends or is cancelled: scrolling back draws the page anew.
+            return render.promise.finally(() => page.cleanup());
           })
           // A cancelled draw or a closed document rejects; the page just stays blank.
           .catch(() => {});
