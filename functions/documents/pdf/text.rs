@@ -13,6 +13,8 @@ use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 
 const LINE_FEED: u16 = 10;
 const MAX_ARGUMENTS: usize = 33;
+/// About 32 MB of character maps.
+const MAX_FONT_ENTRIES: usize = 500_000;
 const MAX_INVALID_PATHS: usize = 10;
 const SPACE: u16 = 0x20;
 const START: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -112,6 +114,20 @@ impl<'a> Extractor<'a> {
             max_length,
             fonts: HashMap::new(),
             dicts: Vec::new(),
+        }
+    }
+
+    /// Forgets the fonts of earlier pages once they take too much memory. Runs between pages only,
+    /// so a page that switches between large fonts never reads them twice.
+    pub fn free_fonts(&mut self) {
+        let entries: usize = self
+            .fonts
+            .values()
+            .map(|loaded| loaded.font.entries())
+            .sum();
+        if entries > MAX_FONT_ENTRIES {
+            self.fonts.clear();
+            self.dicts.clear();
         }
     }
 

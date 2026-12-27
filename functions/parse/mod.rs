@@ -203,11 +203,11 @@ async fn parse_document(
     let max_tokens = env_int("CHUNK_MAX_TOKENS", 700);
     let max_length = (max_chunks * max_tokens * MAX_CHARS_PER_TOKEN) as usize;
     let pages = match mime_type {
-        "application/pdf" => pdf::extract_pages(&bytes, max_length)?,
+        "application/pdf" => pdf::extract_pages(bytes, max_length)?,
         DOCX_MIME_TYPE => vec![whole_page(docx::to_markdown(&bytes)?)],
         "text/markdown" | "text/plain" | "text/html" => vec![whole_page(decode_text(&bytes))],
         // Documents stored before the MIME allow-list may be PDFs under another type.
-        _ => pdf::extract_pages(&bytes, max_length)
+        _ => pdf::extract_pages(bytes.clone(), max_length)
             .unwrap_or_else(|_| vec![whole_page(decode_text(&bytes))]),
     };
 
