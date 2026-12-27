@@ -28,6 +28,8 @@ const PENDING_DOCUMENTS_KEY = "cheapkb_pending_documents";
 const PENDING_DOCUMENT_MAX_AGE_MS = 30 * 60 * 1000;
 const FAILED_DOCUMENT_MAX_AGE_MS = 5 * 60 * 1000;
 const API_TIMEOUT_MS = 20000;
+// The API takes 50 requests a second from everyone together, so a refused one waits its turn.
+const BUSY_RETRY_DELAYS_MS = [500, 1000, 2000, 4000];
 // Chromium cancels requests when the device's network changes, so a read waits and retries.
 const READ_RETRY_DELAYS_MS = [500, 1500];
 const UPLOAD_TIMEOUT_MS = 120000;
@@ -82,7 +84,8 @@ let signingOut = false;
 /**
  * Sends an authenticated JSON request to the API and returns the parsed body.
  * A 401 or the authorizer's 403 signs the user out; other failures throw with the
- * server's message and code. A GET whose connection drops is tried again twice.
+ * server's message and code. A GET whose connection drops is tried again twice, and any
+ * request the busy gateway turned away is sent again a few times.
  */
 export async function apiCall(
   token: string,
@@ -105,7 +108,17 @@ export async function apiCall(
   for (let attempt = 0; ; attempt += 1) {
     try {
       response = await fetch(`${apiUrl()}${path}`, options);
-      break;
+      // API Gateway refused it before any handler ran, so sending it again repeats nothing.
+      // The API's own limits answer with an error text and are final.
+      if (
+        response.status !== 429 ||
+        attempt >= BUSY_RETRY_DELAYS_MS.length ||
+        (await response.clone().text()).includes('"error"')
+      ) {
+        break;
+      }
+      await delay(BUSY_RETRY_DELAYS_MS[attempt] * (0.5 + Math.random()));
+      continue;
     } catch (error) {
       if (error instanceof DOMException && error.name === "TimeoutError") {
         throw new Error("The server took too long to respond. Please retry.");
