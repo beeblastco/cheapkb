@@ -87,6 +87,30 @@ fn stops_reading_once_the_text_is_too_long() {
     assert_eq!(extract_pages(file, 5), Ok(vec![page(1, "first\nsecond")]));
 }
 
+#[test]
+fn refuses_a_page_that_unpacks_to_a_huge_size() {
+    let error = "Page 1 of the PDF unpacks to more than 64 MB";
+    let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R \
+        /Resources << /XObject << /F 5 0 R >> >> >>";
+    let read = |contents: &str, content: &str, form: &str| {
+        let file = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>",
+            &page.replace("4 0 R", contents),
+            content,
+            form,
+        ]);
+        extract_pages(file, MAX_LENGTH)
+    };
+    let form = spaces("/Subtype /Form", "", 40);
+
+    assert_eq!(read("4 0 R", &spaces("", "/F Do", 20), &form), Ok(vec![]));
+    for (contents, megabytes) in [("4 0 R", 40), ("4 0 R", 65), ("[4 0 R 4 0 R]", 40)] {
+        let result = read(contents, &spaces("", "/F Do", megabytes), &form);
+        assert_eq!(result, Err(ContentError(error.to_owned())));
+    }
+}
+
 fn page(page_number: u32, text: &str) -> Page {
     Page {
         page_number,
@@ -112,5 +136,15 @@ fn stream(content: &str) -> String {
     format!(
         "<< /Length {} >>\nstream\n{content}\nendstream",
         content.len()
+    )
+}
+
+/// A small stream that unpacks to `start` and that many megabytes of spaces.
+fn spaces(entries: &str, start: &str, megabytes: usize) -> String {
+    let start: String = start.bytes().map(|byte| format!("00{byte:02x}")).collect();
+    let data = start + &"8120".repeat(megabytes * 1024 * 1024 / 128);
+    let length = data.len();
+    format!(
+        "<< {entries} /Length {length} /Filter [/ASCIIHexDecode /RunLengthDecode] >>\nstream\n{data}\nendstream"
     )
 }

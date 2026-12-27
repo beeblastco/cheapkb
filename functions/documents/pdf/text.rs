@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use super::bidi::reorder;
 use super::document::Page;
+use super::filter::MAX_UNPACKED;
 use super::font::{Font, Glyph, IDENTITY};
 use super::lexer::{Lexer, Source};
 use super::object::{Dict, Error, Obj, Ref, Res};
@@ -33,6 +34,8 @@ pub struct Extractor<'a> {
     max_length: usize,
     fonts: HashMap<FontKey, Rc<LoadedFont>>,
     dicts: Vec<Rc<Dict>>,
+    unpacked: usize,
+    pub is_oversized: bool,
 }
 
 /// The layout of one content stream, and the text it has produced so far.
@@ -112,6 +115,8 @@ impl<'a> Extractor<'a> {
         Self {
             xref,
             max_length,
+            unpacked: 0,
+            is_oversized: false,
             fonts: HashMap::new(),
             dicts: Vec::new(),
         }
@@ -218,7 +223,14 @@ impl<'a> Extractor<'a> {
         seen: &HashSet<Ref>,
         output: &mut Vec<u16>,
     ) -> Res<usize> {
+        // Forms are read inside the page or form that draws them, so all their data is held at once.
+        let size = content.end.saturating_sub(content.start);
+        if self.unpacked + size > MAX_UNPACKED {
+            self.is_oversized = true;
+            return Ok(0);
+        }
         let mut operators = Operators::new(self.xref, content, state)?;
+        self.unpacked += size;
         let mut layout = Layout {
             chunk: Chunk::default(),
             current: None,
@@ -230,6 +242,7 @@ impl<'a> Extractor<'a> {
         };
         // An error ends the stream and keeps the text before it.
         let _ = self.read_operators(&mut operators, &mut layout, resources, seen);
+        self.unpacked -= size;
         layout.flush();
         Ok(layout.items)
     }
@@ -317,7 +330,7 @@ impl<'a> Extractor<'a> {
         let mut plain_states: HashSet<Rc<str>> = HashSet::new();
         let mut args = Vec::new();
         while let Some(operator) = operators.next(&mut args)? {
-            if layout.output.len() > self.max_length {
+            if layout.output.len() > self.max_length || self.is_oversized {
                 return Ok(());
             }
             let state = &mut operators.state;

@@ -19,6 +19,7 @@ mod xref;
 use crate::{ContentError, Page};
 use cheapkb_logic::js;
 use document::Document;
+use filter::MAX_UNPACKED;
 use object::Error;
 use text::Extractor;
 
@@ -59,6 +60,13 @@ fn read_pages(bytes: Vec<u8>, max_length: usize) -> Result<Vec<Page>, ContentErr
         let page = document.page(index).map_err(fail)?;
         extractor.free_fonts();
         let units = extractor.page_text(&page).map_err(fail)?;
+        if extractor.is_oversized {
+            return Err(ContentError(format!(
+                "Page {} of the PDF unpacks to more than {} MB",
+                index + 1,
+                MAX_UNPACKED >> 20
+            )));
+        }
         let text = String::from_utf16_lossy(&units);
         let is_cut = units.len() > max_length;
         let text = if is_cut { &text } else { js::trim(&text) };
