@@ -323,6 +323,32 @@ theorem countChunk_iff (m : Bool) (st : Status) (count resetAt g n : Nat) (hg : 
   · subst h0; cases st <;> simp [eval, countChunk, metaItem, metaVals, statusName, hg]
   · cases st <;> simp [eval, countChunk, metaItem, metaVals, statusName, h0, numCmp]
 
+def parsedFirst : Cond := .present "pk" AND .ne "#s" ":deleting" AND .absent "reindexedAt"
+def parsedAgain : Cond := .present "pk" AND .ne "#s" ":deleting" AND .eq "reindexedAt" ":reindexedAt"
+
+/-- `Step.mark` in LateParse.lean: a parse finishes only while the reset it read is the last one.
+Without one yet the shorter condition is used. -/
+theorem parsed_iff (m : Bool) (st : Status) (count resetAt seen : Nat) :
+    eval m (fun v => if v = ":reindexedAt" then .num seen else .str "DELETING")
+        (metaItem st count resetAt) (if seen = 0 then parsedFirst else parsedAgain) = true ↔
+      st ≠ .deleting ∧ resetAt = seen := by
+  by_cases hs : seen = 0 <;> by_cases h0 : resetAt = 0 <;> cases st <;>
+    simp [eval, parsedFirst, parsedAgain, metaItem, statusName, hs, h0] <;> omega
+
+def startChunk : Cond :=
+  .present "pk" AND .notIn "#s" [":deleting", ":embedded"] AND
+    (.absent "reindexedAt" OR .eq "reindexedAt" ":parsedAfter")
+
+/-- `Step.chunk` in LateParse.lean: a chunk run starts only while the reset its message names is
+the last one. A document never loses its reset, which `hr` states. -/
+theorem startChunk_iff (m : Bool) (st : Status) (count resetAt seen : Nat) (hr : resetAt = 0 → seen = 0) :
+    eval m (fun v => if v = ":parsedAfter" then .num seen
+        else .str (if v = ":deleting" then "DELETING" else "EMBEDDED"))
+        (metaItem st count resetAt) startChunk = true ↔
+      st ≠ .deleting ∧ st ≠ .embedded ∧ resetAt = seen := by
+  by_cases h0 : resetAt = 0 <;> cases st <;>
+    simp [eval, startChunk, metaItem, statusName, h0] <;> omega
+
 /-- A document turns EMBEDDED only once its counter has reached the expected chunk count. -/
 theorem finish_needs_count (m : Bool) (st : Status) (count resetAt g n : Nat) :
     (eval m (metaVals g n) (metaItem st count resetAt) finishEmbed = true ∨
@@ -408,7 +434,8 @@ def quoted (c : Cond) : String := "\"" ++ render c ++ "\""
 def anchors : List (String × String) :=
   [("functions/utils.rs", quoted notDeleting), ("functions/utils.rs", quoted notDeleting),
    ("functions/chunk/mod.rs", quoted notDeleting),
-   ("functions/utils.rs", quoted startStage),
+   ("functions/parse/mod.rs", quoted parsedFirst), ("functions/parse/mod.rs", quoted parsedAgain),
+   ("functions/utils.rs", quoted startStage), ("functions/utils.rs", quoted startChunk),
    ("functions/sweeper/mod.rs", quoted sweeperFail),
    ("functions/admin/update.rs", quoted leaseHeld),
    ("functions/embed/mod.rs", quoted markChunk),

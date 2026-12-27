@@ -516,7 +516,7 @@ def anchors : List (String × String) :=
   Proofs.Metadata.anchors ++ Proofs.Truncate.anchors ++ Proofs.Batching.anchors ++
   Proofs.Billing.anchors ++ Proofs.QueryFilter.anchors ++ Proofs.Tags.anchors ++ Proofs.TagCap.anchors ++
   Proofs.Folders.anchors ++ Proofs.InFlight.anchors ++ Proofs.Conditions.anchors ++
-  Proofs.SurplusVectors.anchors
+  Proofs.SurplusVectors.anchors ++ Proofs.LateParse.anchors
 
 end Vectors
 
