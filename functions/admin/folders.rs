@@ -3,8 +3,8 @@ use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
     utils::{
         check_rate_limit, create_dedupe_key, delete_request, doc_id, env, error_response,
-        extract_user_id, get_document, get_documents_by_id, into_row, json_response, now_ms, some,
-        text,
+        extract_user_id, get_document, get_documents_by_id, has_parsed_text, into_row,
+        json_response, now_ms, some, text,
     },
 };
 use anyhow::{Result, anyhow, ensure};
@@ -536,14 +536,16 @@ async fn record_move(user_id: &str, scope: &str, moved: &Move) -> Result<bool> {
     }
 }
 
-/// Saves an older document's size for the cleanup to refund, as a single delete does. Ingest
-/// sets countedBytes before a document is EMBEDDED, so only an older one lacks it.
-async fn save_source_size(document: &Row) -> Result<()> {
+/// Saves an older document's size before its DELETING mark, for the delete to refund. Ingest
+/// charges a file and sets countedBytes before parsing starts, so past that only an older one lacks it.
+pub async fn save_source_size(document: &Row) -> Result<()> {
     let source_key = text(document, "sourceKey");
-    if text(document, "status") != "EMBEDDED"
-        || some(document, "countedBytes").is_some()
-        || source_key.is_empty()
-    {
+    let (status, failed_step) = (text(document, "status"), text(document, "failedStep"));
+    let was_charged = some(document, "chunkCount").is_some()
+        || has_parsed_text(status, failed_step)
+        || status == "PARSING"
+        || (status == "FAILED" && failed_step == "PARSING");
+    if !was_charged || some(document, "countedBytes").is_some() || source_key.is_empty() {
         return Ok(());
     }
     let head = aws::s3()

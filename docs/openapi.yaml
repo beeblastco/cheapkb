@@ -917,7 +917,7 @@ components:
         contentSha256:
           type: string
           pattern: "^[a-f0-9]{64}$"
-          description: SHA-256 of the file as lowercase hex. With it, the same bytes under another name are refused with 409 DUPLICATE_CONTENT, and the returned form makes S3 reject a file whose hash differs. Without it the upload is not checked for duplicates.
+          description: SHA-256 of the file as lowercase hex. With it, the same bytes under another name are refused with 409 DUPLICATE_CONTENT, and the returned form makes S3 reject a file whose hash differs. Sending the same bytes and details again while the first form is valid returns that form again, with its original expiry, so a failed upload can be retried. Without it the upload is not checked for duplicates.
 
     UploadResponse:
       type: object
