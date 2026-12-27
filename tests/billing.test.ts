@@ -278,6 +278,17 @@ describe("billing", () => {
       },
     );
 
+    it("records an embed usage event priced by tokens", async () => {
+      dynamoMock.on(UpdateCommand).resolves({});
+
+      await callRust("recordUsage", "user-1", "table", "embed", 500);
+
+      const update = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
+      expect(update.UpdateExpression).toContain("embedTokens");
+      expect(update.ExpressionAttributeValues[":u"]).toBe(500);
+      expect(update.ExpressionAttributeValues[":c"]).toBe(60_000);
+    });
+
     it("records an idempotency marker with retried usage", async () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 

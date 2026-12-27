@@ -708,11 +708,6 @@ async function connect(apiKey: string, version: string): Promise<Client> {
   return client;
 }
 
-/** The hash a key's row is stored under. */
-function hashMcpKey(apiKey: string): string {
-  return createHash("sha256").update(apiKey).digest("hex");
-}
-
 /** Creates an MCP key for the test user through the key route and returns it. */
 async function issueKey(): Promise<string> {
   dynamoMock.on(QueryCommand).resolves({ Items: [] });
@@ -766,4 +761,9 @@ async function trustKey(fields: Record<string, unknown>): Promise<string> {
     .resolves({ Item: { ...item, ...fields } });
 
   return apiKey;
+}
+
+/** The hash a key's row is stored under. */
+function hashMcpKey(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex");
 }

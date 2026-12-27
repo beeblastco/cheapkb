@@ -209,6 +209,19 @@ async function answerDynamo(
   );
 }
 
+async function answerLambda(request: WireRequest): Promise<WireResponse> {
+  const [, , , name] = new URL(request.url).pathname.split("/");
+  await lambda.send(
+    new InvokeCommand({
+      FunctionName: decodeURIComponent(name),
+      InvocationType: request.headers["x-amz-invocation-type"] as "Event",
+      Payload: Buffer.from(request.body, "base64").toString() as any,
+    }),
+  );
+
+  return { status: 202, body: "" };
+}
+
 /** Answers the rate limit, allowance and usage rows a test stubbed, or undefined for the rest. */
 async function answerLimits(operation: string, input: any): Promise<unknown> {
   const pk = String((input.Key ?? input.Item)?.pk ?? "");
@@ -221,19 +234,6 @@ async function answerLimits(operation: string, input: any): Promise<unknown> {
   if (allowance) return allowance;
 
   return stubbed.includes("recordUsage") ? answerUsage(input) : undefined;
-}
-
-async function answerLambda(request: WireRequest): Promise<WireResponse> {
-  const [, , , name] = new URL(request.url).pathname.split("/");
-  await lambda.send(
-    new InvokeCommand({
-      FunctionName: decodeURIComponent(name),
-      InvocationType: request.headers["x-amz-invocation-type"] as "Event",
-      Payload: Buffer.from(request.body, "base64").toString() as any,
-    }),
-  );
-
-  return { status: 202, body: "" };
 }
 
 /** A bucket with tokens left, or an empty one when the test refuses the call. */
@@ -300,6 +300,22 @@ async function answerS3(request: WireRequest): Promise<WireResponse> {
   };
 }
 
+/** Hands a usage write to the test's recordUsage mock, or returns undefined for other writes. */
+async function answerUsage(input: any): Promise<unknown> {
+  const update = input.TransactItems?.[0]?.Update ?? input;
+  if (!String(update.Key?.sk ?? "").startsWith("USAGE#")) return undefined;
+  const [, field] = /^SET (\w+)/.exec(update.UpdateExpression)!;
+  const event = input.TransactItems?.[1]?.Put?.Item?.sk;
+  await limits.recordUsage(
+    String(update.Key.pk).slice("ACCOUNT#".length),
+    USAGE_CATEGORIES[field],
+    update.ExpressionAttributeValues[":u"],
+    ...(event ? [String(event).slice("USAGEEVENT#".length)] : []),
+  );
+
+  return {};
+}
+
 /** A new account under an allowance that is spent or not, as the test says. */
 async function answerUsageLimit(
   operation: string,
@@ -320,22 +336,6 @@ async function answerUsageLimit(
   return {
     Item: { createdAt: new Date(Date.now()).toISOString(), storageBytes: 0 },
   };
-}
-
-/** Hands a usage write to the test's recordUsage mock, or returns undefined for other writes. */
-async function answerUsage(input: any): Promise<unknown> {
-  const update = input.TransactItems?.[0]?.Update ?? input;
-  if (!String(update.Key?.sk ?? "").startsWith("USAGE#")) return undefined;
-  const [, field] = /^SET (\w+)/.exec(update.UpdateExpression)!;
-  const event = input.TransactItems?.[1]?.Put?.Item?.sk;
-  await limits.recordUsage(
-    String(update.Key.pk).slice("ACCOUNT#".length),
-    USAGE_CATEGORIES[field],
-    update.ExpressionAttributeValues[":u"],
-    ...(event ? [String(event).slice("USAGEEVENT#".length)] : []),
-  );
-
-  return {};
 }
 
 async function deleteObjects(

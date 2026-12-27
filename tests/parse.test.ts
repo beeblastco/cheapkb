@@ -1,6 +1,8 @@
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
+  ListObjectVersionsCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -11,6 +13,7 @@ import {
 } from "@aws-sdk/client-sqs";
 import {
   DynamoDBDocumentClient,
+  GetCommand,
   PutCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
@@ -77,6 +80,12 @@ function parseRecord(): ReturnType<typeof sqsEvent> {
   );
 }
 
+function storeSource(bytes: Uint8Array): void {
+  s3Mock.on(GetObjectCommand).resolves({
+    Body: { transformToByteArray: async () => bytes } as any,
+  });
+}
+
 /** Stores a text upload whose parsed pages read back as written, and returns its parse message. */
 function storeText(
   text: string,
@@ -102,12 +111,6 @@ function storeText(
     }),
     receiveCount,
   );
-}
-
-function storeSource(bytes: Uint8Array): void {
-  s3Mock.on(GetObjectCommand).resolves({
-    Body: { transformToByteArray: async () => bytes } as any,
-  });
 }
 
 /** Rewrites a one-file zip so its local and central headers both say the file unzips to 1 byte. */
@@ -242,6 +245,80 @@ describe("parse stage for Word files", () => {
   });
 });
 
+describe("parse stage for a document deleted meanwhile", () => {
+  const gone = new ConditionalCheckFailedException({
+    message: "gone",
+    $metadata: {},
+  });
+
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    storeSource(zipSync({ "word/document.xml": strToU8(DOCUMENT) }));
+    s3Mock.on(PutObjectCommand).resolves({});
+    s3Mock.on(ListObjectVersionsCommand).resolves({
+      Versions: [{ Key: "parsed/doc-1/v1/pages.json", VersionId: "v1" }],
+    });
+    s3Mock.on(DeleteObjectsCommand).resolves({});
+  });
+
+  it.each([
+    ["its row is gone", undefined],
+    ["its delete is still running", { status: "DELETING" }],
+  ])("removes the text it wrote when %s", async (_, row) => {
+    dynamoMock.on(UpdateCommand).resolvesOnce({}).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({ Item: row });
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(2);
+    expect(
+      s3Mock.commandCalls(ListObjectVersionsCommand)[0].args[0].input.Prefix,
+    ).toBe("parsed/doc-1/");
+    expect(
+      s3Mock.commandCalls(DeleteObjectsCommand)[0].args[0].input.Delete
+        ?.Objects,
+    ).toEqual([{ Key: "parsed/doc-1/v1/pages.json", VersionId: "v1" }]);
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+  });
+
+  it("removes text an earlier crashed attempt left, on the redelivery", async () => {
+    dynamoMock.on(UpdateCommand).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({});
+
+    await parse(parseRecord());
+
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1);
+  });
+
+  it("keeps the text of a document that is already indexed", async () => {
+    dynamoMock.on(UpdateCommand).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({ Item: { status: "EMBEDDED" } });
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
+  });
+
+  it("retries the message when the text cannot be removed", async () => {
+    dynamoMock.on(UpdateCommand).resolvesOnce({}).rejects(gone);
+    dynamoMock.on(GetCommand).resolves({});
+    s3Mock.on(DeleteObjectsCommand).rejects(new Error("S3 is down"));
+
+    const result = await parse(parseRecord());
+
+    expect(result.batchItemFailures).toEqual([
+      { itemIdentifier: "parse-docx" },
+    ]);
+  });
+});
+
 describe("chunking inside the parse invocation", () => {
   const chunkMessage =
     '{"stage":"chunk","documentId":"doc-1","parsedKey":"parsed/doc-1/v1/pages.json"}';
@@ -344,7 +421,12 @@ describe("chunking inside the parse invocation", () => {
   });
 
   it("drops a document deleted between its parse and its chunks", async () => {
+    // The delete marks the row before it clears S3, so text stored before PARSED is never left.
+    let writesBeforeParsed = 0;
     dynamoMock.on(UpdateCommand).callsFake((input) => {
+      if (input.ExpressionAttributeValues[":s"] === "PARSED") {
+        writesBeforeParsed = s3Mock.commandCalls(PutObjectCommand).length;
+      }
       if (input.ExpressionAttributeValues[":s"] === "CHUNKED") {
         throw new ConditionalCheckFailedException({
           $metadata: {},
@@ -358,6 +440,8 @@ describe("chunking inside the parse invocation", () => {
 
     expect(result.batchItemFailures).toEqual([]);
     expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(writesBeforeParsed).toBe(1);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(1);
     expect(sqsMock.calls()).toHaveLength(0);
   });
 

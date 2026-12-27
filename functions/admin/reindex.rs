@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::Result;
 use cheapkb_logic::{is_owned_in_scope, js};
+use futures::future::try_join;
 use serde_json::{Value, json};
 
 // SQS gives a message 3 receives at 900s visibility, so a document still in a
@@ -23,21 +24,24 @@ pub async fn handler(event: Value) -> Result<Value> {
         Err(response) => return Ok(response),
     };
 
-    let allowed = check_rate_limit(
-        &user_id,
-        &env("RATE_LIMITS_TABLE_NAME"),
-        "REINDEX",
-        10.0,
-        10.0,
+    // Both limits are read at once; the rate limit still answers first.
+    let (remaining, has_allowance) = try_join(
+        check_rate_limit(
+            &user_id,
+            &env("RATE_LIMITS_TABLE_NAME"),
+            "REINDEX",
+            10.0,
+            10.0,
+        ),
+        check_usage_limit(&user_id, &env("ACCOUNTS_TABLE_NAME")),
     )
     .await?;
-    if allowed.is_none() {
+    if remaining.is_none() {
         let mut response = error_response(429, "Rate limit exceeded. Try again later.");
         response["headers"]["X-RateLimit-Remaining"] = "0".into();
         return Ok(response);
     }
-
-    if !check_usage_limit(&user_id, &env("ACCOUNTS_TABLE_NAME")).await? {
+    if !has_allowance {
         return Ok(error_response(
             429,
             "Monthly usage allowance reached. Upgrade to continue.",

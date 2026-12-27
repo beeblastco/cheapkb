@@ -20,7 +20,7 @@
     "perf:record": "node scripts/web-perf-check.ts --record",
     "rust:check": "cd functions && cargo fmt --all --check && cargo clippy --locked --workspace --all-features --all-targets -- -D warnings && cargo test --locked --workspace",
     "rust:harness": "cd functions && cargo build --locked --features harness --bin harness",
-    "check": "bun run lint && bun run knip && bun run format:check && bun run build && bun run rust:check && bun run rust:harness && bun run test",
+    "check": "bun run lint --quiet && bun run knip && bun run format:check && bun run build && bun run rust:check && bun run rust:harness && bun run test",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {

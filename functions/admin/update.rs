@@ -10,6 +10,7 @@ use crate::{
 use anyhow::Result;
 use aws_sdk_dynamodb::types::{Delete, Put, TransactWriteItem, Update};
 use cheapkb_logic::{Row, is_owned_in_scope, js, normalize_tags, parse_folder};
+use futures::future::try_join;
 use serde_json::{Value, json};
 
 const UPDATING_STATUS: &str = "UPDATING";
@@ -48,20 +49,23 @@ pub async fn handler(event: Value) -> Result<Value> {
         Err(response) => return Ok(response),
     };
 
-    // Each edit rewrites every vector, so edits are rate limited.
-    let allowed = check_rate_limit(
-        &user_id,
-        &env("RATE_LIMITS_TABLE_NAME"),
-        "UPDATE",
-        20.0,
-        20.0,
+    // Each edit rewrites every vector, so edits are rate limited. Both limits are read at
+    // once; the rate limit still answers first.
+    let (remaining, has_allowance) = try_join(
+        check_rate_limit(
+            &user_id,
+            &env("RATE_LIMITS_TABLE_NAME"),
+            "UPDATE",
+            20.0,
+            20.0,
+        ),
+        check_usage_limit(&user_id, &env("ACCOUNTS_TABLE_NAME")),
     )
     .await?;
-    if allowed.is_none() {
+    if remaining.is_none() {
         return Ok(error_response(429, "Rate limit exceeded. Try again later."));
     }
-
-    if !check_usage_limit(&user_id, &env("ACCOUNTS_TABLE_NAME")).await? {
+    if !has_allowance {
         return Ok(error_response(
             429,
             "Monthly usage allowance reached. Upgrade to continue.",
