@@ -48,8 +48,8 @@ describe("infrastructure hardening", () => {
     for (const name of [
       "AdminDeleteRust",
       "AdminGetRust",
-      "CleanupAdapterRust",
-      "IngestAdapterRust",
+      "CleanupAdapter",
+      "IngestAdapter",
     ]) {
       const block = config.slice(
         config.indexOf(`new sst.aws.Function("${name}"`) + 1,
@@ -132,7 +132,7 @@ describe("infrastructure hardening", () => {
       adapter,
     )?.[1];
     const ingest = config.slice(
-      config.indexOf('new sst.aws.Function("IngestAdapterRust"'),
+      config.indexOf('new sst.aws.Function("IngestAdapter"'),
     );
     const timeout = /timeout: "(\d+) seconds"/.exec(ingest)?.[1];
 

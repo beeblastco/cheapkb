@@ -1139,7 +1139,9 @@ export default $config({
       },
     });
 
-    const ingestAdapterFn = new sst.aws.Function("IngestAdapterRust", {
+    // The S3 adapters keep their old names: S3 goes on calling the function it knew for minutes, and
+    // an event that reaches a deleted function is lost, while one that fails here is retried.
+    const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
       ...rustFunction,
       timeout: "60 seconds",
       memory: "128 MB",
@@ -1184,7 +1186,7 @@ export default $config({
       retries: 2,
       transform: {
         function: (a) => {
-          a.name = name("ingest-adapter-rust");
+          a.name = name("ingest-adapter");
         },
         eventInvokeConfig: (a) => {
           a.destinationConfig = { onFailure: { destination: adapterDlq.arn } };
@@ -1192,7 +1194,7 @@ export default $config({
       },
     });
 
-    const cleanupAdapterFn = new sst.aws.Function("CleanupAdapterRust", {
+    const cleanupAdapterFn = new sst.aws.Function("CleanupAdapter", {
       ...rustFunction,
       timeout: "300 seconds",
       memory: "128 MB",
@@ -1232,7 +1234,7 @@ export default $config({
       retries: 2,
       transform: {
         function: (a) => {
-          a.name = name("cleanup-adapter-rust");
+          a.name = name("cleanup-adapter");
         },
         eventInvokeConfig: (a) => {
           a.destinationConfig = { onFailure: { destination: adapterDlq.arn } };
