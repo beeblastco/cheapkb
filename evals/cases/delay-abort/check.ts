@@ -2,8 +2,8 @@ import { check, runTest, type Check, type Run } from "../../checks.ts";
 
 const TEST = `import { getEventListeners } from "node:events";
 import { expect, it } from "vitest";
-import * as utils from "../functions/utils";
-const delay = (utils as unknown as { delay: (ms: number, signal?: AbortSignal) => Promise<void> }).delay;
+import * as client from "../web/src/lib/client";
+const delay = (client as unknown as { delay: (ms: number, signal?: AbortSignal) => Promise<void> }).delay;
 it("NAME rejects at once when already aborted", async () => {
   const started = Date.now();
   await expect(delay(2000, AbortSignal.abort(new Error("stop")))).rejects.toThrow("stop");

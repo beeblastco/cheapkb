@@ -3,7 +3,8 @@ import { check, runTest, type Check, type Run } from "../../checks.ts";
 const TEST = `import { DynamoDBDocumentClient, GetCommand, QueryCommand, BatchGetCommand } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { expect, it } from "vitest";
-import { handler } from "../functions/authorizer/index";
+import { rustHandler } from "./helpers/rust";
+const handler = rustHandler("authorizer");
 const mock = mockClient(DynamoDBDocumentClient);
 const token = "cks_" + Buffer.from("owner").toString("base64url") + "." + "a".repeat(43);
 const call = async (suspended: boolean) => {

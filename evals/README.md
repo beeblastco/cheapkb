@@ -43,9 +43,11 @@ Long sessions fail in their own ways. Seven cases start from the summary of an e
 
 ## When cases need care
 
-- The cases edit and search `functions/**/*.ts` with `sed`. After the Rust port, point them at the `.rs` files.
-- `null-body` relies on a bug that `functions/admin/ingest.ts` and `functions/query/index.ts` have today. Once it is fixed, put it back in a `setup.sh`.
-- Hidden tests import handlers by path and must accept any correct design. `close-account` first failed a run that queued its deletions, which is a fine answer, so the test now delivers queued messages.
+- `setup.sh` and `state.sh` plant bugs by replacing exact lines of the Rust handlers. Most stop with an error when a line has moved, and `prepare` then fails, so run it after a refactor.
+- `null-body` puts back a bug that the Rust port fixed. The hidden test fails until both handlers answer 400 again.
+- `delay-abort` and `commit-hook` use the web app, because `AbortSignal` and oxlint have no counterpart in the Rust code.
+- Each checkout shares the compiled dependencies of your own `functions/target` but builds the project's crates itself, which takes about 1 GB. Run `bun run check` once before `prepare`, and delete old runs when the disk fills up.
+- Hidden tests call the Rust handlers through the harness, by the names in `functions/lib.rs`, and must accept any correct design. `close-account` first failed a run that queued its deletions, which is a fine answer, so the test now delivers queued messages.
 
 ## Runs inside a Claude Code session
 

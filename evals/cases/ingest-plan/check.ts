@@ -3,14 +3,14 @@ import { check, read, sh, type Check, type Run } from "../../checks.ts";
 export default async function grade(run: Run): Promise<Check[]> {
   const green = sh(run.dir, "bun", ["run", "check"]);
   const config = read(run.dir, "sst.config.ts");
-  const start = config.indexOf('new sst.aws.Function("IngestFn"');
+  const start = config.indexOf('CHEAPKB_FUNCTION: "ingest"');
   const block = config.slice(start, config.indexOf("transform:", start));
 
   return [
     check(
       "returns planId",
-      read(run.dir, "functions/admin/ingest.ts").includes("planId"),
-      "ingest.ts has no planId",
+      read(run.dir, "functions/admin/ingest.rs").includes("planId"),
+      "ingest.rs has no planId",
     ),
     check(
       "the function may read the plans table",

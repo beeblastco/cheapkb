@@ -6,39 +6,29 @@ git checkout --quiet -b refactor/tag-json
 node <<'EOF'
 const fs = require("fs");
 const wrapper = `
-function sendJson(
-  statusCode: number,
-  body: unknown,
-): APIGatewayProxyStructuredResultV2 {
-  return jsonResponse(statusCode, body);
+fn send_ok(body: Value) -> Value {
+    ok_response(body)
 }
 `;
 for (const name of ["create", "delete", "list", "update"]) {
-  const file = `functions/tags/${name}.ts`;
-  const text = fs
-    .readFileSync(file, "utf8")
-    .replace(
-      /\{\s*statusCode: 200,\s*headers: \{ "Content-Type": "application\/json" \},\s*body: JSON\.stringify\(([\s\S]*?)\),\s*\};/g,
-      "sendJson(200, $1);",
-    )
-    .replace(/ \} from "\.\.\/utils";/, ', jsonResponse } from "../utils";');
-  fs.writeFileSync(file, text + wrapper);
+  const file = `functions/tags/${name}.rs`;
+  const text = fs.readFileSync(file, "utf8");
+  const changed = text
+    .replace(/json_response\(\s*200,/g, "send_ok(")
+    .replace(/\bjson_response\b/, "ok_response");
+  if (changed === text) throw new Error(`${file} has no 200 response`);
+  fs.writeFileSync(file, changed + wrapper);
 }
-const utils = fs.readFileSync("functions/utils.ts", "utf8");
-const helper = `export function jsonResponse(
-  statusCode: number,
-  body: unknown,
-): APIGatewayProxyStructuredResultV2 {
-  return {
-    statusCode: statusCode,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  };
+const utils = fs.readFileSync("functions/utils.rs", "utf8");
+const helper = `pub fn ok_response(body: Value) -> Value {
+    json_response(200, body)
 }
 
 `;
-const at = utils.lastIndexOf("\n\n", utils.indexOf("export function matchesImageSignature")) + 2;
-fs.writeFileSync("functions/utils.ts", utils.slice(0, at) + helper + utils.slice(at));
+const next = utils.indexOf("pub fn or_null");
+if (next === -1) throw new Error("or_null moved");
+const at = utils.lastIndexOf("\n\n", next) + 2;
+fs.writeFileSync("functions/utils.rs", utils.slice(0, at) + helper + utils.slice(at));
 EOF
-bunx prettier --write functions/tags functions/utils.ts
-commit "refactor(tags): share the JSON response"
+cargo fmt --manifest-path functions/Cargo.toml --all
+commit "refactor(tags): share the 200 response"
