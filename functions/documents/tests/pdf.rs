@@ -28,11 +28,11 @@ fn keeps_lines_and_spaces_and_drops_empty_pages() {
         page(3, "third column"),
     ];
 
-    assert_eq!(extract_pages(&file, MAX_LENGTH), Ok(pages.clone()));
+    assert_eq!(extract_pages(file.clone(), MAX_LENGTH), Ok(pages.clone()));
     let damaged = String::from_utf8(file)
         .unwrap()
         .replace("startxref\n", "startxref\n9");
-    assert_eq!(extract_pages(damaged.as_bytes(), MAX_LENGTH), Ok(pages));
+    assert_eq!(extract_pages(damaged.into_bytes(), MAX_LENGTH), Ok(pages));
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn reads_text_through_the_font_map() {
         &stream("BT /F1 12 Tf 50 700 Td <010302> Tj ET"),
     ]);
 
-    assert_eq!(extract_pages(&file, MAX_LENGTH), Ok(vec![page(1, "finé")]));
+    assert_eq!(extract_pages(file, MAX_LENGTH), Ok(vec![page(1, "finé")]));
 }
 
 #[test]
@@ -60,11 +60,11 @@ fn refuses_damaged_and_oversized_files() {
     ]);
 
     assert_eq!(
-        extract_pages(&oversized, MAX_LENGTH),
+        extract_pages(oversized, MAX_LENGTH),
         error("PDF exceeds the 2000 page limit")
     );
     assert_eq!(
-        extract_pages(b"plain text", MAX_LENGTH),
+        extract_pages(b"plain text".to_vec(), MAX_LENGTH),
         error("Could not read PDF: Invalid PDF structure.")
     );
 }
@@ -81,10 +81,10 @@ fn stops_reading_once_the_text_is_too_long() {
     let whole = "first\nsecond\nthird";
 
     assert_eq!(
-        extract_pages(&file, 20),
+        extract_pages(file.clone(), 20),
         Ok(vec![page(1, whole), page(2, whole)])
     );
-    assert_eq!(extract_pages(&file, 5), Ok(vec![page(1, "first\nsecond")]));
+    assert_eq!(extract_pages(file, 5), Ok(vec![page(1, "first\nsecond")]));
 }
 
 fn page(page_number: u32, text: &str) -> Page {
