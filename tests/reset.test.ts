@@ -235,12 +235,26 @@ describe("DELETE /account/data", () => {
     expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(199);
   });
 
-  it("does not touch storage when it matches documents already being deleted", async () => {
+  it("never adds storage or refunds twice when the documents are already being deleted", async () => {
+    // They count 500 while 400 is stored, so an unguarded correction would add 100.
     dynamoMock.on(UpdateCommand).resolves({
-      Attributes: { pk: "DOC#a", status: "DELETING", countedBytes: 400 },
+      Attributes: { pk: "DOC#a", status: "DELETING", countedBytes: 500 },
     });
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
       Items: [{ pk: "DOC#a" }],
+    });
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          {
+            pk: "DOC#a",
+            sk: "META",
+            userId: "owner",
+            countedBytes: 500,
+            sourceKey: "raw/a/a.pdf",
+          },
+        ],
+      },
     });
 
     await handler(apiEvent());
