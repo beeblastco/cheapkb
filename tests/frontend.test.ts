@@ -1,9 +1,13 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
 import { JSDOM, VirtualConsole } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   addDocuments,
   apiCall,
+  closePdfWorkers,
   countProcessingDocuments,
   extractMetadata,
   formatRelativeDate,
@@ -59,20 +63,80 @@ vi.mock("../web/node_modules/posthog-js/dist/module.no-external.js", () => ({
 
 // The app without its workspace UI: shows each document's status as plain text.
 const fakeWorkspace = vi.hoisted(() => ({
+  deleteDocument: async (_documentId: string): Promise<boolean> => true,
   deleteDocuments: async (_documentIds: string[]): Promise<string[]> => [],
+  notices: [] as string[],
+  reindexDocument: async (_documentId: string): Promise<void> => {},
 }));
 vi.mock("../web/src/components/Workspace", () => ({
-  default: ({
-    deleteDocuments,
-    documents,
-  }: {
+  default: (props: {
+    deleteDocument: (documentId: string) => Promise<boolean>;
     deleteDocuments: (documentIds: string[]) => Promise<string[]>;
     documents: Document[];
+    notices: Array<{ message: string }>;
+    reindexDocument: (documentId: string) => Promise<void>;
   }): string => {
-    fakeWorkspace.deleteDocuments = deleteDocuments;
-    return documents.map((document) => document.status).join();
+    fakeWorkspace.deleteDocument = props.deleteDocument;
+    fakeWorkspace.notices = props.notices.map((notice) => notice.message);
+    fakeWorkspace.deleteDocuments = props.deleteDocuments;
+    fakeWorkspace.reindexDocument = props.reindexDocument;
+    return props.documents.map((document) => document.status).join();
   },
 }));
+// Stands in for the lazily imported pdf.js: a file's text says whether it reads, fails or hangs.
+const fakePdf = vi.hoisted(() => {
+  const calls: string[] = [];
+  class PDFWorker {
+    static created = 0;
+    id = (PDFWorker.created += 1);
+    promise = Promise.resolve();
+    destroy(): void {
+      calls.push(`end worker ${this.id}`);
+    }
+  }
+  return {
+    calls: calls,
+    module: {
+      GlobalWorkerOptions: {},
+      PDFWorker: PDFWorker,
+      getDocument: (source: { data: ArrayBuffer; worker: PDFWorker }) => {
+        const kind = new TextDecoder().decode(source.data);
+        calls.push(`${kind} on worker ${source.worker.id}`);
+        const lines = kind.split("\n").slice(1);
+        const info = lines.length
+          ? {}
+          : { Author: "Ada Lovelace", Title: "Read title" };
+        // As pdf.js reports text: each word and space its own item, the last ending the line.
+        const items = lines.flatMap((line, row) =>
+          line.split(/( )/).map((str, index, words) => ({
+            hasEOL: index === words.length - 1,
+            str: str,
+            transform: [12, 0, 0, 12, 72 + index * 60, 700 - row * 20],
+            width: 50,
+          })),
+        );
+        const pdf = {
+          getMetadata: async () => ({ info: info }),
+          getPage: async () => ({
+            getTextContent: async () => ({ items: items }),
+          }),
+          numPages: 1,
+        };
+        return {
+          destroy: async () => void calls.push(`destroy ${kind}`),
+          promise:
+            kind === "hangs"
+              ? new Promise(() => {})
+              : kind === "corrupt"
+                ? Promise.reject(new Error("Invalid PDF structure."))
+                : Promise.resolve(pdf),
+        };
+      },
+    },
+  };
+});
+
+vi.mock("../web/node_modules/pdfjs-dist", () => fakePdf.module);
 
 describe("frontend", () => {
   let originalWindow: any;
@@ -267,6 +331,26 @@ describe("frontend", () => {
         message: "Too many documents processing. Try again when they finish.",
         status: 429,
       });
+    });
+
+    it("fails on a cut-off success instead of reading it as empty", async () => {
+      globalThis.fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{"documents":[{"docu'))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(
+          new Response("<h1>Bad Gateway</h1>", { status: 502 }),
+        ) as unknown as typeof fetch;
+
+      await expect(apiCall("token", "GET", "/documents")).rejects.toThrow(
+        "The server's response was cut off. Please retry.",
+      );
+      await expect(apiCall("token", "DELETE", "/sessions")).resolves.toEqual(
+        {},
+      );
+      await expect(apiCall("token", "GET", "/documents")).rejects.toThrow(
+        "HTTP 502",
+      );
     });
 
     it("retries a read once the network settles, but never a write", async () => {
@@ -724,6 +808,23 @@ describe("frontend", () => {
       expect(localStorage.getItem(PENDING_DOCUMENTS_KEY)).toBeNull();
     });
 
+    it("drops a processing row once the server stops listing it, but keeps a new upload", () => {
+      const now = new Date().toISOString();
+      const listed = {
+        chunkCount: null,
+        documentId: "doc-deleted",
+        status: "QUEUED",
+        updatedAt: now,
+      };
+      const uploaded = {
+        documentId: "doc-new",
+        status: "QUEUED",
+        updatedAt: now,
+      };
+
+      expect(mergeDocuments([listed, uploaded], [])).toEqual([uploaded]);
+    });
+
     it("renders one row when polling returns an optimistic document", () => {
       const documents = mergeDocuments(
         [
@@ -815,7 +916,7 @@ describe("frontend", () => {
   });
 
   describe("document polling", () => {
-    it("waits for a slow poll, so its response shows, but never holds back a catch-up", async () => {
+    it("polls one at a time every 3 seconds, and every 15 after 2 quiet minutes", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
       // jsdom's page is hidden and its window keeps real timers; either would stop the poll.
@@ -834,8 +935,9 @@ describe("frontend", () => {
         }),
       );
       let documentRequests = 0;
+      let responseMs = 4000;
       let status = "QUEUED";
-      // Every response takes 4 seconds, longer than the 3 second poll interval.
+      // Responses start out taking 4 seconds, longer than the 3 second poll interval.
       globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
         const isList = String(url).startsWith(`${API_URL}/documents`);
         if (isList) documentRequests += 1;
@@ -852,7 +954,7 @@ describe("frontend", () => {
             }
           : {};
         await new Promise((resolve) => {
-          setTimeout(resolve, 4000);
+          setTimeout(resolve, responseMs);
         });
         return jsonResponse(body);
       }) as typeof fetch;
@@ -885,6 +987,353 @@ describe("frontend", () => {
 
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(documentRequests).toBe(5);
+
+        /** Waits, then returns how many list requests that time sent. */
+        const requestsIn = async (seconds: number): Promise<number> => {
+          const before = documentRequests;
+          await wait(seconds);
+          return documentRequests - before;
+        };
+        responseMs = 0;
+        status = "CHUNKING";
+        await wait(6);
+        expect(document.body.textContent).toBe("CHUNKING");
+        expect(await requestsIn(120)).toBe(40);
+        expect(await requestsIn(120)).toBe(8);
+
+        // A quiet document's next step shows within 15 seconds and brings back 3 second polls.
+        status = "EMBEDDING";
+        await wait(15);
+        expect(document.body.textContent).toBe("EMBEDDING");
+        expect(await requestsIn(30)).toBe(10);
+
+        await wait(120);
+        expect(await requestsIn(30)).toBe(2);
+        document.dispatchEvent(new window.Event("visibilitychange"));
+        expect(await requestsIn(30)).toBe(10);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("document delete", () => {
+    it("shows the server's row again when a delete stops partway", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      let status = "EMBEDDED";
+      globalThis.fetch = vi.fn(
+        async (url: string | URL | Request, options?: RequestInit) => {
+          if (options?.method === "DELETE") {
+            status = "DELETING";
+            return new Response('{"deleted":false,"warnings":["vectors"]}', {
+              status: 500,
+            });
+          }
+          return jsonResponse(
+            String(url).startsWith(`${API_URL}/documents`)
+              ? {
+                  documents: [
+                    {
+                      createdAt: "2026-10-01T00:00:00.000Z",
+                      documentId: "doc-1",
+                      status: status,
+                    },
+                  ],
+                }
+              : {},
+          );
+        },
+      ) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        await act(async () => {
+          await fakeWorkspace.deleteDocument("doc-1");
+        });
+
+        expect(table()).toBe("DELETING");
+        expect(fakeWorkspace.notices).toEqual([
+          "It did not finish. Please try again.",
+        ]);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("document reindex", () => {
+    it("keeps rows that arrived while a refused reindex was pending", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      const documents = [
+        {
+          createdAt: "2026-10-01T00:00:00.000Z",
+          documentId: "doc-1",
+          status: "EMBEDDED",
+        },
+      ];
+      let refuse = (): void => {};
+      globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+        if (String(url).endsWith("/reindex")) {
+          await new Promise<void>((resolve) => {
+            refuse = resolve;
+          });
+          return new Response('{"error":"Try again"}', { status: 409 });
+        }
+        return jsonResponse(
+          String(url).startsWith(`${API_URL}/documents`)
+            ? { documents: documents }
+            : {},
+        );
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        let reindex = Promise.resolve();
+        await act(async () => {
+          reindex = fakeWorkspace.reindexDocument("doc-1");
+        });
+        expect(table()).toBe("QUEUED");
+
+        documents.unshift({
+          createdAt: "2026-10-02T00:00:00.000Z",
+          documentId: "doc-2",
+          status: "PARSING",
+        });
+        documents[1] = { ...documents[1], status: "QUEUED" };
+        await act(async () => {
+          document.dispatchEvent(new window.Event("visibilitychange"));
+        });
+        await act(async () => {
+          refuse();
+          await reindex;
+        });
+
+        expect(table()).toBe("PARSING,QUEUED");
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("frees every answer that changed nothing and still applies one over a local change", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      setFlagsFromString("--expose-gc");
+      const collect = runInNewContext("gc") as () => void;
+      const answers: WeakRef<object>[] = [];
+      // One object each time, since new usage would render the app and free what React kept.
+      const usage = {};
+      const macrotask = (): Promise<void> =>
+        new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+      // Not vi.fn, which keeps every response it returned.
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        if (String(url).endsWith("/reindex")) return new Promise(() => {});
+        if (!String(url).startsWith(`${API_URL}/documents`)) {
+          return { json: async () => usage, ok: true } as Response;
+        }
+        const documents = [
+          {
+            createdAt: "2026-10-01T00:00:00.000Z",
+            documentId: "doc-1",
+            status: "EMBEDDED",
+          },
+        ];
+        const summaries = [
+          { count: 1, failed: 0, files: 1, indexed: 1, path: "" },
+        ];
+        answers.push(new WeakRef(documents), new WeakRef(summaries));
+        return {
+          json: async () => ({ documents: documents, summaries: summaries }),
+          ok: true,
+        } as Response;
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+      const refresh = (): boolean =>
+        document.dispatchEvent(new window.Event("visibilitychange"));
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(table()).toBe("EMBEDDED"));
+        for (let poll = 0; poll < 5; poll += 1) {
+          await act(async () => refresh());
+        }
+        await macrotask();
+        collect();
+        expect(answers).toHaveLength(12);
+        // The one list and one summary kept to compare the next answer with.
+        expect(answers.filter((answer) => answer.deref())).toHaveLength(2);
+
+        // The same answer lands before React has drawn the local change.
+        await act(async () => {
+          void fakeWorkspace.reindexDocument("doc-1");
+          refresh();
+          await macrotask();
+        });
+        expect(table()).toBe("EMBEDDED");
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe("tag picker", () => {
+    it("lists a selected tag the tag list lacks, and unselects it whatever its case", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      for (const name of [
+        "Element",
+        "HTMLElement",
+        "MutationObserver",
+        "Node",
+        "NodeFilter",
+        "getComputedStyle",
+      ]) {
+        vi.stubGlobal(
+          name,
+          (window as unknown as Record<string, unknown>)[name],
+        );
+      }
+      vi.stubGlobal("requestAnimationFrame", (run: () => void) =>
+        setTimeout(run, 0),
+      );
+      vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+      const { act, createElement, useState } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { TagPicker } = await import("../web/src/components/TagPicker");
+      let selected: string[] = [];
+      let select: (next: string[]) => void = () => {};
+      let tags = [{ color: "blue", name: "Invoice" }];
+      function Picker() {
+        const [value, setValue] = useState(["gone", "invoice"]);
+        select = setValue;
+        selected = value;
+        return createElement(TagPicker, {
+          colorOf: () => "gray",
+          onChange: setValue,
+          onCreate: async (name: string) => ({ color: "gray", name: name }),
+          onDeleteTag: async () => {},
+          onRecolor: async () => {},
+          tags: tags,
+          value: value,
+        });
+      }
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const options = (): HTMLElement[] => [
+        ...document.querySelectorAll<HTMLElement>("[role=option]"),
+      ];
+
+      try {
+        await act(async () => root.render(createElement(Picker)));
+        await act(async () =>
+          document
+            .querySelector<HTMLElement>("[aria-label='Edit tags']")
+            ?.click(),
+        );
+        expect(options().map((option) => option.textContent)).toEqual([
+          "Invoice",
+          "gone",
+        ]);
+
+        await act(async () => options()[0].click());
+        expect(selected).toEqual(["gone"]);
+        await act(async () => options()[1].click());
+        expect(selected).toEqual([]);
+
+        // Reopened over a long list, a selected tag leads it, highlighted, and
+        // ArrowUp past the field reaches the last tag.
+        tags = Array.from({ length: 40 }, (_, index) => ({
+          color: "blue",
+          name: `tag ${index + 10}`,
+        }));
+        const trigger = (): HTMLElement | null =>
+          document.querySelector("main [data-slot=button]");
+        const highlighted = (): string | null | undefined =>
+          document.querySelector("[role=option][data-highlighted]")
+            ?.textContent;
+        await act(async () => trigger()?.click());
+        await act(async () => select(["tag 45"]));
+        await act(async () => trigger()?.click());
+        expect(options()[0].textContent).toBe("tag 45");
+        expect(highlighted()).toBe("tag 45");
+        for (const _ of ["the field", "the last tag"]) {
+          await act(async () =>
+            document.querySelector("input[role=combobox]")?.dispatchEvent(
+              new window.KeyboardEvent("keydown", {
+                bubbles: true,
+                key: "ArrowUp",
+              }),
+            ),
+          );
+        }
+        expect(highlighted()).toBe("tag 49");
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
@@ -1125,6 +1574,56 @@ describe("frontend", () => {
         year: null,
         authors: [],
       });
+    });
+
+    it("reuses a worker after a corrupt PDF and replaces one that hangs", async () => {
+      vi.useFakeTimers();
+      const read = (kind: string): Promise<{ title: string }> =>
+        extractMetadata(new File([kind], `${kind}.pdf`));
+
+      expect((await read("first")).title).toBe("Read title");
+      expect((await read("corrupt")).title).toBe("corrupt");
+      const hung = read("hangs");
+      await vi.waitFor(() =>
+        expect(fakePdf.calls).toContain("hangs on worker 1"),
+      );
+      // A file read beside the hung one is not held up by it.
+      expect((await read("beside")).title).toBe("Read title");
+      await vi.advanceTimersByTimeAsync(20000);
+      expect((await hung).title).toBe("hangs");
+      closePdfWorkers();
+      vi.useRealTimers();
+
+      expect(fakePdf.calls).toEqual([
+        "first on worker 1",
+        "destroy first",
+        "corrupt on worker 1",
+        "destroy corrupt",
+        "hangs on worker 1",
+        "beside on worker 2",
+        "destroy beside",
+        "destroy hangs",
+        "end worker 1",
+        "end worker 2",
+      ]);
+    });
+
+    it("takes a PDF's authors from their own line, not from the text around it", async () => {
+      const read = (text: string): Promise<unknown> =>
+        extractMetadata(new File([`text\n${text}`], "report.pdf"));
+
+      expect(
+        await read(
+          "Title: Delta Report\nAuthors: Jane Doe and Omar Diaz\nSummary\nThis report covers water, soil, air",
+        ),
+      ).toEqual({
+        authors: ["Jane Doe", "Omar Diaz"],
+        title: "Delta Report",
+        year: null,
+      });
+      expect(
+        await read("Water levels rose\nby increasing the flow, as in 2019"),
+      ).toEqual({ authors: [], title: "report", year: 2019 });
     });
   });
 
