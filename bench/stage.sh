@@ -55,6 +55,7 @@ unset DOMAIN DEPLOY_ROLE_REPO POSTHOG_KEY
 # The deploy job's settings, since the worktrees have no .env.
 eval "$(sed -nE 's/^  ((BEDROCK|CHUNK|EMBED|MAX|VECTOR)[A-Z_0-9]*): "?([^"]*)"?$/export \1=\3/p' "$REPO/.github/workflows/deploy.yml")"
 export AWS_REGION=${AWS_REGION:-us-east-1}
+export AWS_DEFAULT_REGION=$AWS_REGION
 for tool in git bun aws jq; do
   command -v "$tool" >/dev/null || die "Install $tool first."
 done
