@@ -185,8 +185,11 @@
  {"text":
   "\"attribute_exists(pk) AND #s <> :deleting AND (attribute_not_exists(reindexedAt) OR reindexedAt < :createdAt)\"",
   "file": "functions/embed/mod.rs"},
- {"text": "\"attribute_not_exists(pk) OR #s <> :embedded\"", "file": "functions/chunk/mod.rs"},
- {"text": "\"attribute_not_exists(pk) OR #s <> :embedded OR createdAt < :reindexedAt\"",
+ {"text":
+  "\"attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired)\"",
+  "file": "functions/chunk/mod.rs"},
+ {"text":
+  "\"attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired) OR createdAt < :reindexedAt\"",
   "file": "functions/chunk/mod.rs"},
  {"text":
   "\"attribute_exists(pk) AND embeddedCount >= :expected AND #s <> :s AND #s <> :deleting\"",

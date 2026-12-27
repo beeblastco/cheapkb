@@ -450,7 +450,7 @@ describe("chunking inside the parse invocation", () => {
       if (
         input.Item.chunkId === "chunk_doc-1_0" &&
         input.ConditionExpression ===
-          "attribute_not_exists(pk) OR #s <> :embedded"
+          "attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired)"
       ) {
         throw new ConditionalCheckFailedException({
           $metadata: {},
