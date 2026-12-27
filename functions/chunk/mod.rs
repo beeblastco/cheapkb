@@ -60,7 +60,7 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
             );
             continue;
         }
-        if send_again(&body, &error).await {
+        if send_again(record, &body, &error).await {
             continue;
         }
         let is_content_error = error.is::<ContentError>();

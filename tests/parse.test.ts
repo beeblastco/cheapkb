@@ -609,12 +609,17 @@ describe("a stage that a brief AWS error stops", () => {
     ["an S3 write", () => s3Mock.on(PutObjectCommand).rejects(unavailable)],
   ])("sends the parse message again soon after %s fails", async (_, fail) => {
     const event = storeText("Hello world");
+    Object.assign(event.Records[0].attributes, { MessageGroupId: OWNER_GROUP });
     fail();
 
     const result = await pipeline(event);
 
     expect(result.batchItemFailures).toEqual([]);
     expect(sent()).toEqual([[10, parseBody(1)]]);
+    // The copy keeps the customer's group, so it waits its turn like the first message.
+    expect(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageGroupId,
+    ).toBe(OWNER_GROUP);
   });
 
   it("sends only the chunk message again when chunking cannot read the text", async () => {
