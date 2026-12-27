@@ -2,7 +2,7 @@ use crate::{
     aws::{self, condition_failure, dynamo, item, names},
     utils::{
         check_rate_limit, check_usage_limit, env, error_response, extract_user_id, get_document,
-        has_parsed_text, json_response, now_ms, object, text,
+        has_parsed_text, json_response, now_ms, object, queue_group, text,
     },
 };
 use anyhow::Result;
@@ -167,6 +167,7 @@ pub async fn handler(event: Value) -> Result<Value> {
     let queued = aws::sqs()
         .send_message()
         .queue_url(env("PIPELINE_QUEUE_URL"))
+        .set_message_group_id(queue_group(&user_id))
         .message_body(js::stringify(&message))
         .send()
         .await;

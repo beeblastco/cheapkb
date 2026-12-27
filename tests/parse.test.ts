@@ -26,6 +26,9 @@ import { rustHandler } from "./helpers/rust";
 
 const parse = rustHandler("parse");
 const pipeline = rustHandler("pipeline");
+// The SHA-256 of "owner", which SQS uses to share its deliveries between customers.
+const OWNER_GROUP =
+  "4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581";
 const PIPELINE_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/1/pipeline";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -450,8 +453,16 @@ describe("chunking inside the parse invocation", () => {
         .commandCalls(SendMessageCommand)
         .map((call) => call.args[0].input),
     ).toEqual([
-      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
-      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        MessageGroupId: OWNER_GROUP,
+      },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        MessageGroupId: OWNER_GROUP,
+      },
     ]);
     expect(embedChunkIds()).toEqual([]);
   });
@@ -475,8 +486,16 @@ describe("chunking inside the parse invocation", () => {
         QueueUrl: PIPELINE_QUEUE_URL,
         MessageBody: chunkMessage,
         DelaySeconds: 900,
+        MessageGroupId: OWNER_GROUP,
       },
     ]);
+    expect(
+      sqsMock
+        .commandCalls(SendMessageBatchCommand)[0]
+        .args[0].input.Entries!.every(
+          (entry) => entry.MessageGroupId === OWNER_GROUP,
+        ),
+    ).toBe(true);
     const errors = dynamoMock
       .commandCalls(UpdateCommand)
       .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})

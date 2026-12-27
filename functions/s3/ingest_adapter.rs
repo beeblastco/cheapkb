@@ -6,7 +6,7 @@ use crate::{
         LATE_REPLACEMENT_GRACE_MS, check_usage_limit, delete_chunk_vectors, delete_content_claims,
         delete_document_chunk_records, delete_document_s3_data, delete_document_vectors, env,
         float, get_document, max_image_upload_bytes, max_storage_bytes, max_upload_bytes, now_ms,
-        or_null, record_usage, some, text, update_storage_bytes,
+        or_null, queue_group, record_usage, some, text, update_storage_bytes,
     },
 };
 use anyhow::{Result, bail};
@@ -150,6 +150,7 @@ async fn dispatch(upload: &Upload<'_>, document: &Row, object_size: f64) -> Resu
     aws::sqs()
         .send_message()
         .queue_url(env("PIPELINE_QUEUE_URL"))
+        .set_message_group_id(queue_group(user_id))
         .message_body(js::stringify(&json!({
             "stage": "parse",
             "documentId": upload.document_id,
