@@ -80,8 +80,10 @@ export default function App(): React.JSX.Element {
   const documentRequest = useRef(0);
   const documentsRequest = useRef(0);
   const foldersRequest = useRef(0);
+  const listedRef = useRef<Document[]>([]);
   const pageRequests = useRef(new Map<string, Promise<boolean>>());
   const pagesRef = useRef(pages);
+  const summariesRef = useRef(summaries);
   const usageRequest = useRef(0);
   const hadInflight = useRef(false);
   const hasInflight = documents.some(
@@ -158,13 +160,13 @@ export default function App(): React.JSX.Element {
 
   // A quiet poll keeps the same arrays, so nothing that reads them renders again.
   const applySummaries = useCallback((next: FolderSummary[]): void => {
-    const paths = next.map((summary) => summary.path).filter(Boolean);
-    setSummaries((current) =>
-      JSON.stringify(current) === JSON.stringify(next) ? current : next,
-    );
-    setFolders((current) =>
-      current.join("\n") === paths.join("\n") ? current : paths,
-    );
+    const listed = keepEqual(summariesRef.current, next);
+    summariesRef.current = listed;
+    setSummaries(listed);
+    setFolders((current) => {
+      const paths = listed.map((summary) => summary.path).filter(Boolean);
+      return current.join("\n") === paths.join("\n") ? current : paths;
+    });
   }, []);
 
   // The folder tree and its counts; polls and reloads overlap, so only the newest applies.
@@ -204,7 +206,11 @@ export default function App(): React.JSX.Element {
             : `/documents?limit=${PAGE_SIZE}`,
         );
         if (requestId !== documentsRequest.current) return;
-        const listed = (data.documents as Document[]) || [];
+        const listed = keepEqual(
+          listedRef.current,
+          (data.documents as Document[]) || [],
+        );
+        listedRef.current = listed;
         const cursor = typeof data.cursor === "string" ? data.cursor : null;
         // A first page covers what is newer than its last document, or everything when it ends.
         const from =
@@ -447,7 +453,7 @@ export default function App(): React.JSX.Element {
         }
         return true;
       } catch (error) {
-        const { message } = error as Error;
+        const { message, status } = error as Error & { status?: number };
         // Built from the newest rows, so deletes finishing together keep each other's changes.
         setDocuments((current) => {
           let restored = current;
@@ -467,7 +473,12 @@ export default function App(): React.JSX.Element {
 
           return restored;
         });
-        notify("Delete failed", message);
+        // A delete that stops partway answers 500 without a message.
+        notify(
+          "Delete failed",
+          status === 500 ? "It did not finish. Please try again." : message,
+        );
+        if (refresh) await loadDocuments();
         return false;
       }
     },
@@ -636,6 +647,12 @@ export default function App(): React.JSX.Element {
       usage={usage}
     />
   );
+}
+
+/** The current list when the next equals it. React keeps a poll that changes nothing until the
+ * next render, so equal answers share one list instead of piling up in an idle tab. */
+function keepEqual<T>(current: T[], next: T[]): T[] {
+  return JSON.stringify(current) === JSON.stringify(next) ? current : next;
 }
 
 /** The oldest loaded document's upload time, which a refresh covers from, or undefined before

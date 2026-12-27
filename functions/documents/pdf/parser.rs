@@ -438,7 +438,7 @@ fn default_inline_end(source: &mut Source) -> Res<usize> {
             state = 0;
             continue;
         }
-        let sample = Source::new(Rc::new(source.peek_bytes(5 * EI_CHECK).to_vec()));
+        let sample = Source::new(source.peek_bytes(5 * EI_CHECK).to_vec());
         if starts_with_operator(Lexer::new(sample, true))? {
             break false;
         }

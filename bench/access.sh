@@ -48,7 +48,7 @@ if [ "${1:-}" = remove ]; then
   echo "The key and its permissions are gone."
   exit 0
 fi
-aws lambda get-function --function-name "cheapkb-upload-$account-$REGION" >/dev/null 2>&1 ||
+aws lambda get-function --function-name "cheapkb-ingest-adapter-$account-$REGION" >/dev/null 2>&1 ||
   die "Production cheapkb is not in this AWS account, so nothing was created."
 if aws iam get-user --user-name "$NAME" >/dev/null 2>&1; then
   die "The $NAME user exists already. Run this with remove first."

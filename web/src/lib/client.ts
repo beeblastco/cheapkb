@@ -769,7 +769,7 @@ async function extractPdfMetadata(
   fallback: { title: string; year: number | null; authors: string[] },
 ): Promise<{ title: string; year: number | null; authors: string[] }> {
   // Lazy, so pdf.js and the header reader only load when a PDF is added.
-  const [pdfjs, { readPaperHeader }] = await Promise.all([
+  const [pdfjs, header] = await Promise.all([
     import("pdfjs-dist"),
     import("./pdf-header"),
   ]);
@@ -783,7 +783,7 @@ async function extractPdfMetadata(
   await worker.promise;
   const task = pdfjs.getDocument({ data: data, worker: worker });
   const read = task.promise
-    .then((pdf) => readPdfMetadata(pdf, readPaperHeader, fallback))
+    .then((pdf) => readPdfMetadata(pdf, header, fallback))
     .finally(() => task.destroy());
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
@@ -804,7 +804,7 @@ async function extractPdfMetadata(
 /** Reads a PDF's Info, then its first 3 pages if the title or authors are missing. */
 async function readPdfMetadata(
   pdf: PDFDocumentProxy,
-  readPaperHeader: typeof import("./pdf-header").readPaperHeader,
+  { isName, readPaperHeader }: typeof import("./pdf-header"),
   fallback: { title: string; year: number | null; authors: string[] },
 ): Promise<{ title: string; year: number | null; authors: string[] }> {
   const metadata = await pdf.getMetadata().catch(() => ({}));
@@ -832,11 +832,18 @@ async function readPdfMetadata(
     title ||= header.title;
     authors ||= header.authors.join(", ");
     const parsed = parseMetadata(
-      pages.map((items) => items.map((item) => item.str).join(" ")).join("\n"),
+      // Keeps the line ends, or the text after "Authors: Jane Doe" would count as authors too.
+      pages
+        .map((items) =>
+          items.map((item) => item.str + (item.hasEOL ? "\n" : " ")).join(""),
+        )
+        .join("\n")
+        .replace(/ +/g, " "),
       fallback,
     );
     title ||= parsed.title;
-    authors ||= parsed.authors.join(", ");
+    // Ordinary text can also start a line with "by", so only names count.
+    authors ||= parsed.authors.filter(isName).join(", ");
     year ||= parsed.year?.toString();
   }
 
@@ -891,6 +898,8 @@ function keepsLocal(
   updatedAt: number,
 ): boolean {
   if (!covered) return true;
+  // The API gives every listed row a chunkCount, so this one was listed and is now deleted.
+  if (document.chunkCount !== undefined) return false;
   const maxAge =
     document.status === "FAILED"
       ? FAILED_DOCUMENT_MAX_AGE_MS
