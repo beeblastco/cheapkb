@@ -819,6 +819,24 @@ describe("document read APIs", () => {
       },
     );
 
+    it.each([
+      ["EMBEDDED", undefined, 200],
+      ["FAILED", "EMBEDDING", 200],
+      ["FAILED", "PARSING", 409],
+    ])(
+      "answers for the status %s (%s) an edit is holding, with %i",
+      async (previousStatus, failedStep, expected) => {
+        mockTextDocument("UPDATING", "application/pdf", TEXT_PAGES, {
+          failedStep: failedStep,
+          previousStatus: previousStatus,
+        });
+
+        const { response } = await getText({ text: "formatted" });
+
+        expect(response.statusCode).toBe(expected);
+      },
+    );
+
     it("refuses text when the stored pages hold none", async () => {
       mockTextDocument("EMBEDDED", "application/pdf", []);
 
