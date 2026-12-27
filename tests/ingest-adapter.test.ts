@@ -1,4 +1,7 @@
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from "@aws-sdk/client-dynamodb";
 import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
@@ -212,6 +215,39 @@ describe("S3 ingest adapter", () => {
     expect(charge?.[1]?.Update?.ExpressionAttributeValues?.[":counted"]).toBe(
       100,
     );
+  });
+
+  it("stops after three tries when the document, not the account row, refuses the charge", async () => {
+    dynamoMock.on(GetCommand).callsFake((input) => {
+      if (input.Key?.sk === "PROFILE") {
+        return {
+          Item: { storageBytes: 0, createdAt: new Date().toISOString() },
+        };
+      }
+      if (input.Key?.pk === "ACCOUNT#user-1") return {};
+      return {
+        Item: { status: "UPLOADED", mimeType: "text/plain", userId: "user-1" },
+      };
+    });
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).rejects(
+      new TransactionCanceledException({
+        $metadata: {},
+        message: "cancelled",
+        CancellationReasons: [
+          { Code: "None" },
+          { Code: "ConditionalCheckFailed" },
+          { Code: "None" },
+        ],
+      }),
+    );
+
+    await expect(handler(s3Event("raw/doc-1/sample.txt", 100))).rejects.toThrow(
+      "Storage usage changed concurrently",
+    );
+
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(3);
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 
   it("rolls back to uploaded when usage accounting fails", async () => {
