@@ -68,8 +68,8 @@ paths:
   /ingest:
     post:
       operationId: ingestDocument
-      summary: Report a document's ingest status
-      description: Processing starts when S3 accepts the upload. This call only reports the current status.
+      summary: Report a document's ingest status and start a landed upload early
+      description: Processing starts about a second after S3 accepts the upload. Calling this once the upload form has succeeded starts a first upload right away; the status returned is the one before that. The call is optional and safe to repeat.
       tags: [documents]
       responses:
         "200":
@@ -572,16 +572,31 @@ paths:
           $ref: "#/components/responses/RateLimited"
     delete:
       operationId: deleteFolder
-      summary: Delete a folder with every document under it
+      summary: Delete a folder with every document under it, or delete chosen documents
+      description: Send path to delete a folder, or a body with documentIds, which wins over path, to delete those documents. Each chosen document follows the rules of DELETE /documents/{id}, and one that cannot be deleted is listed in failed without stopping the others. A request that was cut short finishes by itself within about 15 minutes, and sending the same ids again is safe and finishes it sooner. Deleting chosen documents does not count toward the 60 folder changes per hour.
       tags: [documents]
       parameters:
         - name: path
           in: query
-          required: true
+          required: false
+          description: Required without documentIds
           schema: { $ref: "#/components/schemas/FolderPath" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentIds]
+              properties:
+                documentIds:
+                  type: array
+                  items: { type: string }
+                  minItems: 1
+                  maxItems: 100
       responses:
         "202":
-          description: Documents marked deleting; their data is removed in the background
+          description: Documents marked deleting; their data is removed in the background. folder comes back for a folder, failed for chosen documents.
           content:
             application/json:
               schema:
@@ -589,6 +604,17 @@ paths:
                 properties:
                   folder: { type: string }
                   deletingDocuments: { type: integer }
+                  failed:
+                    type: array
+                    items:
+                      type: object
+                      required: [documentId, status, error]
+                      properties:
+                        documentId: { type: string }
+                        status:
+                          type: integer
+                          description: What deleting it alone answers. 404 when it is gone, not the caller's or outside the key's folder; 409 while an edit is writing to it; 500 when it did not finish and needs deleting again.
+                        error: { type: string }
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":

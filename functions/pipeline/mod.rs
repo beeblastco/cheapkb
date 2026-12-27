@@ -1,4 +1,4 @@
-use crate::{aws, chunk, embed, move_document, parse, utils::env};
+use crate::{admin::folders, aws, chunk, embed, move_document, parse, utils::env};
 use anyhow::Result;
 use aws_sdk_dynamodb::operation::update_item::UpdateItemError;
 use aws_sdk_s3::{
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 const FIRST_RESEND_WAIT_SECONDS: i32 = 10;
 const MAX_RESENDS: u32 = 6;
 
-const STAGES: [&str; 4] = ["chunk", "embed", "move", "parse"];
+const STAGES: [&str; 5] = ["chunk", "delete", "embed", "move", "parse"];
 
 /// Pipeline queue Lambda entry. One queue feeds every stage so Lambda idle-polls
 /// a single event source, which saves the SQS free tier.
@@ -39,6 +39,7 @@ pub async fn handler(event: Value) -> Result<Value> {
     for (stage, records) in by_stage {
         failures.extend(match stage {
             "chunk" => chunk::handler(&records).await,
+            "delete" => folders::finish_deletes(&records).await,
             "embed" => embed::handler(&records).await,
             "move" => move_document::handler(&records).await,
             _ => parse::handler(&records, is_only_record).await,

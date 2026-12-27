@@ -39,12 +39,20 @@ const NOTICE_MS = 6000;
 const PAGE_SIZE = 100;
 const MAX_DOCUMENTS = 1000;
 const POLL_MS = 3000;
+// A small file is indexed within about two seconds of its upload, so the first polls come sooner.
+const FIRST_POLLS_MS = [1000, 2000];
 // After QUIET_MS without a change, only every fifth tick polls, so every 15 seconds.
 const QUIET_MS = 120_000;
 const QUIET_TICKS = 5;
-// Every delete rewrites the account's stored size, and the server gives up on a write that
-// loses 3 races. Two at a time leaves room for an upload finishing at the same moment.
-const DELETE_CONCURRENCY = 2;
+// The most documents one delete call takes. Each call's rows show Deleting as it is sent.
+const DELETE_BATCH = 100;
+
+/** A document a delete call could not delete, with what deleting it alone would answer. */
+interface DeleteFailure {
+  documentId: string;
+  error: string;
+  status: number;
+}
 
 /** Root component: signed-out screen, or the documents workspace with its settings. */
 export default function App(): React.JSX.Element {
@@ -378,7 +386,11 @@ export default function App(): React.JSX.Element {
       });
     }
     const timer = window.setInterval(poll, POLL_MS);
-    return () => window.clearInterval(timer);
+    const first = FIRST_POLLS_MS.map((ms) => window.setTimeout(poll, ms));
+    return () => {
+      window.clearInterval(timer);
+      for (const id of first) window.clearTimeout(id);
+    };
   }, [hasInflight, loadDocuments]);
 
   // Storage is counted after S3 receives the file, so usage reloads once processing settles.
@@ -485,32 +497,96 @@ export default function App(): React.JSX.Element {
     [loadDocuments, notify, refreshUsage, request],
   );
 
-  /** Deletes documents two at a time and returns the ids that failed, in the order given. */
-  async function deleteDocuments(documentIds: string[]): Promise<string[]> {
-    const failed = new Set<string>();
-    let nextIndex = 0;
-    const workers = Array.from(
-      { length: Math.min(DELETE_CONCURRENCY, documentIds.length) },
-      async () => {
-        while (nextIndex < documentIds.length) {
-          const documentId = documentIds[nextIndex];
-          nextIndex += 1;
-          if (!(await deleteDocument(documentId, false))) {
-            failed.add(documentId);
-          }
-        }
-      },
+  /** Deletes up to DELETE_BATCH documents in one call and returns the ids that failed, whose
+   * rows it puts back. Returns null when the call itself failed, so nothing more is sent. */
+  async function deleteBatch(documentIds: string[]): Promise<string[] | null> {
+    const now = new Date().toISOString();
+    const before = new Map(
+      documentsRef.current
+        .filter((document) => documentIds.includes(document.documentId))
+        .map((document) => [document.documentId, document]),
     );
-    await Promise.all(workers);
-    const failedDocumentIds = documentIds.filter((documentId) =>
-      failed.has(documentId),
+    const send = (): Promise<Record<string, unknown>> =>
+      request("DELETE", "/folders", { documentIds: documentIds });
+    const restore = (failedIds: string[]): void =>
+      setDocuments((current) => {
+        const restored = current.map((document) =>
+          failedIds.includes(document.documentId)
+            ? (before.get(document.documentId) ?? document)
+            : document,
+        );
+        writePendingDocuments(restored);
+
+        return restored;
+      });
+    setDocuments((current) =>
+      current.map((document) =>
+        before.has(document.documentId)
+          ? { ...document, lastError: null, status: "DELETING", updatedAt: now }
+          : document,
+      ),
     );
-    await loadDocuments();
-    if (failedDocumentIds.length < documentIds.length) {
-      refreshUsage();
+    let data: Record<string, unknown>;
+    try {
+      // Sent again once when no clear answer came: a repeat finishes what a cut-off call began.
+      data = await send().catch((error: Error & { status?: number }) => {
+        if (error.status && error.status < 500) throw error;
+        return send();
+      });
+    } catch (error) {
+      const { message, status } = error as Error & { status?: number };
+      restore(documentIds);
+      // A server error has no message of its own to show.
+      notify(
+        "Delete failed",
+        status && status >= 500
+          ? "It did not finish. Please try again."
+          : message,
+      );
+      return null;
+    }
+    // A document that is already gone (404) is what was asked for, so its row leaves too.
+    const failed = (data.failed as DeleteFailure[]).filter(
+      (failure) => failure.status !== 404,
+    );
+    const failedIds = failed.map((failure) => failure.documentId);
+    if (failed.length) restore(failedIds);
+    for (const error of new Set(failed.map((failure) => failure.error))) {
+      notify("Delete failed", error);
+    }
+    for (const [documentId, document] of before) {
+      if (failedIds.includes(documentId)) continue;
+      posthog.capture("document_deleted", {
+        mime_type: document.mimeType,
+        status: document.status,
+      });
     }
 
-    return failedDocumentIds;
+    return failedIds;
+  }
+
+  /** Deletes documents a batch at a time and returns the ids that failed, in the order given.
+   * A single one waits for its delete to finish, as deleting it from its row does. */
+  async function deleteDocuments(documentIds: string[]): Promise<string[]> {
+    const failed: string[] = [];
+    if (documentIds.length === 1) {
+      const [documentId] = documentIds;
+      if (!(await deleteDocument(documentId, false))) failed.push(documentId);
+    } else {
+      for (let sent = 0; sent < documentIds.length; sent += DELETE_BATCH) {
+        const batch = documentIds.slice(sent, sent + DELETE_BATCH);
+        const failedIds = await deleteBatch(batch);
+        if (!failedIds) {
+          failed.push(...documentIds.slice(sent));
+          break;
+        }
+        failed.push(...failedIds);
+      }
+    }
+    await loadDocuments();
+    if (failed.length < documentIds.length) refreshUsage();
+
+    return failed;
   }
 
   /** Queues a document for reindexing and restores its row on failure. */
