@@ -21,8 +21,10 @@ const TAG_VOCABULARY = {
 };
 
 describe("documents card", () => {
+  let crossed: IntersectionObserverCallback;
   let documents: Document[];
   let folders: string[];
+  let listed: Document[];
   let notices: string[];
   let root: ReturnType<typeof createRoot>;
   let answer: (response: Response) => void;
@@ -39,7 +41,7 @@ describe("documents card", () => {
 
     return createElement(DocumentsCard, {
       accountMenu: null,
-      documents: [],
+      documents: listed,
       folders: list,
       loadAll: async () => {},
       loadDocuments: async () => {},
@@ -65,6 +67,7 @@ describe("documents card", () => {
 
   beforeEach(async () => {
     documents = [];
+    listed = [];
     notices = [];
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("matchMedia", () => ({
@@ -75,6 +78,9 @@ describe("documents card", () => {
     vi.stubGlobal(
       "IntersectionObserver",
       class {
+        constructor(callback: IntersectionObserverCallback) {
+          crossed = callback;
+        }
         disconnect(): void {}
         observe(): void {}
       },
@@ -97,6 +103,27 @@ describe("documents card", () => {
     await act(async () => root.unmount());
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("shows more rows when a busy browser reports leaving and entering at once", async () => {
+    listed = Array.from({ length: 60 }, (_, index) => ({
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 60 - index)).toISOString(),
+      documentId: `doc-${index}`,
+      status: "EMBEDDED",
+      title: `file ${index}.`,
+    })) as Document[];
+    await act(async () => root.render(createElement(Card, { key: "listed" })));
+    expect(document.body.textContent).toContain("Loading more");
+    expect(document.body.textContent).not.toContain("file 59.");
+    const reports = [{ isIntersecting: false }, { isIntersecting: true }];
+    await act(async () =>
+      crossed(
+        reports as IntersectionObserverEntry[],
+        {} as IntersectionObserver,
+      ),
+    );
+
+    expect(document.body.textContent).toContain("file 59.");
   });
 
   it("adds the readable files of a drop and names how many were not", async () => {
