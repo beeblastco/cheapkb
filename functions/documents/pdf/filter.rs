@@ -1,10 +1,13 @@
+use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::io::Read;
 use std::rc::Rc;
 
 use super::crypto::Cipher;
 use super::lexer::{Source, is_white};
 use super::object::{Dict, Error, Res};
 
+const BROTLI_BUFFER: usize = 4096;
 const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
@@ -18,7 +21,8 @@ const LENGTH_BASE: [usize; 31] = [
 ];
 const LZW_BLOCK: usize = 512;
 const LZW_SIZE: usize = 4096;
-const MAX_ROW: f64 = 1_073_741_824.0;
+/// Decoding stops just past this size, so a small file cannot fill the memory.
+pub const MAX_UNPACKED: usize = 64 * 1024 * 1024;
 
 pub enum Filter {
     Ascii85,
@@ -111,6 +115,27 @@ impl Stream {
         Ok(source.data[source.start.min(source.end)..source.end].to_vec())
     }
 
+    /// The decoded data without keeping it for the next reader.
+    pub fn decode(&self) -> Source {
+        if self.filters.is_empty() {
+            return self.base.clone();
+        }
+        if let Some(source) = self.decoded.get() {
+            return source.clone();
+        }
+        let base = &self.base;
+        let mut data = Cow::Borrowed(&base.data[base.start.min(base.end)..base.end]);
+        let mut failure = None;
+        for filter in &self.filters {
+            let (decoded, error) = apply(filter, &data);
+            data = Cow::Owned(decoded);
+            failure = failure.or(error);
+        }
+        let mut source = Source::new(data.into_owned());
+        source.failure = failure;
+        source
+    }
+
     /// The bytes this stream holds in memory besides the file itself.
     pub fn held(&self) -> usize {
         self.decoded.get().map_or(0, |source| source.data.len())
@@ -125,21 +150,7 @@ impl Stream {
         if self.filters.is_empty() {
             return self.base.clone();
         }
-        self.decoded
-            .get_or_init(|| {
-                let base = &self.base;
-                let mut data = base.data[base.start.min(base.end)..base.end].to_vec();
-                let mut failure = None;
-                for filter in &self.filters {
-                    let error;
-                    (data, error) = apply(filter, &data);
-                    failure = failure.or(error);
-                }
-                let mut source = Source::new(data);
-                source.failure = failure;
-                source
-            })
-            .clone()
+        self.decoded.get_or_init(|| self.decode()).clone()
     }
 }
 
@@ -159,7 +170,7 @@ fn apply(filter: &Filter, data: &[u8]) -> (Vec<u8>, Option<Error>) {
             columns,
         } => {
             let row = ((columns * colors * bits + 7.0) / 8.0).floor();
-            if !(1.0..MAX_ROW).contains(&row) || *colors < 1.0 || *bits < 1.0 {
+            if !(1.0..=MAX_UNPACKED as f64).contains(&row) || *colors < 1.0 || *bits < 1.0 {
                 return (Vec::new(), None);
             }
             if *predictor == 2.0 {
@@ -184,7 +195,7 @@ fn apply(filter: &Filter, data: &[u8]) -> (Vec<u8>, Option<Error>) {
 fn ascii85(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() * 4 / 5 + 4);
     let mut bytes = data.iter().filter(|byte| !is_white(i32::from(**byte)));
-    loop {
+    while out.len() <= MAX_UNPACKED {
         let first = match bytes.next() {
             None | Some(b'~') => return out,
             Some(b'z') => {
@@ -208,9 +219,10 @@ fn ascii85(data: &[u8]) -> Vec<u8> {
             .fold(0i64, |total, byte| total * 85 + i64::from(*byte) - 0x21);
         out.extend(&(value as u32).to_be_bytes()[..count - 1]);
         if count < 5 {
-            return out;
+            break;
         }
     }
+    out
 }
 
 fn ascii_hex(data: &[u8]) -> Vec<u8> {
@@ -238,8 +250,9 @@ fn ascii_hex(data: &[u8]) -> Vec<u8> {
 
 fn brotli(data: &[u8]) -> (Vec<u8>, Option<Error>) {
     let mut out = Vec::new();
-    match brotli_decompressor::BrotliDecompress(&mut &data[..], &mut out) {
-        Ok(()) => (out, None),
+    let decoder = brotli_decompressor::Decompressor::new(data, BROTLI_BUFFER);
+    match decoder.take(MAX_UNPACKED as u64 + 1).read_to_end(&mut out) {
+        Ok(_) => (out, None),
         Err(_) => (Vec::new(), Some(Error::other("Brotli error code: -11"))),
     }
 }
@@ -253,12 +266,15 @@ fn flate(data: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     let mut decoder = flate2::Decompress::new(false);
-    let mut out = Vec::with_capacity(body.len() * 4 + 64);
+    let mut out = Vec::with_capacity((body.len() * 4 + 64).min(MAX_UNPACKED + 1));
     loop {
         let rest = &body[decoder.total_in() as usize..];
         match decoder.decompress_vec(rest, &mut out, flate2::FlushDecompress::None) {
             Ok(flate2::Status::StreamEnd) => return out,
-            Ok(_) if out.len() == out.capacity() => out.reserve(out.len()),
+            Ok(_) if out.len() > MAX_UNPACKED => return out,
+            Ok(_) if out.len() == out.capacity() => {
+                out.reserve_exact(out.len().min(MAX_UNPACKED + 1 - out.len()));
+            }
             _ => break,
         }
     }
@@ -357,6 +373,9 @@ fn inflate_block(bits: &mut Bits, out: &mut Vec<u8>) -> Option<bool> {
         _ => return None,
     };
     loop {
+        if out.len() > MAX_UNPACKED {
+            return None;
+        }
         let code = bits.code(&literals)?;
         if code < 256 {
             out.push(code as u8);
@@ -458,7 +477,7 @@ fn lzw(data: &[u8], early: i32) -> Vec<u8> {
             last = code;
             out.extend(&sequence);
         }
-        if ended {
+        if ended || out.len() > MAX_UNPACKED {
             return out;
         }
     }
@@ -517,7 +536,7 @@ fn paeth(left: u8, up: u8, corner: u8) -> u8 {
 fn run_length(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() * 2);
     let mut pos = 0;
-    while pos + 1 < data.len() && data[pos] != 128 {
+    while pos + 1 < data.len() && data[pos] != 128 && out.len() <= MAX_UNPACKED {
         let (head, value) = (usize::from(data[pos]), data[pos + 1]);
         pos += 2;
         if head > 128 {
