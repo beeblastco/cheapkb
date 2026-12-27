@@ -13,8 +13,10 @@ use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 
 const LINE_FEED: u16 = 10;
 const MAX_ARGUMENTS: usize = 33;
-/// About 32 MB of character maps.
+/// About 20 MB of character maps, past which a new font takes the place of other pages' fonts.
 const MAX_FONT_ENTRIES: usize = 500_000;
+/// About 45 MB, the eight full fonts of two families in documents made by PHP libraries.
+const MAX_KEPT_ENTRIES: usize = 1_200_000;
 const MAX_INVALID_PATHS: usize = 10;
 const SPACE: u16 = 0x20;
 const START: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -31,8 +33,8 @@ const VERTICAL_SHIFT: f64 = 0.25;
 pub struct Extractor<'a> {
     xref: &'a Xref,
     max_length: usize,
-    fonts: HashMap<FontKey, Rc<LoadedFont>>,
-    dicts: Vec<Rc<Dict>>,
+    earlier_fonts: HashMap<FontKey, Rc<LoadedFont>>,
+    page_fonts: HashMap<FontKey, Rc<LoadedFont>>,
 }
 
 /// The layout of one content stream, and the text it has produced so far.
@@ -76,6 +78,8 @@ enum FontKey {
 
 struct LoadedFont {
     cache: std::cell::RefCell<HashMap<(u32, bool), Glyph>>,
+    /// Its address can be the font's key, so it lives as long as the font.
+    _dict: Rc<Dict>,
     font: Font,
     matrix: Vec<f64>,
 }
@@ -112,22 +116,8 @@ impl<'a> Extractor<'a> {
         Self {
             xref,
             max_length,
-            fonts: HashMap::new(),
-            dicts: Vec::new(),
-        }
-    }
-
-    /// Forgets the fonts of earlier pages once they take too much memory. Runs between pages only,
-    /// so a page that switches between large fonts never reads them twice.
-    pub fn free_fonts(&mut self) {
-        let entries: usize = self
-            .fonts
-            .values()
-            .map(|loaded| loaded.font.entries())
-            .sum();
-        if entries > MAX_FONT_ENTRIES {
-            self.fonts.clear();
-            self.dicts.clear();
+            earlier_fonts: HashMap::new(),
+            page_fonts: HashMap::new(),
         }
     }
 
@@ -145,6 +135,14 @@ impl<'a> Extractor<'a> {
         Ok(output)
     }
 
+    /// Keeps the fonts of earlier pages for the next one, unless they take too much memory.
+    pub fn start_page(&mut self) {
+        self.earlier_fonts.extend(self.page_fonts.drain());
+        if entries(&self.earlier_fonts) > MAX_KEPT_ENTRIES {
+            self.earlier_fonts.clear();
+        }
+    }
+
     /// Loads a font once, and gives a font without glyphs for one that cannot be read.
     fn font(&mut self, name: &str, font: Option<Obj>, resources: &Dict) -> Res<Rc<LoadedFont>> {
         let entry = match font.filter(Obj::truthy) {
@@ -156,9 +154,9 @@ impl<'a> Extractor<'a> {
             },
         };
         if let Obj::Ref(object) = entry
-            && let Some(font) = self.fonts.get(&FontKey::Ref(object))
+            && let Some(font) = self.kept_font(FontKey::Ref(object))
         {
-            return Ok(font.clone());
+            return Ok(font);
         }
         let dict = match self.xref.resolve(&entry) {
             Ok(Obj::Dict(dict)) => Some(dict),
@@ -169,22 +167,38 @@ impl<'a> Extractor<'a> {
             (_, Some(dict)) => FontKey::Dict(Rc::as_ptr(dict) as usize),
             _ => FontKey::Fallback,
         };
-        if let Some(font) = self.fonts.get(&key) {
-            return Ok(font.clone());
+        if let Some(font) = self.kept_font(key) {
+            return Ok(font);
+        }
+        // Makes room between fonts, and only from other pages, so no page reads a font twice.
+        if !self.earlier_fonts.is_empty()
+            && entries(&self.earlier_fonts) + entries(&self.page_fonts) > MAX_FONT_ENTRIES
+        {
+            self.earlier_fonts.clear();
         }
         let dict = dict.unwrap_or_else(|| Rc::new(fallback_font()));
-        self.dicts.push(dict.clone());
         let mut font = Font::read(self.xref, &dict).unwrap_or_else(|_| Font::error());
         if let Some(char_procs) = font.char_procs.clone() {
             self.measure_glyphs(&mut font, &char_procs);
         }
         let loaded = Rc::new(LoadedFont {
             cache: std::cell::RefCell::default(),
+            _dict: dict,
             matrix: font.matrix.clone().unwrap_or(IDENTITY.to_vec()),
             font,
         });
-        self.fonts.insert(key, loaded.clone());
+        self.page_fonts.insert(key, loaded.clone());
         Ok(loaded)
+    }
+
+    /// A font that was read before, which this page now uses too.
+    fn kept_font(&mut self, key: FontKey) -> Option<Rc<LoadedFont>> {
+        if let Some(font) = self.page_fonts.get(&key) {
+            return Some(font.clone());
+        }
+        let font = self.earlier_fonts.remove(&key)?;
+        self.page_fonts.insert(key, font.clone());
+        Some(font)
     }
 
     /// Takes the bounds of a Type 3 font from its glyphs when it declares none that fit.
@@ -966,6 +980,10 @@ fn curve_range(points: [f64; 4]) -> (f64, f64) {
         high = high.max(value);
     }
     (low, high)
+}
+
+fn entries(fonts: &HashMap<FontKey, Rc<LoadedFont>>) -> usize {
+    fonts.values().map(|loaded| loaded.font.entries()).sum()
 }
 
 fn fallback_font() -> Dict {
