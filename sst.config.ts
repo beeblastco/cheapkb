@@ -572,9 +572,9 @@ export default $config({
         },
       },
       {
+        // No batch window: with even one second, AWS can hold a message for 20 on a quiet queue.
         batch: {
           size: 10,
-          window: "1 second",
           partialResponses: true,
         },
         transform: {
