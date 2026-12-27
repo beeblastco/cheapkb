@@ -760,6 +760,20 @@ describe("document read APIs", () => {
         offsetChars: 3,
         nextOffsetChars: null,
       });
+
+      // An emoji counts as 2 characters, so a limit of 1 still returns it whole.
+      const smallest = await getText({
+        text: "formatted",
+        offset: "1",
+        limit: "1",
+      });
+
+      expect(smallest.body).toMatchObject({
+        text: "😀",
+        offsetChars: 1,
+        returnedChars: 2,
+        nextOffsetChars: 3,
+      });
     });
 
     it.each([
