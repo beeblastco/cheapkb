@@ -351,6 +351,16 @@ async fn move_folder(user_id: &str, scope: &str, from: &str, to: &str) -> Result
 
     let (documents, markers) =
         try_join(list_documents(user_id), list_markers(user_id, from)).await?;
+    // Files or markers at the target mean the rename already finished, so a retry still succeeds.
+    let is_known = !markers.is_empty()
+        || documents.iter().any(|document| {
+            text(document, "status") != "DELETING"
+                && is_in_scope(document, scope)
+                && (placed_in(document).starts_with(from) || placed_in(document).starts_with(to))
+        });
+    if !is_known && list_markers(user_id, to).await?.is_empty() {
+        return Ok(error_response(404, "Folder not found"));
+    }
     let renamed = |path: &str| format!("{to}{}", &path[from.len()..]);
     let moves: Vec<Move> = documents
         .into_iter()
@@ -422,11 +432,11 @@ async fn queue_moves(user_id: &str, moves: &[Move], scope: &str, folder: &str) -
         .collect();
     // Two chosen files with the same name and type cannot both land in one folder.
     let mut seen = HashSet::new();
-    let mut taken: Vec<&str> = moves
+    let mut taken: Vec<(&String, &str)> = moves
         .iter()
         .zip(&keys)
         .filter(|(_, key)| !seen.insert(*key))
-        .map(|(moved, _)| text(&moved.document, "filename"))
+        .map(|(moved, key)| (key, text(&moved.document, "filename")))
         .collect();
     for (batch, keys) in moves.chunks(BATCH_SIZE).zip(keys.chunks(BATCH_SIZE)) {
         let mappings = try_join_all(keys.iter().map(|key| {
@@ -441,14 +451,21 @@ async fn queue_moves(user_id: &str, moves: &[Move], scope: &str, folder: &str) -
                 .send()
         }))
         .await?;
-        for (moved, mapping) in batch.iter().zip(mappings) {
+        for ((moved, key), mapping) in batch.iter().zip(keys).zip(mappings) {
             if mapping.item.map(row).is_some_and(|mapping| {
                 text(&mapping, "documentId") != doc_id(text(&moved.document, "pk"))
             }) {
-                taken.push(text(&moved.document, "filename"));
+                taken.push((key, text(&moved.document, "filename")));
             }
         }
     }
+    // A name is reported once, however many chosen files share it.
+    let mut reported = HashSet::new();
+    let taken: Vec<&str> = taken
+        .into_iter()
+        .filter(|(key, _)| reported.insert(*key))
+        .map(|(_, name)| name)
+        .collect();
     if !taken.is_empty() {
         let place = match folder.strip_suffix('/') {
             Some(path) => format!("\"{path}\""),

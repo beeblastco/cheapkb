@@ -553,6 +553,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: No folder at from, and none at to that an earlier rename could have made
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "409":
           description: With code NAME_TAKEN, the target already holds files with the same names; nothing moved
           content:
