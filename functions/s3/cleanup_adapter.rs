@@ -32,25 +32,31 @@ async fn clean_up(document_id: &str, key: &str) -> Result<()> {
     let table_name = env("TABLE_NAME");
     let bucket_name = env("STORAGE_BUCKET_NAME");
     println!("[cleanup-adapter] Cleaning up document {document_id}");
-    let document = get_document(document_id, &table_name, true).await?;
+    let mut document = get_document(document_id, &table_name, true).await?;
     // S3 can deliver a removal after the same key was uploaded again, so a live
     // document is only cleaned up once its object is gone and no upload is reserved.
     let mut counted_bytes = document
         .as_ref()
         .map_or(0.0, |document| float(document, "countedBytes"));
-    if let Some(document) = &document
-        && text(document, "status") != "DELETING"
+    if document
+        .as_ref()
+        .is_some_and(|document| text(document, "status") != "DELETING")
     {
         let marked = if object_exists(key).await? {
             None
         } else {
             mark_deleting(document_id).await?
         };
-        let Some(marked_bytes) = marked else {
+        let Some(marked) = marked else {
             println!("[cleanup-adapter] Skipping stale removal for {key}");
             return Ok(());
         };
+        let marked_bytes = float(&marked, "countedBytes");
         counted_bytes = marked_bytes;
+        // A move that landed since the read gave the document another name row to delete.
+        if !marked.is_empty() {
+            document = Some(marked);
+        }
     }
 
     // The three deletes are independent, so they run together and every
@@ -96,7 +102,7 @@ async fn clean_up(document_id: &str, key: &str) -> Result<()> {
             &env("ACCOUNTS_TABLE_NAME"),
             -counted_bytes,
             Some(&format!("delete:{document_id}")),
-            None,
+            Vec::new(),
             None,
             None,
         )
@@ -158,10 +164,10 @@ async fn delete_dynamo_records(
     Ok(())
 }
 
-/// Marks the document DELETING so pipeline stages stop writing to it, and returns the
-/// counted bytes it now refunds, which nothing changes after the mark. Returns None while
-/// a replacement upload is reserved, since upload cannot reserve a DELETING one.
-async fn mark_deleting(document_id: &str) -> Result<Option<f64>> {
+/// Marks the document DELETING so pipeline stages stop writing to it, and returns its row,
+/// whose counted bytes and name nothing changes after the mark. Returns an empty row when it is
+/// gone, and None while a replacement upload is reserved, since upload cannot reserve a DELETING one.
+async fn mark_deleting(document_id: &str) -> Result<Option<Row>> {
     let table_name = env("TABLE_NAME");
     let marked = dynamo()
         .update_item()
@@ -180,17 +186,14 @@ async fn mark_deleting(document_id: &str) -> Result<Option<f64>> {
         .await
         .map_err(anyhow::Error::from);
     match marked {
-        Ok(output) => {
-            let attributes = output.attributes.map(row).unwrap_or_default();
-            return Ok(Some(float(&attributes, "countedBytes")));
-        }
+        Ok(output) => return Ok(Some(output.attributes.map(row).unwrap_or_default())),
         Err(error) if condition_failure(&error).is_none() => return Err(error),
         Err(_) => {}
     }
     // Only a document that is gone may still be cleaned up; whoever removed it refunded it.
     let document = get_document(document_id, &table_name, true).await?;
 
-    Ok(document.is_none().then_some(0.0))
+    Ok(document.is_none().then(Row::new))
 }
 
 /// Reports whether the removed object has been uploaded again since the event.

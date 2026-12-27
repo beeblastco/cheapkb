@@ -101,7 +101,7 @@ async fn call(message: Value) -> Result<Value> {
                 text(1),
                 float(2),
                 args[3].as_str(),
-                None,
+                Vec::new(),
                 args[5].as_f64(),
                 args[6].as_f64(),
             );

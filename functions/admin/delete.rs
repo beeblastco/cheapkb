@@ -146,7 +146,7 @@ async fn delete_rows(
         &env("ACCOUNTS_TABLE_NAME"),
         -refund,
         Some(&format!("delete:{document_id}")),
-        None,
+        Vec::new(),
         None,
         None,
     )

@@ -876,52 +876,101 @@ pub async fn record_usage(
     let event_key = json!({ "pk": pk, "sk": format!("USAGEEVENT#{operation_id}") });
     let mut event = event_key.clone();
     event["ttl"] = ttl.into();
-    let written = dynamo()
-        .transact_write_items()
-        .transact_items(
-            TransactWriteItem::builder()
-                .update(
-                    Update::builder()
-                        .table_name(table_name)
-                        .set_key(key)
-                        .update_expression(expression)
-                        .set_expression_attribute_names(attribute_names)
-                        .set_expression_attribute_values(values)
-                        .build()?,
-                )
-                .build(),
-        )
-        .transact_items(
-            TransactWriteItem::builder()
-                .put(
-                    Put::builder()
-                        .table_name(table_name)
-                        .set_item(item(event))
-                        .condition_expression("attribute_not_exists(pk)")
-                        .build()?,
-                )
-                .build(),
-        )
-        .send()
-        .await
-        .map_err(anyhow::Error::from);
-    if let Err(error) = written {
-        if cancellation_reasons(&error).is_none() {
+    let transact_items = vec![
+        TransactWriteItem::builder()
+            .update(
+                Update::builder()
+                    .table_name(table_name)
+                    .set_key(key)
+                    .update_expression(expression)
+                    .set_expression_attribute_names(attribute_names)
+                    .set_expression_attribute_values(values)
+                    .build()?,
+            )
+            .build(),
+        TransactWriteItem::builder()
+            .put(
+                Put::builder()
+                    .table_name(table_name)
+                    .set_item(item(event))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?,
+            )
+            .build(),
+    ];
+    // Files that land together share the day's row. The marker keeps a repeat from counting twice.
+    let mut attempt = 0;
+    loop {
+        let written = dynamo()
+            .transact_write_items()
+            .set_transact_items(Some(transact_items.clone()))
+            .send()
+            .await
+            .map_err(anyhow::Error::from);
+        let Err(error) = written else {
+            return Ok(());
+        };
+        let Some(reasons) = cancellation_reasons(&error) else {
             return Err(error);
-        }
+        };
         let existing = dynamo()
             .get_item()
             .table_name(table_name)
-            .set_key(item(event_key))
+            .set_key(item(event_key.clone()))
             .consistent_read(true)
             .send()
             .await?;
-        if existing.item.is_none() {
+        if existing.item.is_some() {
+            return Ok(());
+        }
+        let is_conflict = reasons
+            .iter()
+            .any(|reason| reason.code() == Some("TransactionConflict"));
+        attempt += 1;
+        if !is_conflict || attempt == CONFLICT_ATTEMPTS {
             return Err(error);
         }
+        wait_after_conflict(attempt - 1).await;
     }
+}
 
-    Ok(())
+/// Refunds a batch a bulk delete just marked with one write of the account row, under the operation
+/// ids its cleanups check. When it fails nothing is written, and each cleanup refunds its own.
+pub async fn refund_marked(user_id: &str, marked: &[Row]) {
+    // Whoever marked a document DELETING earlier may have refunded it already.
+    let documents: Vec<&Row> = marked
+        .iter()
+        .filter(|document| {
+            text(document, "status") != "DELETING" && float(document, "countedBytes") > 0.0
+        })
+        .collect();
+    let bytes: f64 = documents
+        .iter()
+        .map(|document| float(document, "countedBytes"))
+        .sum();
+    let table_name = env("ACCOUNTS_TABLE_NAME");
+    let refunded = async {
+        let operations = documents
+            .iter()
+            .map(|document| {
+                let document_id = doc_id(text(document, "pk"));
+                let operation = Put::builder()
+                    .table_name(&table_name)
+                    .set_item(item(json!({
+                        "pk": format!("ACCOUNT#{user_id}"),
+                        "sk": format!("STORAGE#delete:{document_id}"),
+                        "ttl": now_ms().div_euclid(1000) + 90 * DAY_SECONDS,
+                    })))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?;
+                Ok(TransactWriteItem::builder().put(operation).build())
+            })
+            .collect::<Result<_>>()?;
+        update_storage_bytes(user_id, &table_name, -bytes, None, operations, None, None).await
+    };
+    if let Err(error) = refunded.await {
+        eprintln!("[storage] Left a bulk refund to the cleanups: {error:#}");
+    }
 }
 
 /// Sets the tags and folder on a document's vectors and returns how many were rewritten.
@@ -1054,12 +1103,12 @@ pub async fn update_storage_bytes(
     table_name: &str,
     delta_bytes: f64,
     operation_id: Option<&str>,
-    also_write: Option<TransactWriteItem>,
+    also_write: Vec<TransactWriteItem>,
     expected_bytes: Option<f64>,
     cap_bytes: Option<f64>,
 ) -> Result<bool> {
     // A paired write must still run, with its condition, when the bytes do not change.
-    if delta_bytes == 0.0 && also_write.is_none() {
+    if delta_bytes == 0.0 && also_write.is_empty() {
         return Ok(true);
     }
     let pk = format!("ACCOUNT#{user_id}");
