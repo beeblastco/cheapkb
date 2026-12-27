@@ -148,16 +148,16 @@ describe("DELETE /account/data", () => {
     expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(199);
   });
 
-  it("does not touch storage when it matches the documents", async () => {
+  it("never adds storage when the documents count more than is stored", async () => {
     dynamoMock
       .on(UpdateCommand)
-      .resolves({ Attributes: { countedBytes: 400 } });
+      .resolves({ Attributes: { countedBytes: 500 } });
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
       Items: [
         {
           pk: "DOC#a",
           sk: "META",
-          countedBytes: 400,
+          countedBytes: 500,
           sourceKey: "raw/a/a.pdf",
         },
       ],
