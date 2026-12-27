@@ -339,6 +339,28 @@ describe("billing", () => {
       expect(update.ExpressionAttributeValues[":c"]).toBe(60_000);
     });
 
+    it("charges an ingest under the same event after a conflict, and never past its marker", async () => {
+      let counted = false;
+      dynamoMock
+        .on(GetCommand)
+        .callsFake(() => (counted ? { Item: { pk: "ACCOUNT#user-1" } } : {}));
+      dynamoMock
+        .on(TransactWriteCommand)
+        .rejectsOnce(cancelled(["TransactionConflict", "None"]))
+        .callsFake(() => {
+          counted = true;
+          throw cancelled(["TransactionConflict", "ConditionalCheckFailed"]);
+        });
+
+      await callRust("recordUsage", "user-1", "table", "ingest", 1, "doc-1:1");
+
+      const [first, second] = dynamoMock.commandCalls(TransactWriteCommand);
+      expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(2);
+      expect(second.args[0].input.TransactItems).toEqual(
+        first.args[0].input.TransactItems,
+      );
+    });
+
     it("records an idempotency marker with retried usage", async () => {
       dynamoMock.on(TransactWriteCommand).resolves({});
 

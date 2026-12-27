@@ -13,9 +13,15 @@ use base64::{Engine, prelude::BASE64_STANDARD_NO_PAD};
 use cheapkb_logic::{Row, build_filter, is_owned_in_scope, js, scope_filters};
 use futures::future::{join, join_all, try_join};
 use serde_json::{Value, json};
+use std::{collections::VecDeque, sync::Mutex};
 
 const IMAGE_MIME_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+// Each holds at most 16 KB of query text and a 4 KB embedding, so all of them stay near 10 MB.
+const MAX_REMEMBERED: usize = 500;
+
+/// Recent text queries of this warm function and their embeddings, oldest first.
+static REMEMBERED: Mutex<VecDeque<(TextQuery, Vec<f32>)>> = Mutex::new(VecDeque::new());
 
 /// A validated search request.
 struct Search<'a> {
@@ -23,6 +29,15 @@ struct Search<'a> {
     image: &'a str,
     query: &'a str,
     top_k: i64,
+}
+
+/// What an embedding depends on, and the customer it was made for, so none is ever shared.
+#[derive(PartialEq)]
+struct TextQuery {
+    dimension: usize,
+    model: String,
+    query: String,
+    user_id: String,
 }
 
 /// API handler for POST /query; embeds the text or image and searches the caller's vectors.
@@ -77,6 +92,46 @@ pub async fn handler(event: Value) -> Result<Value> {
     })
 }
 
+/// Embeds the request and returns the billed tokens. A text query this customer repeats reuses
+/// its embedding: the model is not called, so nothing is billed.
+async fn embed_query(
+    request: &Search<'_>,
+    user_id: &str,
+    modality: &str,
+) -> Result<(Vec<f32>, Option<u32>)> {
+    let text_query = request.image.is_empty().then(|| TextQuery {
+        dimension: embedding_dimension(),
+        model: embedding_model(),
+        query: request.query.to_owned(),
+        user_id: user_id.to_owned(),
+    });
+    if let Some(text_query) = &text_query {
+        let remembered = REMEMBERED.lock().unwrap();
+        if let Some((_, embedding)) = remembered.iter().find(|(seen, _)| seen == text_query) {
+            return Ok((embedding.clone(), None));
+        }
+    }
+
+    let (mut embeddings, input_tokens) = invoke_embedding_model(
+        embedding_request(request.query, request.image),
+        user_id,
+        &env("ACCOUNTS_TABLE_NAME"),
+        "query",
+        modality,
+    )
+    .await?;
+    let embedding = embeddings.swap_remove(0);
+    if let Some(text_query) = text_query {
+        let mut remembered = REMEMBERED.lock().unwrap();
+        if remembered.len() == MAX_REMEMBERED {
+            remembered.pop_front();
+        }
+        remembered.push_back((text_query, embedding.clone()));
+    }
+
+    Ok((embedding, input_tokens))
+}
+
 /// A match's full text and file. Vectors carry their full chunk text; only legacy vectors, cut
 /// to 500 characters, point at a chunk object that still holds the full text.
 async fn load_chunk(metadata: &Row) -> (Value, Option<Value>) {
@@ -116,14 +171,7 @@ async fn search(request: &Search<'_>, user_id: &str, scope: &str) -> Result<Valu
         (false, true) => "image",
         (false, false) => "mixed",
     };
-    let (mut embeddings, input_tokens) = invoke_embedding_model(
-        embedding_request(request.query, request.image),
-        user_id,
-        &accounts_table_name,
-        "query",
-        modality,
-    )
-    .await?;
+    let (embedding, input_tokens) = embed_query(request, user_id, modality).await?;
     // The embed usage write overlaps the search; both settle before either error is returned.
     let (billed, found) = join(
         record_embed_usage(user_id, &accounts_table_name, input_tokens),
@@ -131,7 +179,7 @@ async fn search(request: &Search<'_>, user_id: &str, scope: &str) -> Result<Valu
             .query_vectors()
             .vector_bucket_name(env("VECTOR_BUCKET_NAME"))
             .index_name(env("VECTOR_INDEX_NAME"))
-            .query_vector(VectorData::Float32(embeddings.swap_remove(0)))
+            .query_vector(VectorData::Float32(embedding))
             .top_k(request.top_k as i32)
             .filter(to_document(&request.filter))
             // Filter by owner before ranking, even on a CLASSIC index
