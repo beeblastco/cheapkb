@@ -453,7 +453,7 @@ export default $config({
       }),
     });
 
-    const uploadFn = new sst.aws.Function("Upload", {
+    const uploadFn = new sst.aws.Function("UploadRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -490,7 +490,7 @@ export default $config({
       },
     });
 
-    const ingestFn = new sst.aws.Function("IngestFn", {
+    const ingestFn = new sst.aws.Function("IngestFnRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -565,8 +565,9 @@ export default $config({
           },
         ],
         transform: {
-          function: (a) => {
+          function: (a, options) => {
             a.name = name("pipeline-rust");
+            options.deleteBeforeReplace = false;
           },
         },
       },
@@ -584,7 +585,7 @@ export default $config({
         },
       },
     );
-    const queryFn = new sst.aws.Function("Query", {
+    const queryFn = new sst.aws.Function("QueryRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -622,7 +623,7 @@ export default $config({
       },
     });
 
-    const adminListFn = new sst.aws.Function("AdminList", {
+    const adminListFn = new sst.aws.Function("AdminListRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -641,7 +642,7 @@ export default $config({
       },
     });
 
-    const adminGetFn = new sst.aws.Function("AdminGet", {
+    const adminGetFn = new sst.aws.Function("AdminGetRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -672,7 +673,7 @@ export default $config({
       },
     });
 
-    const adminReindexFn = new sst.aws.Function("AdminReindex", {
+    const adminReindexFn = new sst.aws.Function("AdminReindexRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -705,7 +706,7 @@ export default $config({
       },
     });
 
-    const adminDeleteFn = new sst.aws.Function("AdminDelete", {
+    const adminDeleteFn = new sst.aws.Function("AdminDeleteRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -748,7 +749,7 @@ export default $config({
       },
     });
 
-    const adminUpdateFn = new sst.aws.Function("AdminUpdate", {
+    const adminUpdateFn = new sst.aws.Function("AdminUpdateRust", {
       ...rustFunction,
       timeout: "60 seconds",
       memory: "128 MB",
@@ -796,7 +797,7 @@ export default $config({
       },
     });
 
-    const tagsListFn = new sst.aws.Function("TagsList", {
+    const tagsListFn = new sst.aws.Function("TagsListRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -815,7 +816,7 @@ export default $config({
       },
     });
 
-    const tagsCreateFn = new sst.aws.Function("TagsCreate", {
+    const tagsCreateFn = new sst.aws.Function("TagsCreateRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -840,7 +841,7 @@ export default $config({
       },
     });
 
-    const tagsUpdateFn = new sst.aws.Function("TagsUpdate", {
+    const tagsUpdateFn = new sst.aws.Function("TagsUpdateRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -859,7 +860,7 @@ export default $config({
       },
     });
 
-    const tagsDeleteFn = new sst.aws.Function("TagsDelete", {
+    const tagsDeleteFn = new sst.aws.Function("TagsDeleteRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -878,7 +879,7 @@ export default $config({
       },
     });
 
-    const billingFn = new sst.aws.Function("Billing", {
+    const billingFn = new sst.aws.Function("BillingRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -901,7 +902,7 @@ export default $config({
       },
     });
 
-    const billingAccountFn = new sst.aws.Function("BillingAccount", {
+    const billingAccountFn = new sst.aws.Function("BillingAccountRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -924,7 +925,7 @@ export default $config({
       },
     });
 
-    const accountResetFn = new sst.aws.Function("AccountReset", {
+    const accountResetFn = new sst.aws.Function("AccountResetRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -968,7 +969,7 @@ export default $config({
       },
     });
 
-    const adminFoldersFn = new sst.aws.Function("AdminFolders", {
+    const adminFoldersFn = new sst.aws.Function("AdminFoldersRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -1012,7 +1013,7 @@ export default $config({
       },
     });
 
-    const mcpKeyFn = new sst.aws.Function("McpKey", {
+    const mcpKeyFn = new sst.aws.Function("McpKeyRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -1035,7 +1036,7 @@ export default $config({
       },
     });
 
-    const sessionFn = new sst.aws.Function("Session", {
+    const sessionFn = new sst.aws.Function("SessionRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -1068,7 +1069,7 @@ export default $config({
     });
 
     // Runs the handler behind each MCP tool in process, so it needs their permissions.
-    const mcpFn = new sst.aws.Function("Mcp", {
+    const mcpFn = new sst.aws.Function("McpRust", {
       ...rustFunction,
       // Matches AdminUpdate: a large retag outlives the 30 s API wait and must finish its cleanup.
       timeout: "60 seconds",
@@ -1138,7 +1139,7 @@ export default $config({
       },
     });
 
-    const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
+    const ingestAdapterFn = new sst.aws.Function("IngestAdapterRust", {
       ...rustFunction,
       timeout: "60 seconds",
       memory: "128 MB",
@@ -1191,7 +1192,7 @@ export default $config({
       },
     });
 
-    const cleanupAdapterFn = new sst.aws.Function("CleanupAdapter", {
+    const cleanupAdapterFn = new sst.aws.Function("CleanupAdapterRust", {
       ...rustFunction,
       timeout: "300 seconds",
       memory: "128 MB",
@@ -1291,8 +1292,9 @@ export default $config({
           },
         ],
         transform: {
-          function: (a) => {
+          function: (a, options) => {
             a.name = name("sweeper-rust");
+            options.deleteBeforeReplace = false;
           },
         },
       },
@@ -1301,7 +1303,7 @@ export default $config({
     // Verifies the session or Shoo token once per token per 5 minutes, so the route
     // Lambdas and requests without a token skip verification entirely.
     const authorizer = api.addAuthorizer({
-      name: "shoo",
+      name: "shooRust",
       lambda: {
         function: {
           ...rustFunction,

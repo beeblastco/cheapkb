@@ -46,10 +46,10 @@ describe("infrastructure hardening", () => {
     // HeadObject and GetObject need s3:GetObject, and return 404 instead of 403
     // for a missing key only with s3:ListBucket.
     for (const name of [
-      "AdminDelete",
-      "AdminGet",
-      "CleanupAdapter",
-      "IngestAdapter",
+      "AdminDeleteRust",
+      "AdminGetRust",
+      "CleanupAdapterRust",
+      "IngestAdapterRust",
     ]) {
       const block = config.slice(
         config.indexOf(`new sst.aws.Function("${name}"`) + 1,
@@ -71,17 +71,17 @@ describe("infrastructure hardening", () => {
     };
     const pipeline = config.slice(
       config.indexOf("pipelineQueue.subscribe("),
-      config.indexOf('new sst.aws.Function("Query"'),
+      config.indexOf('new sst.aws.Function("QueryRust"'),
     );
     expect(pipeline).not.toContain("chunks/*");
     // Retagging touches only META and vectors, so the update function has no storage access.
-    expect(fnBlock('new sst.aws.Function("AdminUpdate"')).not.toContain(
+    expect(fnBlock('new sst.aws.Function("AdminUpdateRust"')).not.toContain(
       "storage.arn",
     );
-    expect(fnBlock('new sst.aws.Function("AdminReindex"')).not.toContain(
+    expect(fnBlock('new sst.aws.Function("AdminReindexRust"')).not.toContain(
       "storage.arn",
     );
-    expect(fnBlock('new sst.aws.Function("Query"')).toContain(
+    expect(fnBlock('new sst.aws.Function("QueryRust"')).toContain(
       "${storage.arn}/chunks/*",
     );
   });
@@ -132,7 +132,7 @@ describe("infrastructure hardening", () => {
       adapter,
     )?.[1];
     const ingest = config.slice(
-      config.indexOf('new sst.aws.Function("IngestAdapter"'),
+      config.indexOf('new sst.aws.Function("IngestAdapterRust"'),
     );
     const timeout = /timeout: "(\d+) seconds"/.exec(ingest)?.[1];
 
