@@ -112,6 +112,45 @@ describe("documents card", () => {
     expect(document.body.textContent).not.toContain("two");
   });
 
+  it("holds unsent files through a network drop and sends each file once", async () => {
+    const sent: string[] = [];
+    const drops: Array<() => void> = [];
+    let down = false;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      if (down) return Promise.reject(new TypeError("Failed to fetch"));
+      if (!url.endsWith("/upload")) return Promise.resolve(new Response("{}"));
+      sent.push(JSON.parse(String(init.body)).filename);
+      return new Promise<Response>((_resolve, reject) => {
+        drops.push(() => reject(new TypeError("Failed to fetch")));
+      });
+    });
+    await drop(["a", "b", "c", "d", "e"].map((name) => entry(`${name}.txt`)));
+    await click("Sync");
+    await settle(() => expect(sent).toHaveLength(3));
+
+    down = true;
+    await act(async () => drops.forEach((fail) => fail()));
+    await settle(() => expect(document.body.textContent).toContain("Waiting2"));
+    expect(sent.toSorted()).toEqual(["a.txt", "b.txt", "c.txt"]);
+
+    // The browser can say it is online before anything gets through.
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(sent).toHaveLength(3);
+
+    down = false;
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await settle(() => expect(sent).toHaveLength(5));
+    expect(sent.toSorted()).toEqual([
+      "a.txt",
+      "b.txt",
+      "c.txt",
+      "d.txt",
+      "e.txt",
+    ]);
+    expect(document.body.textContent).toContain("Syncing2");
+  });
+
   it("keeps a folder created while a refused delete was running", async () => {
     await press("a/", "Delete");
     await click("Delete");
@@ -187,6 +226,14 @@ async function press(path: string, key: string): Promise<void> {
     row!.dispatchEvent(
       new KeyboardEvent("keydown", { bubbles: true, key: key }),
     );
+  });
+}
+
+/** Renders pending updates until the check passes. */
+async function settle(check: () => void): Promise<void> {
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    check();
   });
 }
 
