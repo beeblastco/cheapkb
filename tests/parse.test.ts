@@ -65,12 +65,17 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8"?>
 <w:tr><w:tc><w:tcPr><w:gridSpan w:val="1.5"/></w:tcPr><w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/></w:pPr><w:r><w:t>Odd span</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:sectPr/></w:body></w:document>`;
 
-/** The chunk ids of every embed message sent, in order. */
-function embedChunkIds(): string[] {
+/** The chunk ids each embed message sent carries, in order. */
+function embedChunkIds(): string[][] {
   return sqsMock
     .commandCalls(SendMessageBatchCommand)
     .flatMap((call) => call.args[0].input.Entries ?? [])
-    .map((entry) => JSON.parse(String(entry.MessageBody)).chunkId);
+    .map((entry) => JSON.parse(String(entry.MessageBody)))
+    .map((body) =>
+      (body.chunks ?? [body]).map(
+        (chunk: { chunkId: string }) => chunk.chunkId,
+      ),
+    );
 }
 
 function parseRecord(): ReturnType<typeof sqsEvent> {
@@ -417,14 +422,16 @@ describe("chunking inside the parse invocation", () => {
     vi.unstubAllEnvs();
   });
 
-  it("sends embed messages and no chunk message for one small document", async () => {
+  it("sends one embed message and no chunk message for one small document", async () => {
     s3Mock.on(PutObjectCommand).resolves({ VersionId: "own-text" });
     // 60,000 characters, the most that fit 100 chunks at one token each.
     const result = await pipeline(storeText("hello ".repeat(10_000)));
 
     expect(result.batchItemFailures).toEqual([]);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
-    expect(embedChunkIds()).toHaveLength(17);
+    expect(embedChunkIds()).toEqual([
+      Array.from({ length: 17 }, (_, index) => `chunk_doc-1_${index}`),
+    ]);
     expect(
       s3Mock
         .commandCalls(PutObjectCommand)
@@ -467,11 +474,8 @@ describe("chunking inside the parse invocation", () => {
     expect(embedChunkIds()).toEqual([]);
   });
 
-  it("queues a delayed chunk message when chunking fails after some embeds were sent", async () => {
-    sqsMock
-      .on(SendMessageBatchCommand)
-      .resolvesOnce({})
-      .rejects(new Error("SQS unavailable"));
+  it("queues a delayed chunk message when the embeds cannot be queued", async () => {
+    sqsMock.on(SendMessageBatchCommand).rejects(new Error("SQS unavailable"));
 
     // The third parse delivery is still the chunk stage's first attempt.
     const result = await pipeline(storeText("hello ".repeat(10_000), 3));
@@ -565,7 +569,7 @@ describe("chunking inside the parse invocation", () => {
     const result = await pipeline(storeText("hello ".repeat(1200), 2));
 
     expect(result.batchItemFailures).toEqual([]);
-    expect(embedChunkIds()).toEqual(["chunk_doc-1_1"]);
+    expect(embedChunkIds()).toEqual([["chunk_doc-1_1"]]);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 });

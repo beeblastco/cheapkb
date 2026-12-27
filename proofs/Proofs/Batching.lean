@@ -1,7 +1,7 @@
 /-!
 Batching. Every AWS call with a per-request limit is fed by a `for (i = 0; i < n; i += size)
-slice(i, i + size)` loop, except the ones with a byte limit: Cohere requests and embed
-messages sent again go through `pack` in functions/logic/batching.rs.
+slice(i, i + size)` loop, except the ones with a byte limit: Cohere requests, embed messages and
+SendMessageBatch calls all go through `pack` in functions/logic/batching.rs.
 
 AWS limits assumed (from the service docs): BatchWriteItem 25 items, TransactWriteItems 100,
 SendMessageBatch 10 and 256 KB, GetVectors 100, PutVectors and DeleteVectors 500; Cohere Embed v4 takes
@@ -216,10 +216,11 @@ def anchors : List (String × String) :=
    ("functions/utils.rs", "const VECTOR_DELETE_BATCH: usize = 500;"),
    ("functions/utils.rs", "vector_keys.chunks(VECTOR_DELETE_BATCH)"),
    ("functions/utils.rs", "for batch in chunk_items.chunks(25) {"),
+   ("functions/logic/batching.rs", "const MAX_EMBED_MESSAGE_BYTES: usize = 239 * 1024;"),
    ("functions/logic/batching.rs", "const MAX_QUEUE_BYTES: usize = 240 * 1024;"),
    ("functions/logic/batching.rs", "const MAX_SEND_ITEMS: usize = 10;"),
-   ("functions/chunk/mod.rs", "const SEND_BATCH: usize = 10;"),
-   ("functions/chunk/mod.rs", "stream::iter(messages.chunks(SEND_BATCH))"),
+   ("functions/chunk/mod.rs", "pack_embed_messages(&sizes, wrap(&[]).len())"),
+   ("functions/chunk/mod.rs", "pack_send_batches(&sizes)"),
    ("functions/embed/mod.rs", "pack_send_batches(&sizes)")]
 
 end Proofs.Batching
