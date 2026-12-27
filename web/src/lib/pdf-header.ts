@@ -27,6 +27,22 @@ const PARTICLES = new Set([
   "von",
 ]);
 
+/** Two to five capitalized words with no digits, emails or affiliation words. */
+export function isName(part: string): boolean {
+  const words = part.split(" ");
+
+  return (
+    !NOT_NAMES.test(part) &&
+    !/[\d@()]/.test(part) &&
+    words.length >= 2 &&
+    words.length <= 5 &&
+    words.every(
+      (word) =>
+        PARTICLES.has(word.toLowerCase()) || /^\p{Lu}[\p{L}'’.-]*$/u.test(word),
+    )
+  );
+}
+
 /** Reads a paper's title and authors from its first page's layout: the title is the largest
  * text above "Abstract", the authors the name lines under it. Used when a PDF has no Info. */
 export function readPaperHeader(items: TextItem[]): {
@@ -83,22 +99,6 @@ function joinAccents(text: string): string {
         (letter === "ı" ? "i" : letter) + ACCENTS[accent],
     )
     .normalize("NFC");
-}
-
-/** Two to five capitalized words with no digits, emails or affiliation words. */
-function isName(part: string): boolean {
-  const words = part.split(" ");
-
-  return (
-    !NOT_NAMES.test(part) &&
-    !/[\d@()]/.test(part) &&
-    words.length >= 2 &&
-    words.length <= 5 &&
-    words.every(
-      (word) =>
-        PARTICLES.has(word.toLowerCase()) || /^\p{Lu}[\p{L}'’.-]*$/u.test(word),
-    )
-  );
 }
 
 /** Groups upright text into lines, top first. Superscripts split names and are dropped; small
