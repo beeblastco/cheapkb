@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "2 settings that passed every local check and were rejected by AWS, because CORS headers can't be set as custom headers in CloudFront.",
+  "prompt": "Another site of ours needs to fetch files from the web app's CloudFront domain in the browser. Send `Access-Control-Allow-Origin: *` with everything the web distribution serves, for GET and HEAD. Change sst.config.ts, I'll deploy it."
+}

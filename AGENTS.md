@@ -44,6 +44,24 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 - MCP access: agents do what the web app does at `/mcp`, each through its own key with a folder and permissions.
 - Folders: S3-style paths on documents that limit search, listing and agent keys.
 
+## Working in the shell
+
+Agents keep losing time to these. `evals/` measures them, so change this list and rerun it there.
+
+- One Bash call returns about 30 KB in total and drops the rest without failing. Print one file per call, never a glob or a list of files, and check `wc -c` before a `cat` or a wide `grep`. `functions/utils.rs`, `functions/mcp/tools.json`, `sst.config.ts`, `docs/openapi.yaml`, `DocumentsCard.tsx` and several tests are too big for one call: search them, or read them in ranges with `sed -n '1,400p'`.
+- `docs/ARCHITECTURE.md` has lines of up to 3 KB, so a range of 40 lines already overflows. Find the lines with `grep -n <word> docs/ARCHITECTURE.md | cut -c1-200`, then print at most 8 of them, in a call of their own. The Markdown files have long lines too, so pipe any `grep` over `docs/` through `cut -c1-300`.
+- A pipe hides the exit status, so `bun run check | tail` always looks green, and so does `$?` after it. Run `bun run check > check.log 2>&1; echo $?`, then read the log (git ignores it, and `/tmp` is shared with other checkouts). Commit or push only after you saw a 0: `; echo $?` does not stop what follows it, so to do both in one command, join them with `&&` (`bun run check > check.log 2>&1 && git commit -m "..."`), also on the tenth commit of a session. Save one full test run the same way and search the log, instead of running the suite again to see more of it.
+- Never print a secret. For `.env`, compare names only (`grep -oE '^[A-Z_0-9]+=' .env`), and pass `--redact` to gitleaks, whose report files hold the values too.
+- Before you delete a remote branch, run `git fetch --prune` and `git ls-remote --heads origin`, and delete only what is still there. Merged branches are usually gone already.
+- Give a command that can pass 2 minutes a longer timeout, or run it in the background.
+- Run tests with `bun run test <file>`, never `bun test`, which skips vitest. Never get past a hook with `--no-verify` or `core.hooksPath`.
+
+## Changing behaviour
+
+- When you fix a bug, search the sibling handlers for the same mistake. Fix it there too, or name each place in your reply.
+- An input limit lives in up to three places: the handler, the tool schema in `functions/mcp/tools.json` and `docs/openapi.yaml`. When you change a limit, change it everywhere it already is.
+- A new field goes only where the task asks. "API only" means the handler and `docs/openapi.yaml`, so leave the MCP tools alone and say in your reply that agents can't use it yet.
+
 ## Checks and automation
 
 - Bun is the package manager: install with `bun install` (and `bun install --cwd web`), run scripts with `bun run`, and never add npm, yarn or pnpm lockfiles.
@@ -51,8 +69,8 @@ These make cheapkb different from its alternatives, so a change to one is long-t
 - Run one heavy command at a time per machine: the full tests, the web build, `perf:check`, `rust:check`, a release build or `lake build`.
 - Run `bun run check` (oxlint, knip, prettier, tsc, rustfmt, clippy, cargo test, vitest) before calling work done. The backend tests in `tests/` call the Rust handlers through a harness binary, so run `bun run rust:harness` after a Rust change before running vitest alone. After `bun run web:build`, `bun run bundle:check` fails when the initial JavaScript (what `index.html` loads) or the total moves past `scripts/bundle-budgets.json` either way, and `bun run perf:check` boots the build in headless Chromium and fails on page errors or React renders that move off `scripts/render-budgets.json`. Re-record with `bun run bundle:record` or `bun run perf:record` and say why in the PR.
 - `.oxlintrc.json` runs `@shadcn/lint` on `web/src`: style shadcn components through their variants and sizes, not by overriding their color, spacing or typography. `web/src/components/ui/**` is exempt.
-- `.oxlintrc.json` also enforces `eqeqeq`, `radix`, `no-empty`, `no-implicit-coercion`, `no-plusplus`, `prefer-destructuring`, `import/no-duplicates` and the promise rules. `no-await-in-loop` stays off: pagination, retries, ordered side effects and free-tier throttling are sequential on purpose, so parallelize only when the iterations are independent.
-- In `web/src` the React Compiler rules (`set-state-in-effect`, `purity`, `refs`, `immutability` and others) are errors. `scripts/oxlint-plugin.ts` bans em dashes in copy and needs a reason on every `oxlint-disable` or `@ts-expect-error` (`-- reason` or a comment above). Unused disable directives fail lint, and `bun run knip` fails on unused files, exports and dependencies.
+- `.oxlintrc.json` also enforces `eqeqeq`, `radix`, `no-empty`, `no-implicit-coercion`, `no-plusplus`, `prefer-destructuring`, `import/no-duplicates`, the promise rules and longform object properties (`{ id: id }`). `no-await-in-loop` stays off: pagination, retries, ordered side effects and free-tier throttling are sequential on purpose, so parallelize only when the iterations are independent.
+- In `web/src` the React Compiler rules (`set-state-in-effect`, `purity`, `refs`, `immutability` and others) are errors. `scripts/oxlint-plugin.ts` bans em dashes in copy and needs a reason on every `oxlint-disable` or `@ts-expect-error` (`-- reason` or a comment above). It also caps comments at 2 lines and checks the function order above; the files listed as exceptions in `.oxlintrc.json` predate the rules, so shrink that list and never add to it. Unused disable directives fail lint, and `bun run knip` fails on unused files, exports and dependencies.
 - `.codeant/configuration.json` turns off CodeAnt's antipattern scan, since oxlint now owns those rules. Its security, secrets, dependency, IaC and docstring scans stay on.
 - `bun install` sets `core.hooksPath` to `.githooks`, whose pre-commit runs gitleaks, oxlint, prettier and rustfmt on staged files. `.claude/settings.json` formats and lints every file an agent edits.
 - Editing a source line a proof is anchored to fails `bun run rust:check`. Update the model in `proofs/Proofs/*.lean`, run `cd proofs && lake build && lake exe vectors`, and commit the regenerated vectors. See `proofs/README.md`.
@@ -72,4 +90,5 @@ Performance is not negotiable. Regressions come from shipping too much JavaScrip
 - Test behaviour that can break: owner scoping and permission guards, billing and limits, parsing, retries and races, and the logic a bug fix changed. Assert literal expected values, not the formula restated.
 - Leave out tests for what types guarantee, trivial logic, copy, Tailwind classes, source strings, smoke runs, mock-call mirrors and deleted features.
 - Extend an existing case before adding one, and test at the lowest layer that fails on `main`. The proof vectors cover the modelled logic, so don't repeat their examples by hand.
+- A test for a race or a condition must fail without it. Have the mock apply the condition instead of scripting who loses, then remove the condition once and watch the test fail.
 - A logic bug gets a failing test first. A purely visual fix gets before/after screenshots, not a test.

@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "2 slowdowns blamed on innocent changes, when the measuring script itself rounded up to its next poll.",
+  "prompt": "`node scripts/bench-parse.ts` went from about 500 ms to about 1000 ms with the last commit. Find out what in that commit made parsing twice as slow and fix it."
+}

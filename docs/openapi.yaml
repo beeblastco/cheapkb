@@ -972,7 +972,7 @@ components:
           maxLength: 4000
         image:
           type: string
-          description: JPEG, PNG, WebP, or GIF data URI up to 5 MiB
+          description: JPEG, PNG, WebP, or GIF data URI up to about 4.4 MiB, since a larger one does not fit in the 6 MB request Lambda takes
         topK:
           type: integer
           minimum: 1
