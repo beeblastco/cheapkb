@@ -87,10 +87,15 @@ pub async fn handler(event: Value) -> Result<Value> {
         Some(None) => return Ok(error_response(400, "cursor is not valid")),
         cursor => cursor.flatten(),
     };
-    let since = query["since"].as_str();
-    if since.is_some_and(|since| js::len(since) > 64 || js::parse_date(since).is_none()) {
+    // Rewritten in the stored form, since the times below compare as text.
+    let since = match query["since"].as_str() {
+        Some(since) if js::len(since) > 64 => None,
+        Some(since) => js::parse_date(since).map(js::iso).map(Some),
+        None => Some(None),
+    };
+    let Some(since) = since else {
         return Ok(error_response(400, "since must be an ISO time"));
-    }
+    };
 
     let now = now_ms();
     if let Some(limit) = limit {
@@ -111,7 +116,7 @@ pub async fn handler(event: Value) -> Result<Value> {
         // A refresh also gets the folder counts from the same read, so a poll is one request.
         let changed: Vec<&Row> = documents
             .iter()
-            .filter(|document| uploaded_at(document) >= since)
+            .filter(|document| uploaded_at(document) >= since.as_str())
             .collect();
         return list_response(
             &event,

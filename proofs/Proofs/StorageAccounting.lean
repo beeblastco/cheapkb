@@ -235,7 +235,7 @@ def anchors : List (String × String) :=
    ("functions/utils.rs", "\"sk\": format!(\"STORAGE#delete:{document_id}\"),"),
    ("functions/utils.rs", "update_storage_bytes(user_id, &table_name, -bytes, None, operations, None, None).await"),
    ("functions/admin/delete.rs", "let counted_bytes = match mark_deleting(document_id, None, &scope).await {"),
-   ("functions/admin/delete.rs", "Some(counted_bytes) => counted_bytes,"),
+   ("functions/admin/delete.rs", "let refund = counted_bytes.unwrap_or(0.0);"),
    ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),"),
    ("functions/s3/ingest_adapter.rs", ".update_expression(\"SET countedBytes = :counted\")"),
    ("functions/s3/ingest_adapter.rs", "\"#s = :queued\",\n            json!({ \":counted\""),
