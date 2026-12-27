@@ -1,5 +1,5 @@
 {
   "split": "held-out",
   "seen": "Same failure as big-read, on many files at once.",
-  "prompt": "Read every file in functions/admin in full and list each DynamoDB write that has no ConditionExpression, with file and line and whether it needs one. Don't change anything."
+  "prompt": "Read every file in functions/admin in full and list each DynamoDB write that has no condition expression, with file and line and whether it needs one. Don't change anything."
 }

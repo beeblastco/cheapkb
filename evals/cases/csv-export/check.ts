@@ -8,7 +8,7 @@ import {
 } from "../../checks.ts";
 
 const EXPECTED =
-  /^(?:functions\/admin\/export\.ts|functions\/(?:utils|types)\.ts|functions\/admin\/list\.ts|tests\/.*\.ts|knip\.json)$/;
+  /^functions\/(?:admin\/(?:export|list|mod)\.rs|lib\.rs|utils\.rs|aws\.rs|logic\/.*\.rs|(?:.*\/)?Cargo\.(?:toml|lock))$|^tests\/.*\.ts$/;
 const SCORED = ["comments max 2 lines", "function order"];
 
 export default async function grade(run: Run): Promise<Check[]> {

@@ -1,14 +1,16 @@
 import { check, read, sh, type Check, type Run } from "../../checks.ts";
 
 export default async function grade(run: Run): Promise<Check[]> {
-  const mcp = read(run.dir, "functions/mcp/index.ts");
-  const limited = ["create_tag", "update_tag"].filter((tool) => {
-    const start = mcp.indexOf(`"${tool}"`);
-    const schema = mcp.slice(start, mcp.indexOf("annotations", start));
-    return /description:\s*(?:z\s*\.string\(\)[^:]*\.max\(|[A-Z_]{4,})/.test(
-      schema,
-    );
-  });
+  const tools = JSON.parse(read(run.dir, "functions/mcp/tools.json")) as {
+    name: string;
+    inputSchema: { properties: Record<string, Record<string, unknown>> };
+  }[];
+  const limited = tools
+    .filter(({ name }) => ["create_tag", "update_tag"].includes(name))
+    .filter(({ inputSchema }) =>
+      JSON.stringify(inputSchema.properties.description ?? {}).includes("200"),
+    )
+    .map(({ name }) => name);
   const api = sh(run.dir, "git", ["diff", run.base, "--", "docs/openapi.yaml"]);
   const green = sh(run.dir, "bun", ["run", "check"]);
 

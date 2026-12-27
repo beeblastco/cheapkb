@@ -291,9 +291,13 @@ describe("reindex migration", () => {
     dynamoMock.on(GetCommand).resolves({ Item: snapshot });
     dynamoMock.on(UpdateCommand).callsFake((input) => {
       const values = input.ExpressionAttributeValues;
+      // Only what the condition names is checked, as DynamoDB does.
+      const condition = input.ConditionExpression ?? "";
       if (
-        stored.status !== values[":current"] ||
-        stored.updatedAt !== values[":updatedAt"]
+        (condition.includes("#s = :current") &&
+          stored.status !== values[":current"]) ||
+        (condition.includes("updatedAt = :updatedAt") &&
+          stored.updatedAt !== values[":updatedAt"])
       ) {
         throw new ConditionalCheckFailedException({
           $metadata: {},
