@@ -47,6 +47,14 @@
         "folder": {
           "description": "Only this folder and its subfolders, e.g. \"projects/acme\"",
           "type": "string"
+        },
+        "limit": {
+          "description": "Return one page of 1 to 1000, newest first; more remain while cursor is not null",
+          "type": "integer"
+        },
+        "cursor": {
+          "description": "The previous page's cursor; needs limit",
+          "type": "string"
         }
       }
     },
@@ -58,7 +66,7 @@
   {
     "name": "get_document",
     "title": "Get document",
-    "description": "Get one cheapkb document's metadata and the status of its chunks.",
+    "description": "Get one cheapkb document's metadata, status and chunk count.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -66,6 +74,10 @@
         "documentId": {
           "type": "string",
           "description": "Document id"
+        },
+        "includeChunks": {
+          "description": "Also list every chunk",
+          "type": "boolean"
         }
       },
       "required": ["documentId"]

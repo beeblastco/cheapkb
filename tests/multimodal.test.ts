@@ -592,11 +592,16 @@ describe("multimodal pipeline", () => {
     });
     let metadataReads = 0;
     dynamoMock.on(GetCommand).callsFake((input) => {
-      if (input.Key?.sk !== "META") return {};
+      // The chunk row still exists, so only the document says it is going.
+      if (input.Key?.sk !== "META") return { Item: { ...input.Key } };
       metadataReads += 1;
-      console.log("READ", metadataReads);
       // The delete lands between loading the chunk and marking it embedded.
-      return metadataReads === 1 ? { Item: { userId: "user-1" } } : {};
+      return {
+        Item: {
+          userId: "user-1",
+          status: metadataReads === 1 ? "EMBEDDING" : "DELETING",
+        },
+      };
     });
 
     const result = await embed(
