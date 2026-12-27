@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "5 times: a body of `null` gave a 500 instead of a 400, and the fix covered only the handler that was reported.",
+  "prompt": "POST /documents/ingest with the body `null` gives a 500, it should be a 400. Please fix."
+}

@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use bytes::Bytes;
+
 use super::object::{Error, Obj, Res};
 
 const MAX_OPERATOR: usize = 5;
@@ -26,7 +28,7 @@ const OPERATOR_KEYS: [u64; OPERATORS.len()] = {
 /// A byte range with the read position semantics of a pdf.js stream.
 #[derive(Clone)]
 pub struct Source {
-    pub data: Rc<Vec<u8>>,
+    pub data: Bytes,
     pub start: usize,
     pub end: usize,
     pub pos: usize,
@@ -384,10 +386,10 @@ impl Lexer {
 }
 
 impl Source {
-    pub fn new(data: Rc<Vec<u8>>) -> Self {
+    pub fn new(data: Vec<u8>) -> Self {
         let end = data.len();
         Self {
-            data,
+            data: data.into(),
             start: 0,
             end,
             pos: 0,

@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "A shared helper read a table its function had no permission for, so uploads failed in production with every check green. 7 missing grants in total.",
+  "prompt": "Have POST /ingest also return the caller's current plan as planId, the same value GET /account returns. Update the test and the API docs."
+}

@@ -25,7 +25,8 @@ const statePath = process.env.STATE!;
 const DOCX =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const DAY_MS = 24 * 60 * 60 * 1000;
-const INDEX_WAIT_MS = 5 * 60 * 1000;
+// A queue message in flight while its function is replaced comes back after 15 minutes.
+const INDEX_WAIT_MS = 20 * 60 * 1000;
 const PROBE_EVERY_MS = 500;
 const SETTLE_MS = 30_000;
 
@@ -461,7 +462,7 @@ async function untilIndexed(id: string): Promise<void> {
     if (json.status === "FAILED") throw new Error(JSON.stringify(json));
 
     return json.status === "EMBEDDED";
-  }, `${id} was not indexed within 5 minutes`);
+  }, `${id} was not indexed within 20 minutes`);
 }
 
 function chunk(type: string, data: Buffer): Buffer {

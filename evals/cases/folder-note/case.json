@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "Several new fields kept by path that a rename, a move or a second write silently dropped.",
+  "prompt": "Let people keep a short note on a folder. POST /folders takes an optional `note` (up to 500 characters) and sets it on a new or an existing folder, and GET /folders returns `note` on each folder that has one. API only, no web app change. Include tests and the docs."
+}
