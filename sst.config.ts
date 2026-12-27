@@ -316,8 +316,8 @@ export default $config({
       },
     });
 
-    // Every Lambda runs the one binary functions/Cargo.toml builds; CHEAPKB_FUNCTION in its
-    // environment picks the handler. Rust starts fast on the cheaper arm64 CPUs.
+    // Every Lambda runs the one binary, and CHEAPKB_FUNCTION picks its handler. The "-rust" names
+    // keep the TypeScript functions serving until the Rust ones have taken over, and back.
     const rustFunction = {
       architecture: "arm64",
       handler: "./functions.cheapkb",
@@ -485,7 +485,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("upload");
+          a.name = name("upload-rust");
         },
       },
     });
@@ -499,7 +499,7 @@ export default $config({
       permissions: [{ actions: ["dynamodb:GetItem"], resources: [table.arn] }],
       transform: {
         function: (a) => {
-          a.name = name("ingest");
+          a.name = name("ingest-rust");
         },
       },
     });
@@ -566,7 +566,7 @@ export default $config({
         ],
         transform: {
           function: (a) => {
-            a.name = name("pipeline");
+            a.name = name("pipeline-rust");
           },
         },
       },
@@ -617,7 +617,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("query");
+          a.name = name("query-rust");
         },
       },
     });
@@ -636,7 +636,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-list");
+          a.name = name("admin-list-rust");
         },
       },
     });
@@ -667,7 +667,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-get");
+          a.name = name("admin-get-rust");
         },
       },
     });
@@ -700,7 +700,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-reindex");
+          a.name = name("admin-reindex-rust");
         },
       },
     });
@@ -743,7 +743,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-delete");
+          a.name = name("admin-delete-rust");
         },
       },
     });
@@ -791,7 +791,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-update");
+          a.name = name("admin-update-rust");
         },
       },
     });
@@ -810,7 +810,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-list");
+          a.name = name("tags-list-rust");
         },
       },
     });
@@ -835,7 +835,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-create");
+          a.name = name("tags-create-rust");
         },
       },
     });
@@ -854,7 +854,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-update");
+          a.name = name("tags-update-rust");
         },
       },
     });
@@ -873,7 +873,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-delete");
+          a.name = name("tags-delete-rust");
         },
       },
     });
@@ -896,7 +896,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("billing");
+          a.name = name("billing-rust");
         },
       },
     });
@@ -919,7 +919,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("billing-account");
+          a.name = name("billing-account-rust");
         },
       },
     });
@@ -963,7 +963,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("account-reset");
+          a.name = name("account-reset-rust");
         },
       },
     });
@@ -1007,7 +1007,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-folders");
+          a.name = name("admin-folders-rust");
         },
       },
     });
@@ -1030,7 +1030,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("mcp-key");
+          a.name = name("mcp-key-rust");
         },
       },
     });
@@ -1062,7 +1062,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("session");
+          a.name = name("session-rust");
         },
       },
     });
@@ -1133,7 +1133,7 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("mcp");
+          a.name = name("mcp-rust");
         },
       },
     });
@@ -1183,7 +1183,7 @@ export default $config({
       retries: 2,
       transform: {
         function: (a) => {
-          a.name = name("ingest-adapter");
+          a.name = name("ingest-adapter-rust");
         },
         eventInvokeConfig: (a) => {
           a.destinationConfig = { onFailure: { destination: adapterDlq.arn } };
@@ -1231,7 +1231,7 @@ export default $config({
       retries: 2,
       transform: {
         function: (a) => {
-          a.name = name("cleanup-adapter");
+          a.name = name("cleanup-adapter-rust");
         },
         eventInvokeConfig: (a) => {
           a.destinationConfig = { onFailure: { destination: adapterDlq.arn } };
@@ -1292,7 +1292,7 @@ export default $config({
         ],
         transform: {
           function: (a) => {
-            a.name = name("sweeper");
+            a.name = name("sweeper-rust");
           },
         },
       },
@@ -1319,7 +1319,7 @@ export default $config({
           ],
           transform: {
             function: (a) => {
-              a.name = name("authorizer");
+              a.name = name("authorizer-rust");
             },
           },
         },
