@@ -76,11 +76,11 @@ export function TagPicker({
   const shortcutHintId = useId();
   const anchor = useComboboxAnchor();
 
-  // Async reconciliation must read the selection as it is when the request
-  // settles, not as it was when the request started.
-  const valueRef = useRef(value);
+  // A request can settle after the popup closed, so it reads the selection and
+  // the handler of that moment, not those from when it started.
+  const latest = useRef({ onChange: onChange, value: value });
   useLayoutEffect(() => {
-    valueRef.current = value;
+    latest.current = { onChange: onChange, value: value };
   });
 
   const shown = expanded ? value : value.slice(0, VISIBLE_TAGS);
@@ -88,21 +88,28 @@ export function TagPicker({
   const query = inputValue.trim();
   const lowerQuery = query.toLowerCase();
 
+  // A document can carry a tag that is no longer in the tag list. It is listed
+  // too, or there would be no row to unselect it with.
   const matches = useMemo(() => {
-    const found = tags.filter(
+    const unlisted = dedupe([...pinned, ...value]).filter(
+      (name) => !hasTag(tags, name),
+    );
+    const found = [
+      ...tags,
+      ...unlisted.map((name) => ({ color: colorOf(name), name: name })),
+    ].filter(
       (tag) => !lowerQuery || tag.name.toLowerCase().includes(lowerQuery),
     );
+    const isPinned = (tag: Tag): boolean =>
+      pinned.some((name) => isSameTag(name, tag.name));
 
     return [
-      ...found.filter((tag) => pinned.includes(tag.name)),
-      ...found.filter((tag) => !pinned.includes(tag.name)),
+      ...found.filter((tag) => isPinned(tag)),
+      ...found.filter((tag) => !isPinned(tag)),
     ];
-  }, [tags, lowerQuery, pinned]);
+  }, [colorOf, lowerQuery, pinned, tags, value]);
 
-  const hasExactMatch = tags.some(
-    (tag) => tag.name.toLowerCase() === lowerQuery,
-  );
-  const canCreate = query.length > 0 && !hasExactMatch;
+  const canCreate = query.length > 0 && !hasTag(tags, query);
 
   // Root needs the same list we render, in the same order, to drive keyboard
   // highlighting. Filtering is ours, so `filter` is disabled below.
@@ -133,12 +140,14 @@ export function TagPicker({
       .then((saved) => {
         // The server owns canonical casing.
         if (saved.name !== name) {
-          onChange(replaceTag(valueRef.current, name, saved.name));
+          latest.current.onChange(
+            replaceTag(latest.current.value, name, saved.name),
+          );
         }
         return saved;
       })
       .catch(() => {
-        onChange(withoutTag(valueRef.current, name));
+        latest.current.onChange(withoutTag(latest.current.value, name));
       });
   }
 
@@ -157,8 +166,9 @@ export function TagPicker({
     } finally {
       setDeleting(false);
     }
-    setPendingDelete(null);
-    onChange(withoutTag(valueRef.current, tag.name));
+    // Another tag's confirm may have opened meanwhile; it stays.
+    setPendingDelete((current) => (current === tag ? null : current));
+    latest.current.onChange(withoutTag(latest.current.value, tag.name));
   }
 
   /** Keyboard shortcuts on the highlighted tag: Ctrl+K recolors it and
@@ -183,6 +193,7 @@ export function TagPicker({
         disabled={disabled}
         filter={null}
         inputValue={inputValue}
+        isItemEqualToValue={isSameTag}
         // While the color panel is up its swatches are the only targets, so the
         // tag list is withdrawn from keyboard navigation.
         items={recoloring ? [] : items}
@@ -272,6 +283,7 @@ export function TagPicker({
                     colorOf={colorOf}
                     disabled={disabled}
                     highlighted={highlighted === tag.name}
+                    inTagList={hasTag(tags, tag.name)}
                     key={tag.name}
                     onRecolor={setRecoloring}
                     onRequestDelete={(target) => {
@@ -346,6 +358,7 @@ function TagRow({
   colorOf,
   disabled,
   highlighted,
+  inTagList,
   onRecolor,
   onRequestDelete,
   selected,
@@ -354,6 +367,7 @@ function TagRow({
   colorOf: (name: string) => TagColor;
   disabled?: boolean;
   highlighted: boolean;
+  inTagList: boolean;
   onRecolor: (tag: Tag) => void;
   onRequestDelete: (tag: Tag) => void;
   selected: boolean;
@@ -369,34 +383,36 @@ function TagRow({
       <span className="min-w-0 flex-1 truncate">{tag.name}</span>
 
       {/* The row itself selects the tag, so the action buttons have to keep
-          their clicks from reaching it. */}
-      <div
-        className={cn(
-          "-my-1 flex items-center pointer-coarse:visible",
-          highlighted ? "visible" : "invisible",
-        )}
-        onClick={(event) => event.stopPropagation()}
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        <Button
-          aria-label={`Change color of ${tag.name}`}
-          disabled={disabled}
-          onClick={() => onRecolor(tag)}
-          size="icon-xs"
-          variant="ghost"
+          their clicks from reaching it. A tag outside the list has none. */}
+      {inTagList ? (
+        <div
+          className={cn(
+            "-my-1 flex items-center pointer-coarse:visible",
+            highlighted ? "visible" : "invisible",
+          )}
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
         >
-          <Palette />
-        </Button>
-        <Button
-          aria-label={`Delete tag ${tag.name}`}
-          disabled={disabled}
-          onClick={() => onRequestDelete(tag)}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Trash2 />
-        </Button>
-      </div>
+          <Button
+            aria-label={`Change color of ${tag.name}`}
+            disabled={disabled}
+            onClick={() => onRecolor(tag)}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Palette />
+          </Button>
+          <Button
+            aria-label={`Delete tag ${tag.name}`}
+            disabled={disabled}
+            onClick={() => onRequestDelete(tag)}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      ) : null}
       {selected ? <Check className="text-muted-foreground" /> : null}
     </ComboboxItem>
   );
@@ -451,23 +467,28 @@ function ColorPanel({
 function dedupe(names: string[]): string[] {
   const next: string[] = [];
   for (const name of names) {
-    if (
-      !next.some((existing) => existing.toLowerCase() === name.toLowerCase())
-    ) {
-      next.push(name);
-    }
+    if (!next.some((existing) => isSameTag(existing, name))) next.push(name);
   }
   return next;
+}
+
+function hasTag(tags: Tag[], name: string): boolean {
+  return tags.some((tag) => isSameTag(tag.name, name));
+}
+
+/** The server treats tags that differ only in case as one. */
+function isSameTag(first: string, second: string): boolean {
+  return first.toLowerCase() === second.toLowerCase();
 }
 
 function replaceTag(names: string[], from: string, to: string): string[] {
   return dedupe(
     names.map((name) => {
-      return name.toLowerCase() === from.toLowerCase() ? to : name;
+      return isSameTag(name, from) ? to : name;
     }),
   );
 }
 
 function withoutTag(names: string[], name: string): string[] {
-  return names.filter((entry) => entry.toLowerCase() !== name.toLowerCase());
+  return names.filter((entry) => !isSameTag(entry, name));
 }

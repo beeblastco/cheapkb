@@ -3,8 +3,8 @@ use crate::{
     chunk,
     pipeline::{message_id, receive_count},
     utils::{
-        decode_text, env, env_int, matches_image_signature, now_ms, record_stage_error,
-        set_document_status, start_stage,
+        decode_text, delete_s3_prefix, env, env_int, get_document, matches_image_signature, now_ms,
+        record_stage_error, set_document_status, start_stage,
     },
 };
 use anyhow::Result;
@@ -60,6 +60,10 @@ pub async fn handler(records: &[Value], is_only_record: bool) -> Vec<String> {
         };
         if condition_failure(&error).is_some() {
             println!("[parse] Document {document_id} was deleted or already indexed, dropping");
+            if let Err(error) = delete_leftover_text(document_id).await {
+                eprintln!("[parse] Could not remove leftover text of {document_id}: {error:#}");
+                failures.push(message_id(record));
+            }
             continue;
         }
         let is_content_error = error.is::<ContentError>();
@@ -83,6 +87,23 @@ pub async fn handler(records: &[Value], is_only_record: bool) -> Vec<String> {
     }
 
     failures
+}
+
+/// Deletes the parsed text of a document that was deleted while it was parsed, since the
+/// delete may have cleared S3 before the text was written. A live document keeps its text.
+async fn delete_leftover_text(document_id: &str) -> Result<()> {
+    let document = get_document(document_id, &env("TABLE_NAME"), true).await?;
+    if document.is_some_and(|document| document.get("status") != Some(&"DELETING".into())) {
+        return Ok(());
+    }
+
+    delete_s3_prefix(
+        &format!("parsed/{document_id}/"),
+        &env("STORAGE_BUCKET_NAME"),
+    )
+    .await?;
+
+    Ok(())
 }
 
 /// Marks the document PARSED, then chunks it here when given the record to run the chunk
@@ -182,11 +203,11 @@ async fn parse_document(
     let max_tokens = env_int("CHUNK_MAX_TOKENS", 700);
     let max_length = (max_chunks * max_tokens * MAX_CHARS_PER_TOKEN) as usize;
     let pages = match mime_type {
-        "application/pdf" => pdf::extract_pages(&bytes, max_length)?,
+        "application/pdf" => pdf::extract_pages(bytes, max_length)?,
         DOCX_MIME_TYPE => vec![whole_page(docx::to_markdown(&bytes)?)],
         "text/markdown" | "text/plain" | "text/html" => vec![whole_page(decode_text(&bytes))],
         // Documents stored before the MIME allow-list may be PDFs under another type.
-        _ => pdf::extract_pages(&bytes, max_length)
+        _ => pdf::extract_pages(bytes.clone(), max_length)
             .unwrap_or_else(|_| vec![whole_page(decode_text(&bytes))]),
     };
 
