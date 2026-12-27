@@ -36,6 +36,11 @@ const move = rustHandler("move");
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
 const sqsMock = mockClient(SQSClient);
+const SOURCES: Record<string, string> = {
+  "DOC#doc-1": "raw/doc-1/a.pdf",
+  "DOC#doc-2": "raw/doc-2/b.pdf",
+  "DOC#doc-3": "raw/doc-3/c.pdf",
+};
 const DOC_2 = { pk: "DOC#doc-2", sk: "META" };
 const { requestContext } = apiEvent();
 
@@ -393,7 +398,13 @@ describe("DELETE /folders", () => {
     s3Mock.reset();
     dynamoMock.on(GetCommand).resolves({});
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
-    dynamoMock.on(UpdateCommand).resolves({});
+    // Marking returns the row it replaced.
+    dynamoMock.on(UpdateCommand).callsFake((input) => ({
+      Attributes: {
+        pk: input.Key.pk,
+        sourceKey: SOURCES[input.Key.pk],
+      },
+    }));
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(BatchGetCommand).resolves({
       Responses: {
@@ -465,6 +476,52 @@ describe("DELETE /folders", () => {
         .map((call) => call.args[0].input.Key)
         .sort(),
     ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
+  });
+
+  it("refunds the documents it marked in one write, but not one another delete marked first", async () => {
+    const account = {
+      pk: "ACCOUNT#owner",
+      sk: "PROFILE",
+      storageBytes: 5000,
+      storageCostUpdatedAt: new Date().toISOString(),
+    };
+    dynamoMock
+      .on(GetCommand, { TableName: "accounts" })
+      .resolves({ Item: account });
+    const bytes: Record<string, number> = { "doc-1": 1234, "doc-2": 50 };
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      const id = input.Key.pk.slice(4);
+      const status = id === "doc-3" ? "DELETING" : "EMBEDDED";
+      return {
+        Attributes: {
+          pk: input.Key.pk,
+          status: status,
+          countedBytes: bytes[id] ?? 700,
+          sourceKey: `raw/${id}/f`,
+        },
+      };
+    });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+
+    const response = await folders(
+      apiEvent({
+        queryStringParameters: { path: "Old" },
+        requestContext: {
+          ...requestContext,
+          http: { ...requestContext.http, method: "DELETE" },
+        },
+      }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const writes = dynamoMock.commandCalls(TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    const [storage, ...operations] = writes[0].args[0].input.TransactItems!;
+    expect(storage.Update!.ExpressionAttributeValues![":nextBytes"]).toBe(3716);
+    expect(operations.map((write) => write.Put!.Item!.sk)).toEqual([
+      "STORAGE#delete:doc-1",
+      "STORAGE#delete:doc-2",
+    ]);
   });
 
   it("still deletes a finished document's missing file, so its delete marker starts the cleanup", async () => {

@@ -287,7 +287,10 @@ describe("query handler usage", () => {
       throw new Error("search unavailable");
     });
 
-    const response = await queryHandler(jsonApiEvent({ query: "hello" }));
+    // A query no other test sends, since a repeat is not embedded or billed again.
+    const response = await queryHandler(
+      jsonApiEvent({ query: "billed while searching" }),
+    );
     consoleError.mockRestore();
 
     expect(response.statusCode).toBe(500);
@@ -299,5 +302,47 @@ describe("query handler usage", () => {
         call.args[0].input.UpdateExpression?.includes("queryOps"),
       ),
     ).toBe(false);
+  });
+
+  it("embeds a repeated text query once per customer and bills it once", async () => {
+    dynamoMock.on(UpdateCommand).resolves({});
+    const search = (userId: string, filters?: object) => {
+      const event = jsonApiEvent({ query: "repeated", filters: filters });
+      return queryHandler({
+        ...event,
+        requestContext: {
+          ...event.requestContext,
+          authorizer: { lambda: { userId: userId } },
+        },
+      });
+    };
+    const embedded = (): unknown[] =>
+      bedrockMock
+        .commandCalls(InvokeModelCommand)
+        .map((call) => JSON.parse(String(call.args[0].input.requestMetadata)))
+        .map((metadata) => metadata.cheapkbUserId);
+
+    expect((await search("first")).statusCode).toBe(200);
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.7, 0.8, 0.9]], 11));
+    expect((await search("first", { year: 2026 })).statusCode).toBe(200);
+    expect(embedded()).toEqual(["first"]);
+    expect((await search("second")).statusCode).toBe(200);
+    expect(embedded()).toEqual(["first", "second"]);
+
+    const vectors = vectorsMock
+      .commandCalls(QueryVectorsCommand)
+      .map((call) => call.args[0].input.queryVector?.float32);
+    expect(vectors).toEqual([
+      [0.1, 0.2, 0.3],
+      [0.1, 0.2, 0.3],
+      [0.7, 0.8, 0.9],
+    ]);
+    const usage = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => String(call.args[0].input.UpdateExpression));
+    expect(usage.filter((write) => write.includes("embedTokens"))).toHaveLength(
+      2,
+    );
+    expect(usage.filter((write) => write.includes("queryOps"))).toHaveLength(3);
   });
 });
