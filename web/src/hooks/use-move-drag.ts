@@ -143,22 +143,24 @@ export function useMoveDrag<Payload>(
 
       function up(): void {
         dropped = over;
-        if (active) {
-          // The release would otherwise click the row or folder under it; a later click is real.
-          window.addEventListener("click", swallowClick, { capture: true });
-          window.setTimeout(
-            () =>
-              window.removeEventListener("click", swallowClick, {
-                capture: true,
-              }),
-            0,
-          );
-        }
+        if (active) swallowReleaseClick();
         stop();
       }
 
       function key(keyEvent: KeyboardEvent): void {
-        if (keyEvent.key === "Escape") stop();
+        if (keyEvent.key !== "Escape") return;
+        // The button is still down, so its release must not click what is under it.
+        if (active) {
+          window.addEventListener("pointerup", release);
+          window.addEventListener("pointercancel", release);
+        }
+        stop();
+      }
+
+      function release(releaseEvent: PointerEvent): void {
+        window.removeEventListener("pointerup", release);
+        window.removeEventListener("pointercancel", release);
+        if (releaseEvent.type === "pointerup") swallowReleaseClick();
       }
 
       function stop(): void {
@@ -190,4 +192,16 @@ export function useMoveDrag<Payload>(
 function swallowClick(event: MouseEvent): void {
   event.preventDefault();
   event.stopPropagation();
+}
+
+// The release would otherwise click the row or folder under it; a later click is real.
+function swallowReleaseClick(): void {
+  window.addEventListener("click", swallowClick, { capture: true });
+  window.setTimeout(
+    () =>
+      window.removeEventListener("click", swallowClick, {
+        capture: true,
+      }),
+    0,
+  );
 }

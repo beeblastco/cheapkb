@@ -13,13 +13,17 @@ vi.mock("../web/node_modules/pdfjs-dist", () => ({ GlobalWorkerOptions: {} }));
 vi.mock("../web/src/lib/pdf-open", () => ({ openPdf: async () => pdf }));
 
 describe("PDF preview", () => {
+  let drawing: { cancel: () => void; promise: Promise<void> };
   let draws: number;
   let finishReading: () => void;
+  let images: number;
   let report: (entries: { isIntersecting: boolean }[]) => void;
   let root: ReturnType<typeof createRoot>;
 
   beforeEach(async () => {
+    drawing = { cancel: () => {}, promise: Promise.resolve() };
     draws = 0;
+    images = 0;
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal(
       "IntersectionObserver",
@@ -35,10 +39,14 @@ describe("PDF preview", () => {
       new Promise((resolve) => {
         finishReading = () =>
           resolve({
+            cleanup: () => {
+              images = 0;
+            },
             getViewport: () => ({ height: 200, width: 100 }),
             render: () => {
               draws += 1;
-              return { cancel: () => {}, promise: Promise.resolve() };
+              images += 1;
+              return drawing;
             },
           });
       });
@@ -72,6 +80,28 @@ describe("PDF preview", () => {
 
     expect(draws).toBe(1);
     expect(document.querySelector("canvas")!.width).toBe(100);
+  });
+
+  it("keeps no decoded images of a page once drawn", async () => {
+    report([{ isIntersecting: true }]);
+    await act(async () => finishReading());
+
+    expect(draws).toBe(1);
+    expect(images).toBe(0);
+  });
+
+  it("keeps no decoded images of a page scrolled past mid-draw", async () => {
+    const { promise, reject } = Promise.withResolvers<void>();
+    drawing = {
+      cancel: () => reject(new Error("cancelled")),
+      promise: promise,
+    };
+    report([{ isIntersecting: true }]);
+    await act(async () => finishReading());
+    expect(images).toBe(1);
+    await act(async () => report([{ isIntersecting: false }]));
+
+    expect(images).toBe(0);
   });
 
   it("draws nothing for a page scrolled past before it was read", async () => {
