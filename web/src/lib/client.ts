@@ -984,7 +984,7 @@ function parseMetadata(
   const title = text.match(/(?:title|subject)\s*[:-]\s*(.+)/i)?.[1];
   const author =
     text.match(/(?:author|authors)\s*[:-]\s*(.+)/i)?.[1] ??
-    text.match(/(?:^|\n)\s*by\s+([^\n]{2,80})(?:\n|$)/i)?.[1];
+    text.match(/(?:^|\n)[^\S\n]*by\s+([^\n]{2,80})(?:\n|$)/i)?.[1];
   const year = text.match(/(?:^|\D)(19\d{2}|20\d{2})(?:\D|$)/)?.[1];
 
   return {
