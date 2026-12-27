@@ -41,6 +41,9 @@ export default $config({
     const storageBucketName = name("storage");
     const storageOrigin = `https://${storageBucketName}.s3.${REGION}.amazonaws.com`;
     const vectorIndexName = STAGE === PROD_STAGE ? "default" : STAGE;
+    // Named here because the upload paths that call this adapter are created before it.
+    const ingestAdapterName = name("ingest-adapter");
+    const ingestAdapterArn = `arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${ingestAdapterName}`;
     const vectorIndexArn = `arn:aws:s3vectors:${REGION}:${ACCOUNT_ID}:bucket/${vectorBucketName}/index/${vectorIndexName}`;
     const embeddingModelId =
       process.env.BEDROCK_EMBEDDING_MODEL ?? "us.cohere.embed-v4:0";
@@ -496,9 +499,25 @@ export default $config({
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
-      description: "Report a document's ingest status",
-      environment: { ...baseEnv, CHEAPKB_FUNCTION: "ingest" },
-      permissions: [{ actions: ["dynamodb:GetItem"], resources: [table.arn] }],
+      description:
+        "Report a document's ingest status and start its first upload early",
+      environment: {
+        ...baseEnv,
+        CHEAPKB_FUNCTION: "ingest",
+        INGEST_ADAPTER_NAME: ingestAdapterName,
+      },
+      permissions: [
+        { actions: ["dynamodb:GetItem"], resources: [table.arn] },
+        // HeadObject reads the landed file's size and version.
+        {
+          actions: ["s3:GetObject"],
+          resources: [pulumi.interpolate`${storage.arn}/raw/*`],
+        },
+        {
+          actions: ["lambda:InvokeFunction"],
+          resources: [ingestAdapterArn],
+        },
+      ],
       transform: {
         function: (a) => {
           a.name = name("ingest-rust");
@@ -1092,7 +1111,11 @@ export default $config({
       timeout: "60 seconds",
       memory: "128 MB",
       description: "Stateless MCP 2026-07-28 server for agents",
-      environment: { ...embedEnv, CHEAPKB_FUNCTION: "mcp" },
+      environment: {
+        ...embedEnv,
+        CHEAPKB_FUNCTION: "mcp",
+        INGEST_ADAPTER_NAME: ingestAdapterName,
+      },
       permissions: [
         // delete_document removes every object and version under the document, as AdminDelete does.
         {
@@ -1147,6 +1170,11 @@ export default $config({
           resources: [vectorIndexArn],
         },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
+        // add_document starts its first upload without waiting for the S3 event.
+        {
+          actions: ["lambda:InvokeFunction"],
+          resources: [ingestAdapterArn],
+        },
         embeddingInvocationPermission,
       ],
       transform: {
@@ -1203,7 +1231,7 @@ export default $config({
       retries: 2,
       transform: {
         function: (a) => {
-          a.name = name("ingest-adapter");
+          a.name = ingestAdapterName;
         },
         eventInvokeConfig: (a) => {
           a.destinationConfig = { onFailure: { destination: adapterDlq.arn } };

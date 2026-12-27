@@ -439,7 +439,7 @@ describe("frontend", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("uploads through the constrained POST form and leaves ingestion to S3", async () => {
+    it("uploads through the constrained POST form, and succeeds when the early start fails", async () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(
@@ -450,7 +450,8 @@ describe("frontend", () => {
             uploadFields: { key: "raw/doc-1/file.txt" },
           }),
         )
-        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"));
       globalThis.fetch = fetchMock as unknown as typeof fetch;
       const file = new window.File(["hello"], "file.txt", {
         type: "text/plain",
@@ -477,7 +478,12 @@ describe("frontend", () => {
         "https://storage.example.com",
         expect.objectContaining({ method: "POST", body: expect.any(FormData) }),
       );
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        3,
+        `${API_URL}/ingest`,
+        expect.objectContaining({ body: '{"documentId":"doc-1"}' }),
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
     it("deletes the document record when storage rejects the upload", async () => {
@@ -938,14 +944,16 @@ describe("frontend", () => {
   });
 
   describe("document polling", () => {
-    it("polls one at a time every 3 seconds, and every 15 after 2 quiet minutes", async () => {
+    it("polls one at a time, first after 1 second, then every 3, and every 15 after 2 quiet minutes", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
       // jsdom's page is hidden and its window keeps real timers; either would stop the poll.
       Object.defineProperty(document, "hidden", { value: false });
       Object.assign(window, {
         clearInterval: clearInterval,
+        clearTimeout: clearTimeout,
         setInterval: setInterval,
+        setTimeout: setTimeout,
       });
       localStorage.setItem(
         "cheapkb_session",
@@ -1000,10 +1008,10 @@ describe("frontend", () => {
         expect(documentRequests).toBe(1);
 
         status = "PARSING";
-        // Polls start 7, 13 and 19 seconds in; the ticks between them are skipped.
+        // Polls start 5, 10 and 16 seconds in; the ticks between them are skipped.
         await wait(7);
         expect(document.body.textContent).toBe("PARSING");
-        expect(documentRequests).toBe(2);
+        expect(documentRequests).toBe(3);
         await wait(8);
         expect(documentRequests).toBe(4);
 
@@ -1018,7 +1026,7 @@ describe("frontend", () => {
         };
         responseMs = 0;
         status = "CHUNKING";
-        await wait(6);
+        await wait(3);
         expect(document.body.textContent).toBe("CHUNKING");
         expect(await requestsIn(120)).toBe(40);
         expect(await requestsIn(120)).toBe(8);

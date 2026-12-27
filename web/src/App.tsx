@@ -39,6 +39,8 @@ const NOTICE_MS = 6000;
 const PAGE_SIZE = 100;
 const MAX_DOCUMENTS = 1000;
 const POLL_MS = 3000;
+// A small file is indexed within about two seconds of its upload, so the first polls come sooner.
+const FIRST_POLLS_MS = [1000, 2000];
 // After QUIET_MS without a change, only every fifth tick polls, so every 15 seconds.
 const QUIET_MS = 120_000;
 const QUIET_TICKS = 5;
@@ -378,7 +380,11 @@ export default function App(): React.JSX.Element {
       });
     }
     const timer = window.setInterval(poll, POLL_MS);
-    return () => window.clearInterval(timer);
+    const first = FIRST_POLLS_MS.map((ms) => window.setTimeout(poll, ms));
+    return () => {
+      window.clearInterval(timer);
+      for (const id of first) window.clearTimeout(id);
+    };
   }, [hasInflight, loadDocuments]);
 
   // Storage is counted after S3 receives the file, so usage reloads once processing settles.
