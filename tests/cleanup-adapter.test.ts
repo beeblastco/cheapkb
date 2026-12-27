@@ -18,8 +18,10 @@ import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { handler } from "../functions/s3/cleanup-adapter";
 import { s3Event } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("cleanup-adapter");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -130,6 +132,12 @@ describe("S3 cleanup adapter", () => {
 
     await handler(s3Event("raw/doc-1/file.pdf", 0));
 
+    expect(
+      dynamoMock.commandCalls(UpdateCommand)[0].args[0].input
+        .ConditionExpression,
+    ).toContain(
+      "attribute_not_exists(replacementToken) OR replacementExpiresAt < :t",
+    );
     expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });

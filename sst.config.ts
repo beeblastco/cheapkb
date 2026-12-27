@@ -316,6 +316,14 @@ export default $config({
       },
     });
 
+    // Every Lambda runs the one binary, and CHEAPKB_FUNCTION picks its handler. The "-rust" names
+    // keep the TypeScript functions serving until the Rust ones have taken over, and back.
+    const rustFunction = {
+      architecture: "arm64",
+      handler: "./functions.cheapkb",
+      runtime: "rust",
+    } as const;
+
     const baseEnv = {
       TABLE_NAME: table.name,
       PLANS_TABLE_NAME: plansTable.name,
@@ -445,16 +453,12 @@ export default $config({
       }),
     });
 
-    // CPU grows with memory, so routes that wait on CPU finish sooner and cost less above 128 MB.
-    // Delete, session and the sweeper stay at 128 MB, since they mostly wait on AWS.
-    const uploadFn = new sst.aws.Function("Upload", {
-      handler: "./functions/admin/upload.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const uploadFn = new sst.aws.Function("UploadRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "512 MB",
+      memory: "128 MB",
       description: "Generate presigned upload URL and create document record",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "upload" },
       permissions: [
         {
           actions: [
@@ -481,39 +485,36 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("upload");
+          a.name = name("upload-rust");
         },
       },
     });
 
-    const ingestFn = new sst.aws.Function("IngestFn", {
-      handler: "./functions/admin/ingest.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const ingestFn = new sst.aws.Function("IngestFnRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Report a document's ingest status",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "ingest" },
       permissions: [{ actions: ["dynamodb:GetItem"], resources: [table.arn] }],
       transform: {
         function: (a) => {
-          a.name = name("ingest");
+          a.name = name("ingest-rust");
         },
       },
     });
 
     pipelineQueue.subscribe(
       {
-        handler: "./functions/pipeline/index.handler",
-        runtime: "nodejs22.x",
-        architecture: "arm64",
+        ...rustFunction,
         timeout: "300 seconds",
-        // Measured peaks: ~570 MB embedding ten 5 MB images, ~470 MB parsing and
-        // chunking a 2,000-page PDF, so 1 GB keeps about 1.8x headroom.
-        memory: "1024 MB",
+        // Measured peaks: 152 MB embedding ten 5 MB images, 117 MB parsing a 50 MB file, so
+        // 256 MB keeps about 1.7x headroom.
+        memory: "256 MB",
         description:
           "Route pipeline messages to the parse, chunk, embed and move stages",
         environment: {
+          CHEAPKB_FUNCTION: "pipeline",
           ...embedEnv,
           VECTOR_BATCH: process.env.VECTOR_BATCH!,
           EMBED_BATCH: process.env.EMBED_BATCH!,
@@ -564,15 +565,16 @@ export default $config({
           },
         ],
         transform: {
-          function: (a) => {
-            a.name = name("pipeline");
+          function: (a, options) => {
+            a.name = name("pipeline-rust");
+            options.deleteBeforeReplace = false;
           },
         },
       },
       {
+        // No batch window: with even one second, AWS can hold a message for 20 on a quiet queue.
         batch: {
           size: 10,
-          window: "1 second",
           partialResponses: true,
         },
         transform: {
@@ -583,14 +585,12 @@ export default $config({
         },
       },
     );
-    const queryFn = new sst.aws.Function("Query", {
-      handler: "./functions/query/index.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const queryFn = new sst.aws.Function("QueryRust", {
+      ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Vector similarity search with metadata filters",
-      environment: embedEnv,
+      environment: { ...embedEnv, CHEAPKB_FUNCTION: "query" },
       permissions: [
         // Only legacy vectors point at a chunk object; new ones carry their text.
         {
@@ -618,19 +618,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("query");
+          a.name = name("query-rust");
         },
       },
     });
 
-    const adminListFn = new sst.aws.Function("AdminList", {
-      handler: "./functions/admin/list.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const adminListFn = new sst.aws.Function("AdminListRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "List all documents with status and metadata",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-list" },
       permissions: [
         {
           actions: ["dynamodb:Query"],
@@ -639,20 +637,18 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-list");
+          a.name = name("admin-list-rust");
         },
       },
     });
 
-    const adminGetFn = new sst.aws.Function("AdminGet", {
-      handler: "./functions/admin/get.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const adminGetFn = new sst.aws.Function("AdminGetRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description:
         "Get a single document with its chunk details and a file preview link",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-get" },
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:Query"],
@@ -672,19 +668,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-get");
+          a.name = name("admin-get-rust");
         },
       },
     });
 
-    const adminReindexFn = new sst.aws.Function("AdminReindex", {
-      handler: "./functions/admin/reindex.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const adminReindexFn = new sst.aws.Function("AdminReindexRust", {
+      ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Restart a failed document from its failed pipeline step",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-reindex" },
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
@@ -707,20 +701,18 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-reindex");
+          a.name = name("admin-reindex-rust");
         },
       },
     });
 
-    const adminDeleteFn = new sst.aws.Function("AdminDelete", {
-      handler: "./functions/admin/delete.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const adminDeleteFn = new sst.aws.Function("AdminDeleteRust", {
+      ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
       description:
         "Delete a document and all derived data (vectors, parsed, legacy chunk objects, source)",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-delete" },
       permissions: [
         {
           actions: [
@@ -752,20 +744,18 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-delete");
+          a.name = name("admin-delete-rust");
         },
       },
     });
 
-    const adminUpdateFn = new sst.aws.Function("AdminUpdate", {
-      handler: "./functions/admin/update.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const adminUpdateFn = new sst.aws.Function("AdminUpdateRust", {
+      ...rustFunction,
       timeout: "60 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description:
         "Update document title, tags and folder in metadata and vectors",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-update" },
       permissions: [
         {
           actions: [
@@ -802,19 +792,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-update");
+          a.name = name("admin-update-rust");
         },
       },
     });
 
-    const tagsListFn = new sst.aws.Function("TagsList", {
-      handler: "./functions/tags/list.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const tagsListFn = new sst.aws.Function("TagsListRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "List per-user tags",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-list" },
       permissions: [
         {
           actions: ["dynamodb:Query"],
@@ -823,19 +811,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-list");
+          a.name = name("tags-list-rust");
         },
       },
     });
 
-    const tagsCreateFn = new sst.aws.Function("TagsCreate", {
-      handler: "./functions/tags/create.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const tagsCreateFn = new sst.aws.Function("TagsCreateRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Create a per-user tag",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-create" },
       permissions: [
         {
           actions: [
@@ -850,19 +836,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-create");
+          a.name = name("tags-create-rust");
         },
       },
     });
 
-    const tagsUpdateFn = new sst.aws.Function("TagsUpdate", {
-      handler: "./functions/tags/update.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const tagsUpdateFn = new sst.aws.Function("TagsUpdateRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Update a per-user tag color",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-update" },
       permissions: [
         {
           actions: ["dynamodb:UpdateItem"],
@@ -871,19 +855,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-update");
+          a.name = name("tags-update-rust");
         },
       },
     });
 
-    const tagsDeleteFn = new sst.aws.Function("TagsDelete", {
-      handler: "./functions/tags/delete.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const tagsDeleteFn = new sst.aws.Function("TagsDeleteRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Delete a per-user tag",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "tags-delete" },
       permissions: [
         {
           actions: ["dynamodb:DeleteItem"],
@@ -892,19 +874,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-delete");
+          a.name = name("tags-delete-rust");
         },
       },
     });
 
-    const billingFn = new sst.aws.Function("Billing", {
-      handler: "./functions/admin/usage.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const billingFn = new sst.aws.Function("BillingRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Return current account usage and billing summary",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "billing" },
       permissions: [
         {
           actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
@@ -917,19 +897,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("billing");
+          a.name = name("billing-rust");
         },
       },
     });
 
-    const billingAccountFn = new sst.aws.Function("BillingAccount", {
-      handler: "./functions/admin/account.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const billingAccountFn = new sst.aws.Function("BillingAccountRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Return current account profile and plan",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "billing-account" },
       permissions: [
         {
           actions: ["dynamodb:GetItem"],
@@ -942,19 +920,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("billing-account");
+          a.name = name("billing-account-rust");
         },
       },
     });
 
-    const accountResetFn = new sst.aws.Function("AccountReset", {
-      handler: "./functions/admin/reset.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const accountResetFn = new sst.aws.Function("AccountResetRust", {
+      ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Delete every document, folder and tag the caller owns",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "account-reset" },
       permissions: [
         {
           actions: ["dynamodb:Query"],
@@ -988,19 +964,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("account-reset");
+          a.name = name("account-reset-rust");
         },
       },
     });
 
-    const adminFoldersFn = new sst.aws.Function("AdminFolders", {
-      handler: "./functions/admin/folders.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const adminFoldersFn = new sst.aws.Function("AdminFoldersRust", {
+      ...rustFunction,
       timeout: "30 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Create, move, rename or delete a folder of documents",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-folders" },
       permissions: [
         {
           actions: [
@@ -1034,19 +1008,17 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-folders");
+          a.name = name("admin-folders-rust");
         },
       },
     });
 
-    const mcpKeyFn = new sst.aws.Function("McpKey", {
-      handler: "./functions/mcp/key.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const mcpKeyFn = new sst.aws.Function("McpKeyRust", {
+      ...rustFunction,
       timeout: "10 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "List, create or revoke the caller's MCP keys",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "mcp-key" },
       permissions: [
         {
           actions: [
@@ -1059,20 +1031,18 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("mcp-key");
+          a.name = name("mcp-key-rust");
         },
       },
     });
 
-    const sessionFn = new sst.aws.Function("Session", {
-      handler: "./functions/admin/session.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const sessionFn = new sst.aws.Function("SessionRust", {
+      ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
       description:
         "Start a 30-day session from a Shoo sign-in, or end sessions",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "session" },
       permissions: [
         {
           actions: [
@@ -1093,21 +1063,19 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("session");
+          a.name = name("session-rust");
         },
       },
     });
 
     // Runs the handler behind each MCP tool in process, so it needs their permissions.
-    const mcpFn = new sst.aws.Function("Mcp", {
-      handler: "./functions/mcp/index.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+    const mcpFn = new sst.aws.Function("McpRust", {
+      ...rustFunction,
       // Matches AdminUpdate: a large retag outlives the 30 s API wait and must finish its cleanup.
       timeout: "60 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description: "Stateless MCP 2026-07-28 server for agents",
-      environment: embedEnv,
+      environment: { ...embedEnv, CHEAPKB_FUNCTION: "mcp" },
       permissions: [
         // delete_document removes every object and version under the document, as AdminDelete does.
         {
@@ -1166,20 +1134,20 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("mcp");
+          a.name = name("mcp-rust");
         },
       },
     });
 
+    // The S3 adapters keep their old names: S3 goes on calling the function it knew for minutes, and
+    // an event that reaches a deleted function is lost, while one that fails here is retried.
     const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
-      handler: "./functions/s3/ingest-adapter.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+      ...rustFunction,
       timeout: "60 seconds",
-      memory: "256 MB",
+      memory: "128 MB",
       description:
         "Finalize uploads, clean replaced data, and queue document ingestion",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "ingest-adapter" },
       permissions: [
         {
           actions: [
@@ -1227,14 +1195,12 @@ export default $config({
     });
 
     const cleanupAdapterFn = new sst.aws.Function("CleanupAdapter", {
-      handler: "./functions/s3/cleanup-adapter.handler",
-      runtime: "nodejs22.x",
-      architecture: "arm64",
+      ...rustFunction,
       timeout: "300 seconds",
-      memory: "512 MB",
+      memory: "128 MB",
       description:
         "Delete all derived data when a source file is removed from S3",
-      environment: baseEnv,
+      environment: { ...baseEnv, CHEAPKB_FUNCTION: "cleanup-adapter" },
       permissions: [
         {
           actions: [
@@ -1297,13 +1263,12 @@ export default $config({
     new sst.aws.CronV2("Sweeper", {
       schedule: "rate(1 hour)",
       function: {
-        handler: "./functions/sweeper/index.handler",
-        runtime: "nodejs22.x",
-        architecture: "arm64",
+        ...rustFunction,
         timeout: "300 seconds",
         memory: "128 MB",
         description: "Retry or fail work left in the dead-letter queues",
         environment: {
+          CHEAPKB_FUNCTION: "sweeper",
           ...baseEnv,
           PIPELINE_DLQ_URL: pipelineDlq.url,
           ADAPTER_DLQ_URL: adapterDlq.url,
@@ -1329,8 +1294,9 @@ export default $config({
           },
         ],
         transform: {
-          function: (a) => {
-            a.name = name("sweeper");
+          function: (a, options) => {
+            a.name = name("sweeper-rust");
+            options.deleteBeforeReplace = false;
           },
         },
       },
@@ -1339,16 +1305,15 @@ export default $config({
     // Verifies the session or Shoo token once per token per 5 minutes, so the route
     // Lambdas and requests without a token skip verification entirely.
     const authorizer = api.addAuthorizer({
-      name: "shoo",
+      name: "shooRust",
       lambda: {
         function: {
-          handler: "./functions/authorizer/index.handler",
-          runtime: "nodejs22.x",
-          architecture: "arm64",
+          ...rustFunction,
           timeout: "10 seconds",
-          memory: "256 MB",
+          memory: "128 MB",
           description: "Verify session tokens and Shoo ID tokens for the API",
           environment: {
+            CHEAPKB_FUNCTION: "authorizer",
             ACCOUNTS_TABLE_NAME: accountsTable.name,
             APP_ORIGIN: baseEnv.APP_ORIGIN,
             DEPLOYMENT_STAGE: STAGE,
@@ -1358,7 +1323,7 @@ export default $config({
           ],
           transform: {
             function: (a) => {
-              a.name = name("authorizer");
+              a.name = name("authorizer-rust");
             },
           },
         },

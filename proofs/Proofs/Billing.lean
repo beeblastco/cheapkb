@@ -1,8 +1,7 @@
 /-!
-Billing in functions/utils.ts: `currentCycle` picks the account's billing cycle,
-`updateStorageBytes` accrues storage cost piece by piece as the stored bytes change,
-`recordUsage` adds an operation's cost once per operation id, and `getUsageSummary`
-pauses the account when the cycle's spend reaches its allowance.
+Billing in functions/logic/billing.rs: `current_cycle` picks the account's billing cycle,
+`update_storage_bytes` accrues storage cost piece by piece as the stored bytes change,
+and `record_usage` adds an operation's cost once per operation id.
 -/
 namespace Proofs.Billing
 
@@ -20,7 +19,7 @@ def monthDays (y m : Nat) : Nat :=
 theorem monthDays_pos (y m : Nat) : 0 < monthDays y m := by
   unfold monthDays; split <;> (try split) <;> decide
 
-/-- `monthAnchor`: the anchor day clamped to the month's last day, as a day number on any
+/-- `month_anchor`: the anchor day clamped to the month's last day, as a day number on any
 calendar where each month starts right after the previous one ends. -/
 structure Calendar where
   start : Nat → Nat
@@ -46,10 +45,6 @@ theorem anchor_mono (c : Calendar) (day : Nat) (hd : 1 ≤ day) :
     rcases Nat.lt_succ_iff_lt_or_eq.1 h with h | rfl
     · exact Nat.lt_trans (anchor_mono c day hd j k h) (anchor_lt_succ c day k hd)
     · exact anchor_lt_succ c day j hd
-
-theorem anchor_ge (c : Calendar) (day : Nat) (hd : 1 ≤ day) : ∀ k, anchor c day 0 + k ≤ anchor c day k
-  | 0 => Nat.le_refl _
-  | k + 1 => by have := anchor_ge c day hd k; have := anchor_lt_succ c day k hd; omega
 
 /-- currentCycle's `while (monthAnchor(index + 1) <= now) index += 1`, with enough fuel. -/
 def cycleIndex (a : Nat → Nat) (now : Nat) : Nat → Nat → Nat
@@ -108,6 +103,76 @@ theorem accrued_close (den price : Nat) (hden : 0 < den) (pieces : List (Nat × 
     rw [Nat.add_mul, Nat.succ_mul]
     constructor <;> omega
 
+/-! ### One storage change -/
+
+/-- The account fields `update_storage_bytes` reads; costs in nano USD, times in milliseconds. -/
+structure Account where
+  bytes : Nat
+  cost : Nat
+  updatedAt : Option Nat
+  /-- The day the stored cost's cycle started on. -/
+  cycleDay : Option Nat
+
+inductive Change
+  | unchanged
+  | overCap
+  | write (bytes cost : Nat) (clamped : Bool)
+  deriving DecidableEq
+
+/-- Accrued cost carries over only within the cycle it was stored for. -/
+def tracks (a : Account) (cycleStart dayMs now : Nat) : Option Nat :=
+  a.updatedAt.filter fun u => a.cycleDay == some (cycleStart / dayMs) && decide (cycleStart ≤ u ∧ u ≤ now)
+
+def nextStorage (den price dayMs cycleStart now : Nat) (a : Account) (delta : Int)
+    (cap expected : Option Nat) : Change :=
+  if expected.any (· != a.bytes) then .unchanged
+  else if cap.any fun c => decide (0 < delta ∧ (c : Int) < a.bytes + delta) then .overCap
+  else .write (a.bytes + delta).toNat
+    (match tracks a cycleStart dayMs now with
+      | some u => a.cost + piece den price a.bytes (now - u)
+      | none => piece den price a.bytes (now - cycleStart))
+    (decide ((a.bytes : Int) + delta < 0))
+
+/-- Growth under a cap never takes the total past it, the condition UploadCaps.lean's
+`overwrite` and `lateFirstFile` steps assume. -/
+theorem nextStorage_cap (den price dayMs cs now : Nat) (a : Account) (delta : Int) (c b cost : Nat)
+    (expected : Option Nat) (cl : Bool) (hd : 0 < delta)
+    (h : nextStorage den price dayMs cs now a delta (some c) expected = .write b cost cl) : b ≤ c := by
+  unfold nextStorage at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i hc; cases h
+      have hc : ¬ (0 < delta ∧ (c : Int) < a.bytes + delta) := by simpa using hc
+      omega
+
+/-- A charge of `size - counted` moves the total as StorageAccounting.lean's `charge` step does. -/
+theorem nextStorage_charge (den price dayMs cs now : Nat) (a : Account) (size counted b cost : Nat)
+    (cap expected : Option Nat) (cl : Bool) (hle : counted ≤ a.bytes)
+    (h : nextStorage den price dayMs cs now a ((size : Int) - counted) cap expected = .write b cost cl) :
+    b = a.bytes - counted + size ∧ cl = false := by
+  unfold nextStorage at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h; exact ⟨by omega, by simp; omega⟩
+
+/-- Within a cycle a write adds one more `piece` to the cost, so the stored cost is the
+`accrued` sum that `accrued_close` bounds. -/
+theorem nextStorage_accrues (den price dayMs cs now u b cost : Nat) (a : Account) (delta : Int)
+    (cap expected : Option Nat) (cl : Bool) (pieces : List (Nat × Nat))
+    (ht : tracks a cs dayMs now = some u) (hc : a.cost = accrued den price pieces)
+    (h : nextStorage den price dayMs cs now a delta cap expected = .write b cost cl) :
+    cost = accrued den price (pieces ++ [(a.bytes, now - u)]) := by
+  unfold nextStorage at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · simp only [ht] at h; cases h; simp [accrued, hc]
+
 /-! ### Usage -/
 
 /-- recordUsage with an operation id: the daily counter and the USAGEEVENT marker are
@@ -154,13 +219,13 @@ theorem billed_once (costOf : Nat → Nat) :
       · exact Or.inl (Or.inr h)
       · exact Or.inr h
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "while (monthAnchor(year, month + index + 1, anchorDay) <= nowMs) index += 1;"),
-   ("functions/utils.ts", "return Date.UTC(year, monthIndex, Math.min(day, lastDay));"),
-   ("functions/utils.ts", "return Math.round(prorated * PRICING.storagePerGbMonth);"),
-   ("functions/utils.ts", "Item: { pk: pk, sk: `USAGEEVENT#${operationId}`, ttl: ttl },"),
-   ("functions/utils.ts", "const nowMs = skewTolerantNow(previousUpdateMs);"),
-   ("functions/utils.ts", "const nowMs = skewTolerantNow(storageUpdatedAt);")]
+  [("functions/logic/billing.rs", "while month_anchor(year, month + index + 1, anchor_day) <= now_ms {"),
+   ("functions/logic/billing.rs", "round(prorated * STORAGE_PER_GB_MONTH)"),
+   ("functions/logic/billing.rs", "if cap.is_some_and(|bytes| delta > 0.0 && storage_bytes + delta > bytes) {"),
+   ("functions/logic/billing.rs", "let now_ms = skew_tolerant_now(previous_update, now_ms);"),
+   ("functions/utils.rs", "let event_key = json!({ \"pk\": pk, \"sk\": format!(\"USAGEEVENT#{operation_id}\") });"),
+   ("functions/utils.rs", "let next = next_storage(&account, delta_bytes, cap_bytes, expected_bytes, now_ms());")]
 
 end Proofs.Billing

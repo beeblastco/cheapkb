@@ -14,21 +14,16 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
+  QueryCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: {
-    Meta: { name: "table" },
-    Storage: { name: "storage" },
-    Embed: { url: "embed-queue" },
-  },
-}));
-
-import { handler } from "../functions/chunk/index";
 import { sqsEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("chunk");
 
 const s3Mock = mockClient(S3Client);
 const sqsMock = mockClient(SQSClient);
@@ -494,6 +489,80 @@ describe("chunk records", () => {
       "CHUNK#chunk_doc-1_2",
     ]);
   });
+
+  it.each([
+    {
+      from: "text",
+      parsed: { pages: [{ pageNumber: 1, text: "Hello world" }] },
+      kept: "chunk_doc-1_0",
+      surplus: ["chunk_doc-1_1", "chunk_doc-1_2"],
+    },
+    {
+      from: "an image",
+      parsed: { modality: "image" },
+      kept: "image_doc-1_0",
+      surplus: ["chunk_doc-1_0", "chunk_doc-1_1", "chunk_doc-1_2"],
+    },
+  ])(
+    "removes what an old chunk run left after a replacement by $from",
+    async ({ parsed, kept, surplus }) => {
+      const reindexedAt = "2026-01-01T00:00:00.000Z";
+      const calls: string[] = [];
+      dynamoMock.on(PutCommand).resolves({});
+      dynamoMock.on(UpdateCommand).resolves({});
+      // The replacement removed chunkCount, so only the rows show what is left over.
+      dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
+        Attributes: {
+          userId: "owner",
+          title: "Title",
+          reindexedAt: reindexedAt,
+        },
+      });
+      dynamoMock.on(QueryCommand).resolves({
+        Items: [
+          ...[...surplus, kept].map((id) => ({
+            pk: "DOC#doc-1",
+            sk: `CHUNK#${id}`,
+            createdAt: reindexedAt,
+          })),
+          // A run for a still newer file wrote this one, so it stays.
+          {
+            pk: "DOC#doc-1",
+            sk: "CHUNK#chunk_doc-1_3",
+            createdAt: "2026-01-01T00:00:00.001Z",
+          },
+        ],
+      });
+      dynamoMock.on(BatchWriteCommand).callsFake(async (input) => {
+        const [deletes] = Object.values(input.RequestItems) as any[];
+        const keys = deletes.map((item: any) => item.DeleteRequest.Key.sk);
+        calls.push(`rows ${keys.join(" ")}`);
+        return {};
+      });
+      vectorsMock.on(DeleteVectorsCommand).callsFake(async (input) => {
+        calls.push(`vectors ${input.keys.join(" ")}`);
+        return {};
+      });
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: { transformToString: async () => JSON.stringify(parsed) } as any,
+      });
+
+      const result = await handler(
+        sqsEvent(
+          "chunk-replaced",
+          JSON.stringify({ documentId: "doc-1", parsedKey: "parsed/doc-1" }),
+        ),
+      );
+
+      expect(result.batchItemFailures).toEqual([]);
+      // The second vector delete catches an embed that wrote its vector in between.
+      expect(calls).toEqual([
+        `vectors ${surplus.join(" ")}`,
+        `rows ${surplus.map((id) => `CHUNK#${id}`).join(" ")}`,
+        `vectors ${surplus.join(" ")}`,
+      ]);
+    },
+  );
 
   it("fails only the record whose error could not be recorded", async () => {
     dynamoMock.on(UpdateCommand).rejects(new Error("dynamo unavailable"));

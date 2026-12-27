@@ -21,21 +21,19 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
+import { setTimeout as delay } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // sst.config.ts sets these limits for every function, clamping images to 5 MB.
-const usage = vi.hoisted(() => {
+vi.hoisted(() => {
   process.env.MAX_UPLOAD_BYTES = "52428800";
   process.env.MAX_IMAGE_UPLOAD_BYTES = "5242880";
-  return { checkUsageLimit: vi.fn() };
 });
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkUsageLimit: usage.checkUsageLimit,
-}));
 
-import { handler } from "../functions/s3/ingest-adapter";
 import { s3Event } from "./helpers/events";
+import { limits, rustHandler, stubLimits } from "./helpers/rust";
+
+const handler = rustHandler("ingest-adapter");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -49,8 +47,7 @@ describe("S3 ingest adapter", () => {
     vectorsMock.reset();
     sqsMock.reset();
     s3Mock.on(HeadObjectCommand).resolves({});
-    usage.checkUsageLimit.mockReset();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: true });
+    stubLimits("checkUsageLimit");
   });
 
   it("queues a valid image upload", async () => {
@@ -234,8 +231,8 @@ describe("S3 ingest adapter", () => {
 
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
     const rollbackCall = dynamoMock.commandCalls(UpdateCommand).at(-1);
-    expect(rollbackCall?.args[0].input.ExpressionAttributeValues).toEqual(
-      expect.objectContaining({ ":uploaded": "UPLOADED" }),
+    expect(rollbackCall?.args[0].input.UpdateExpression).toContain(
+      "SET #s = :uploaded",
     );
   });
 
@@ -422,12 +419,8 @@ describe("S3 ingest adapter", () => {
     await expect(handler(s3Event())).rejects.toThrow("SQS unavailable");
 
     const rollbackCall = dynamoMock.commandCalls(UpdateCommand).at(-1);
-    expect(rollbackCall?.args[0].input).toEqual(
-      expect.objectContaining({
-        ExpressionAttributeValues: expect.objectContaining({
-          ":uploaded": "UPLOADED",
-        }),
-      }),
+    expect(rollbackCall?.args[0].input.UpdateExpression).toContain(
+      "SET #s = :uploaded",
     );
   });
 
@@ -452,7 +445,17 @@ describe("S3 ingest adapter", () => {
     dynamoMock.on(QueryCommand).resolves({
       Items: [{ pk: "DOC#doc-1", sk: "CHUNK#1", chunkId: "chunk-1" }],
     });
-    dynamoMock.on(BatchWriteCommand).resolves({});
+    // An old chunk run writes one more row 50 ms into the cleanup.
+    let lateRowAt = "";
+    let vectorDeletesBeforeRows = 0;
+    dynamoMock.on(BatchWriteCommand).callsFake(async () => {
+      vectorDeletesBeforeRows =
+        vectorsMock.commandCalls(DeleteVectorsCommand).length;
+      await delay(50);
+      lateRowAt = new Date().toISOString();
+      await delay(50);
+      return {};
+    });
     dynamoMock.on(UpdateCommand).resolves({});
     dynamoMock.on(DeleteCommand).resolves({});
     s3Mock.on(HeadObjectCommand).resolves({
@@ -475,21 +478,29 @@ describe("S3 ingest adapter", () => {
         ExpressionAttributeValues: { ":id": "doc-1" },
       },
     ]);
-    expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(1);
+    // The second delete catches a vector an old embed wrote before its row was deleted.
+    expect(vectorDeletesBeforeRows).toBe(1);
+    expect(
+      vectorsMock
+        .commandCalls(DeleteVectorsCommand)
+        .map((call) => call.args[0].input.keys),
+    ).toEqual([["1"], ["1"]]);
     expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1);
-    // An older chunk run can still write rows after the delete; reindexedAt makes them stale.
+    // Only a reindexedAt later than that row makes the embed stage drop it.
     const promote = dynamoMock
       .commandCalls(UpdateCommand)
       .find((call) =>
         call.args[0].input.UpdateExpression?.includes("filename = :filename"),
       );
     expect(promote?.args[0].input.UpdateExpression).toContain(
-      "reindexedAt = :now",
+      "reindexedAt = :reindexedAt",
     );
-    expect(promote?.args[0].input.ExpressionAttributeValues).toMatchObject({
-      ":sha": "new-hash",
-    });
+    const values = promote?.args[0].input.ExpressionAttributeValues;
+    expect(values).toMatchObject({ ":sha": "new-hash" });
+    expect(Date.parse(values?.[":reindexedAt"])).toBeGreaterThan(
+      Date.parse(lateRowAt),
+    );
   });
 
   it("rolls back a replacement that lands after its window instead of wiping data", async () => {
@@ -619,7 +630,7 @@ describe("S3 ingest adapter", () => {
   });
 
   it("reverts every version a refused replacement form wrote", async () => {
-    usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+    limits.checkUsageLimit.mockResolvedValue({ allowed: false });
     dynamoMock.on(GetCommand).resolves({
       Item: {
         status: "EMBEDDED",
@@ -705,7 +716,7 @@ describe("S3 ingest adapter", () => {
 
   it("fails and charges a new upload once the monthly allowance is spent", async () => {
     const now = new Date().toISOString();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+    limits.checkUsageLimit.mockResolvedValue({ allowed: false });
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.pk === "ACCOUNT#user-1" && input.Key?.sk === "PROFILE") {
         return {
@@ -878,7 +889,7 @@ describe("S3 ingest adapter", () => {
 
   it("keeps a failed upload's file when the allowance refuses it inside its window", async () => {
     const now = new Date().toISOString();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+    limits.checkUsageLimit.mockResolvedValue({ allowed: false });
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.sk === "PROFILE") {
         return {

@@ -85,7 +85,7 @@
       }
     },
     {
-      "files": ["functions/**", "web/src/**"],
+      "files": ["web/src/**"],
       "jsPlugins": ["./scripts/oxlint-plugin.ts"],
       "rules": {
         "cheapkb/no-em-dash-copy": "error",
@@ -93,13 +93,7 @@
       }
     },
     {
-      "files": [
-        "functions/**",
-        "scripts/**",
-        "tests/**",
-        "evals/**",
-        "web/src/**"
-      ],
+      "files": ["scripts/**", "tests/**", "evals/**", "web/src/**"],
       "jsPlugins": ["./scripts/oxlint-plugin.ts"],
       "rules": {
         "cheapkb/function-order": "error",
@@ -115,9 +109,6 @@
     },
     {
       "files": [
-        "functions/admin/folders.ts",
-        "functions/admin/get.ts",
-        "functions/admin/update.ts",
         "tests/admin-read.test.ts",
         "tests/folders.test.ts",
         "tests/permissions.test.ts",
@@ -136,17 +127,6 @@
     },
     {
       "files": [
-        "functions/admin/delete.ts",
-        "functions/admin/folders.ts",
-        "functions/admin/get.ts",
-        "functions/admin/reindex.ts",
-        "functions/admin/update.ts",
-        "functions/admin/upload.ts",
-        "functions/chunk/index.ts",
-        "functions/embed/index.ts",
-        "functions/s3/cleanup-adapter.ts",
-        "functions/s3/ingest-adapter.ts",
-        "functions/utils.ts",
         "web/src/components/DocumentsCard.tsx",
         "web/src/hooks/use-move-drag.ts",
         "web/src/lib/client.ts",

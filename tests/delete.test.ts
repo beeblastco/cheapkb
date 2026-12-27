@@ -21,12 +21,10 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: { Meta: { name: "table" }, Storage: { name: "storage" } },
-}));
-
-import { handler } from "../functions/admin/delete";
 import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("admin-delete");
 
 const s3Mock = mockClient(S3Client);
 const vectorsMock = mockClient(S3VectorsClient);
@@ -55,6 +53,9 @@ describe("document deletion", () => {
   });
 
   it("keeps a failed delete DELETING so the pipeline still cannot write to it", async () => {
+    dynamoMock
+      .on(UpdateCommand)
+      .resolves({ Attributes: { countedBytes: 400 } });
     dynamoMock.on(QueryCommand).resolves({
       Items: [{ pk: "DOC#doc-1", sk: "CHUNK#1", chunkId: "chunk-1" }],
     });
@@ -81,9 +82,9 @@ describe("document deletion", () => {
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(DeleteCommand).resolves({});
-    s3Mock.on(ListObjectVersionsCommand).resolves({
-      Versions: [{ Key: "raw/doc-1/file.pdf", VersionId: "version-1" }],
-    });
+    s3Mock.on(ListObjectVersionsCommand).callsFake((input) => ({
+      Versions: [{ Key: input.Prefix, VersionId: "version-1" }],
+    }));
     s3Mock.on(DeleteObjectsCommand).resolves({});
     s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 10 });
 
@@ -92,11 +93,16 @@ describe("document deletion", () => {
     );
 
     expect(response.statusCode).toBe(200);
-    for (const call of s3Mock.commandCalls(DeleteObjectsCommand)) {
-      expect(call.args[0].input.Delete?.Objects?.[0].VersionId).toBe(
-        "version-1",
-      );
-    }
+    expect(
+      s3Mock
+        .commandCalls(DeleteObjectsCommand)
+        .flatMap((call) => call.args[0].input.Delete?.Objects)
+        .sort((a, b) => a!.Key!.localeCompare(b!.Key!)),
+    ).toEqual([
+      { Key: "chunks/doc-1/", VersionId: "version-1" },
+      { Key: "parsed/doc-1/", VersionId: "version-1" },
+      { Key: "raw/doc-1/file.pdf", VersionId: "version-1" },
+    ]);
     // The name mapping, the claim on the file's hash, then the document itself.
     expect(
       dynamoMock

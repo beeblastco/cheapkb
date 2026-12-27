@@ -1,6 +1,6 @@
 /-!
 A document's META row across every writer: the pipeline stages and sweeper, the ingest
-adapter, edits (functions/admin/update.ts), delete, reset and the cleanup adapter,
+adapter, edits (functions/admin/update.rs), delete, reset and the cleanup adapter,
 re-uploads and reindex. Each step is one conditional write, taken in any order.
 
 Assumptions: DynamoDB conditional writes are atomic; `clock` never runs backwards; a
@@ -33,8 +33,8 @@ structure Params where
   ttl : Nat
   grace : Nat
 
-/-- After this change the ingest adapter's failure write needs the row to exist and not
-be DELETING; before, it was an unconditional update, which DynamoDB runs as an upsert. -/
+/-- With `guardedFailure` the ingest adapter's failure write needs the row to exist and not
+be DELETING. Without it the write is an unconditional update, which DynamoDB runs as an upsert. -/
 structure Variant where
   guardedFailure : Bool
 
@@ -47,7 +47,7 @@ def pendingReplacement (p : Params) (d : Doc) (now : Nat) : Bool :=
   | none => false
   | some e => decide (now ≤ e + p.grace)
 
-/-- PROCESSING_STATUSES in functions/admin/reindex.ts. -/
+/-- The processing statuses in functions/admin/reindex.rs. -/
 def processing : Status → Bool
   | .queued | .parsing | .parsed | .chunking | .chunked | .embedding => true
   | _ => false
@@ -65,6 +65,10 @@ inductive Step (v : Variant) (p : Params) : St → St → Prop
   | ingestFailure (s : St) (old : Option Doc) (hd : s.doc = old)
       (hguard : v.guardedFailure = true → ∃ d, old = some d ∧ d.status ≠ .deleting) :
       Step v p s { s with doc := some { (old.getD ⟨.failed, 0, none⟩) with status := .failed } }
+  /-- The ingest adapter returns a document whose dispatch failed to UPLOADED, so a retry can
+  claim it again. -/
+  | rollback (s : St) (d : Doc) (hd : s.doc = some d) (hq : d.status = .queued) :
+      Step v p s { s with doc := some { d with status := .uploaded } }
   /-- An edit takes the lease on a settled document, or over an expired lease, while no
   replacement is pending. -/
   | acquire (s : St) (d : Doc) (hd : s.doc = some d)
@@ -107,6 +111,7 @@ theorem deleting_absorbing (p : Params) (s t : St) (d : Doc) (hd : s.doc = some 
   | pipeline d' st hd' hst hnd => rw [hd] at hd'; cases hd'; exact absurd hdel hnd
   | ingestFailure old hold hguard =>
     obtain ⟨d', rfl, hnd⟩ := hguard rfl; rw [hd] at hold; cases hold; exact absurd hdel hnd
+  | rollback d' hd' hq => rw [hd] at hd'; cases hd'; rw [hdel] at hq; cases hq
   | acquire d' hd' hok hrep =>
     rw [hd] at hd'; cases hd'
     rcases hok with h | ⟨h, _⟩ <;> simp [hdel, settled] at h
@@ -126,7 +131,7 @@ theorem no_resurrection (p : Params) (s t : St) (hd : s.doc = none) (h : Step �
   | remove => rfl
   | _ => simp_all
 
-/-- Before: the failure write upserted, so an upload event that raced a delete recreated
+/-- Without the guard the failure write upserts, so an upload event that races a delete recreates
 the row as an orphan FAILED document that nothing would clean up. -/
 theorem old_failure_write_resurrects (p : Params) :
     ∃ t, Step ⟨false⟩ p { doc := none } t ∧ t.doc.isSome := by
@@ -151,6 +156,7 @@ theorem leaseInv_step (p : Params) (s t : St) (hi : LeaseInv p s) (h : Step ⟨t
   | pipeline d st hd hst hnd =>
     cases ht; simp only at hu; subst hu; simp [pipelineStatus] at hst
   | ingestFailure old _ _ => cases ht; cases hu
+  | rollback d hd hq => cases ht; cases hu
   | acquire d hd hok hrep =>
     cases ht; refine ⟨Nat.le_refl _, fun e he => ?_⟩
     simp only [pendingReplacement] at hrep; simp only at he; rw [he] at hrep
@@ -177,13 +183,10 @@ theorem no_finalize_during_edit (p : Params) (s : St) (h : Reachable ⟨true⟩ 
   obtain ⟨h1, h2⟩ := leaseInv_reachable p s h d hd hu
   have := h2 e he; omega
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/utils.ts", "ConditionExpression: \"attribute_exists(pk) AND #s <> :deleting\","),
-   ("functions/s3/ingest-adapter.ts", ": \"attribute_exists(pk) AND #s <> :deleting\","),
-   ("functions/admin/update.ts", "ConditionExpression: \"#s = :updating AND updatedAt = :heldSince\","),
-   ("functions/s3/ingest-adapter.ts", "ConditionExpression: \"replacementToken = :token AND #s <> :deleting\","),
-   ("functions/sweeper/index.ts", "\"attribute_exists(pk) AND NOT #s IN (:deleting, :embedded, :failed, :updating)\","),
-   ("functions/admin/reindex.ts", "PROCESSING_STATUSES.has(status) &&")]
+  [("functions/admin/reindex.rs", "\"QUEUED\" | \"PARSING\" | \"PARSED\" | \"CHUNKING\" | \"CHUNKED\" | \"EMBEDDING\""),
+   ("functions/s3/ingest_adapter.rs", "\"#s = :queued AND dispatchState = :claimed AND dispatchEventId = :eventId\"")]
 
 end Proofs.Lifecycle
