@@ -6,7 +6,8 @@ describe("infrastructure hardening", () => {
 
   it("enables partial SQS failures for the pipeline consumer", () => {
     expect(config.match(/partialResponses: true/g)).toHaveLength(1);
-    expect(config).toContain('window: "1 second"');
+    // Any batch window can hold a lone message for 20 seconds.
+    expect(config).not.toMatch(/window: "/);
     expect(config).toContain("size: 10");
   });
 
