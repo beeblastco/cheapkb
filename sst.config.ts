@@ -470,6 +470,8 @@ export default $config({
           ],
           resources: [table.arn, accountsTable.arn, rateLimitsTable.arn],
         },
+        // At the processing cap, the recent uploads are read in one batch.
+        { actions: ["dynamodb:BatchGetItem"], resources: [table.arn] },
         {
           actions: ["dynamodb:Query"],
           resources: [pulumi.interpolate`${table.arn}/index/GSI2`],

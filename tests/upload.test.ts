@@ -1,5 +1,6 @@
 import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
@@ -623,26 +624,51 @@ describe("upload validation", () => {
     });
   });
 
-  it("counts recent commits that GSI2 does not show yet", async () => {
-    const nowMs = Date.now();
-    const recentUploads = Object.fromEntries(
-      Array.from({ length: 10 }, (_, i) => [`doc-recent-${i}`, nowMs - 1000]),
-    );
-    dynamoMock
-      .on(GetCommand)
-      .callsFake((input) =>
+  it.each([
+    ["still processing", "PARSING", 429],
+    ["finished, though GSI2 trails", "EMBEDDED", 200],
+  ])(
+    "reads recent commits strongly at the cap: one %s",
+    async (_name, status, statusCode) => {
+      const now = new Date().toISOString();
+      const row = (i: number, rowStatus: string) => ({
+        pk: `DOC#doc-${i}`,
+        status: rowStatus,
+        updatedAt: now,
+      });
+      // GSI2 misses doc-9 and still shows doc-8 processing.
+      dynamoMock.on(QueryCommand).resolves({
+        Items: Array.from({ length: 9 }, (_, i) => row(i, "PARSING")),
+      });
+      dynamoMock.on(GetCommand).callsFake((input) =>
         input.Key?.pk === "ACCOUNT#owner"
-          ? { Item: { uploadSeq: 3, recentUploads: recentUploads } }
+          ? {
+              Item: {
+                uploadSeq: 3,
+                recentUploads: { "doc-8": Date.now(), "doc-9": Date.now() },
+              },
+            }
           : {},
       );
+      dynamoMock.on(BatchGetCommand).callsFake((input) => ({
+        Responses: {
+          [Object.keys(input.RequestItems)[0]]: [
+            row(8, status),
+            row(9, "UPLOADED"),
+          ],
+        },
+      }));
 
-    const response = await handler(
-      jsonApiEvent({ filename: "paper.pdf", mimeType: "application/pdf" }),
-    );
+      const response = await handler(
+        jsonApiEvent({ filename: "paper.pdf", mimeType: "application/pdf" }),
+      );
 
-    expect(response.statusCode).toBe(429);
-    expect(JSON.parse(response.body).code).toBe("PROCESSING_LIMIT");
-  });
+      expect(response.statusCode).toBe(statusCode);
+      expect(JSON.parse(response.body).code).toBe(
+        statusCode === 429 ? "PROCESSING_LIMIT" : undefined,
+      );
+    },
+  );
 
   it("counts a document once when GSI2 and recent commits both list it", async () => {
     const now = new Date().toISOString();
