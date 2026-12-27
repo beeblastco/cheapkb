@@ -783,7 +783,7 @@ describe("PATCH /documents/{id}", () => {
             ...storedVector(),
             metadata: {
               ...storedVector().metadata,
-              sourceKey: `raw/doc-1/${"報".repeat(255)}.pdf`,
+              sourceKey: `raw/doc-1/${"報".repeat(255)}${"x".repeat(200)}.pdf`,
             },
           },
         ],
@@ -807,7 +807,8 @@ describe("PATCH /documents/{id}", () => {
         }),
       );
       expect(filterable).toBeLessThanOrEqual(2048);
-      expect(metadata.tags).toHaveLength(10);
+      // Ten tags would pass the cap, so the last one is dropped.
+      expect(metadata.tags).toHaveLength(9);
     });
   });
 
