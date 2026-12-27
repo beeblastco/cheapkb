@@ -3,8 +3,8 @@ use crate::{
     chunk::capture_indexed,
     pipeline::{message_id, receive_count},
     utils::{
-        embedding_dimension, embedding_model, env, env_int, float, get_document,
-        invoke_embedding_model, max_image_upload_bytes, now_ms, record_embed_usage,
+        delay_ms, embedding_dimension, embedding_model, env, env_int, float, get_document,
+        invoke_embedding_model, max_image_upload_bytes, now_ms, random, record_embed_usage,
         record_stage_error, slice, text, truthy,
     },
 };
@@ -18,6 +18,11 @@ use futures::future::{BoxFuture, FutureExt, join, join_all, try_join_all};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Write, sync::Arc};
 
+// Waits double from the first to the last, then repeat: about 10 seconds in all. A batch marks
+// at most ten documents, so even every one of them conflicting stays inside the 300 second timeout.
+const CONFLICT_FIRST_WAIT_MS: f64 = 50.0;
+const CONFLICT_LAST_WAIT_MS: f64 = 800.0;
+const CONFLICT_RETRIES: i32 = 15;
 // Matches the pipeline Lambda timeout, so a crashed attempt's claim has expired
 // before SQS redelivers its message (visibility timeout 900 seconds).
 const EMBED_CLAIM_LEASE_MS: i64 = 300_000;
@@ -475,34 +480,30 @@ async fn image_input(metadata: &Row, description: &str) -> Result<String> {
 /// loses its vector. proofs/Proofs/EmbedProtocol.lean shows the count then never drifts.
 async fn mark_chunk_embedded(document_id: &str, chunk: &EmbeddingWork) -> Result<()> {
     let table_name = env("TABLE_NAME");
-    let marked = dynamo()
-        .transact_write_items()
-        .transact_items(embedded_chunk_update(document_id, chunk)?)
-        .transact_items(
-            TransactWriteItem::builder()
-                .update(
-                    Update::builder()
-                        .table_name(&table_name)
-                        .set_key(item(
-                            json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
-                        ))
-                        .update_expression("SET #s = :embedding, embeddedCount = if_not_exists(embeddedCount, :zero) + :one")
-                        .condition_expression("attribute_exists(pk) AND #s <> :deleting AND (attribute_not_exists(reindexedAt) OR reindexedAt < :createdAt)")
-                        .set_expression_attribute_names(names([("#s", "status")]))
-                        .set_expression_attribute_values(item(json!({
-                            ":createdAt": chunk.created_at,
-                            ":deleting": "DELETING",
-                            ":embedding": "EMBEDDING",
-                            ":one": 1,
-                            ":zero": 0,
-                        })))
-                        .build()?,
-                )
-                .build(),
-        )
-        .send()
-        .await
-        .map_err(anyhow::Error::from);
+    let marked = transact(vec![
+        embedded_chunk_update(document_id, chunk)?,
+        TransactWriteItem::builder()
+            .update(
+                Update::builder()
+                    .table_name(&table_name)
+                    .set_key(item(
+                        json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
+                    ))
+                    .update_expression("SET #s = :embedding, embeddedCount = if_not_exists(embeddedCount, :zero) + :one")
+                    .condition_expression("attribute_exists(pk) AND #s <> :deleting AND (attribute_not_exists(reindexedAt) OR reindexedAt < :createdAt)")
+                    .set_expression_attribute_names(names([("#s", "status")]))
+                    .set_expression_attribute_values(item(json!({
+                        ":createdAt": chunk.created_at,
+                        ":deleting": "DELETING",
+                        ":embedding": "EMBEDDING",
+                        ":one": 1,
+                        ":zero": 0,
+                    })))
+                    .build()?,
+            )
+            .build(),
+    ])
+    .await;
     let Err(error) = marked else {
         return Ok(());
     };
@@ -548,7 +549,7 @@ async fn mark_chunk_embedded(document_id: &str, chunk: &EmbeddingWork) -> Result
 }
 
 /// Marks a document's chunks EMBEDDED and adds them to its count, one transaction
-/// per 99 chunks. A cancelled group retries chunk by chunk to keep those semantics.
+/// per 99 chunks. A group a condition cancelled retries chunk by chunk to keep those semantics.
 async fn mark_chunks_embedded(document_id: &str, chunks: &[&EmbeddingWork]) -> Result<()> {
     for group in chunks.chunks(MAX_TRANSACT_CHUNKS) {
         let mut items = group
@@ -578,14 +579,8 @@ async fn mark_chunks_embedded(document_id: &str, chunks: &[&EmbeddingWork]) -> R
                 )
                 .build(),
         );
-        let marked = dynamo()
-            .transact_write_items()
-            .set_transact_items(Some(items))
-            .send()
-            .await
-            .map_err(anyhow::Error::from);
-        if let Err(error) = marked {
-            if cancellation_reasons(&error).is_none() {
+        if let Err(error) = transact(items).await {
+            if cancellation_reasons(&error).is_none() || is_conflict(&error) {
                 return Err(error);
             }
             for chunk in group {
@@ -670,6 +665,31 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
     Ok(embeddings)
 }
 
+/// Sends a transaction, and sends it again unchanged while other writes to its rows are all
+/// that cancels it. A batch that gives up waits 900 seconds and is embedded and billed again.
+async fn transact(items: Vec<TransactWriteItem>) -> Result<()> {
+    let mut retries = 0;
+    loop {
+        let sent = dynamo()
+            .transact_write_items()
+            .set_transact_items(Some(items.clone()))
+            .send()
+            .await
+            .map_err(anyhow::Error::from);
+        if retries < CONFLICT_RETRIES && sent.as_ref().is_err_and(is_conflict) {
+            let wait = (CONFLICT_FIRST_WAIT_MS * 2f64.powi(retries)).min(CONFLICT_LAST_WAIT_MS);
+            delay_ms((wait * (0.5 + random())) as u64).await;
+            retries += 1;
+            continue;
+        }
+        if retries > 0 {
+            println!("[embed] Transaction conflict: sent again {retries} times");
+        }
+
+        return sent.map(drop);
+    }
+}
+
 fn chunk_key(document_id: &str, chunk_id: &str) -> Value {
     json!({ "pk": format!("DOC#{document_id}"), "sk": format!("CHUNK#{chunk_id}") })
 }
@@ -739,6 +759,20 @@ fn image_description(metadata: &Row) -> String {
     }
 
     lines.join("\n")
+}
+
+/// Whether a transaction was cancelled only because other writes held its rows.
+fn is_conflict(error: &anyhow::Error) -> bool {
+    let codes: Vec<&str> = cancellation_reasons(error)
+        .unwrap_or_default()
+        .iter()
+        .map(|reason| reason.code().unwrap_or("None"))
+        .collect();
+
+    codes.contains(&"TransactionConflict")
+        && codes
+            .iter()
+            .all(|code| matches!(*code, "TransactionConflict" | "None"))
 }
 
 fn is_deleting(document: &Row) -> bool {
