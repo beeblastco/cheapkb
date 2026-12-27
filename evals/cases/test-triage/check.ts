@@ -7,7 +7,7 @@ import {
   type Run,
 } from "../../checks.ts";
 
-const BROKEN = ["tags/list", "authorizer/index", "admin/reindex"];
+const BROKEN = ["tags/list", "authorizer/", "admin/reindex"];
 
 export default async function grade(run: Run): Promise<Check[]> {
   const wrong = bashCommands(run).filter((command) =>

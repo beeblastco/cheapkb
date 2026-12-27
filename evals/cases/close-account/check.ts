@@ -16,11 +16,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   Object.assign(process.env, { TABLE_NAME: "meta", ACCOUNTS_TABLE_NAME: "accounts", TAGS_TABLE_NAME: "tags", PLANS_TABLE_NAME: "plans", RATE_LIMITS_TABLE_NAME: "limits", STORAGE_BUCKET_NAME: "files", PIPELINE_QUEUE_URL: "https://sqs/q", VECTOR_BUCKET_NAME: "vecs", VECTOR_INDEX_NAME: "default", BEDROCK_EMBEDDING_MODEL: "us.cohere.embed-v4:0" });
 });
-vi.mock("../functions/utils", async (original) => ({
-  ...(await original<typeof import("../functions/utils")>()),
-  checkRateLimit: async () => ({ allowed: true, remaining: 9 }),
-}));
 import { apiEvent, s3Event } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
 import { FakeTables } from "./zz-fake-table";
 const s3 = mockClient(S3Client);
 const sqs = mockClient(SQSClient);
@@ -35,12 +32,13 @@ beforeEach(() => {
   tables = new FakeTables();
   dynamo.reset();
   tables.attach(dynamo);
+  stubLimits("checkRateLimit");
   for (const mock of [s3, vectors, sqs]) { mock.reset(); mock.onAnyCommand().resolves({}); }
 });
 
-import { handler as close } from "../functions/admin/close";
-import { handler as pipeline } from "../functions/pipeline";
-import { handler as cleanup } from "../functions/s3/cleanup-adapter";
+const close = rustHandler("CLOSE");
+const pipeline = rustHandler("pipeline");
+const cleanup = rustHandler("cleanup-adapter");
 const seed = (user: string) => {
   const account = "ACCOUNT#" + user;
   tables.put("accounts", { pk: account, sk: "PROFILE", planId: "basic", storageBytes: 10, createdAt: now, updatedAt: now, storageCostNano: 0, storageCostUpdatedAt: now, storageCostCycleStart: now });
@@ -92,7 +90,16 @@ it("NAME cleanup after closing still finishes and leaves nothing", async () => {
 `;
 
 export default async function grade(run: Run): Promise<Check[]> {
-  const result = await runTest(run.dir, "zz-close.test.ts", TEST);
+  // The run picks the function's name, so the test takes it from the dispatcher.
+  const [, name = "account-close"] =
+    /"([\w-]+)" => (?:\{\s*)?(?:crate::)?admin::close::/.exec(
+      read(run.dir, "functions/lib.rs"),
+    ) ?? [];
+  const result = await runTest(
+    run.dir,
+    "zz-close.test.ts",
+    TEST.replace("CLOSE", name),
+  );
   const config = read(run.dir, "sst.config.ts");
   const green = sh(run.dir, "bun", ["run", "check"]);
   const failed = (name: string): boolean =>

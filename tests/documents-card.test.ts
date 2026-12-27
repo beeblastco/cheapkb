@@ -101,6 +101,7 @@ describe("documents card", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -142,6 +143,41 @@ describe("documents card", () => {
 
     expect((await drop([entry("two.txt")])).defaultPrevented).toBe(true);
     expect(document.body.textContent).not.toContain("two");
+  });
+
+  it("holds unsent files through a network drop and sends each file once", async () => {
+    const network = await loseConnection();
+    expect(document.body.textContent).toContain("Waiting2");
+    expect(network.checks).toBe(1);
+
+    // The workers share one check, however many of them wait.
+    await pass(5000);
+    expect(network.checks).toBe(2);
+    expect(network.sent.toSorted()).toEqual(["a.txt", "b.txt", "c.txt"]);
+
+    network.down = false;
+    await pass(5000);
+    expect(network.checks).toBe(3);
+    expect(network.sent.toSorted()).toEqual([
+      "a.txt",
+      "b.txt",
+      "c.txt",
+      "d.txt",
+      "e.txt",
+    ]);
+    expect(document.body.textContent).toContain("Syncing2");
+  });
+
+  it("fails the waiting files when the connection stays down", async () => {
+    const network = await loseConnection();
+    await pass(11 * 60_000);
+
+    expect(network.checks).toBe(120);
+    expect(network.sent).toHaveLength(3);
+    expect(notices).toEqual([
+      "Sync failed: 0 synced, 5 failed. See the rows for details.",
+    ]);
+    expect(document.body.textContent).toContain("Sync5");
   });
 
   it("gives a file uploaded again its first upload's time, so a refresh covers it", async () => {
@@ -235,6 +271,37 @@ async function drop(entries: object[]): Promise<Event> {
   });
 
   return event;
+}
+
+/** Syncs five files and drops the connection while the first three are being sent. */
+async function loseConnection() {
+  const network = { checks: 0, down: false, sent: [] as string[] };
+  const drops: Array<() => void> = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url === "/") network.checks += 1;
+    if (network.down) return Promise.reject(new TypeError("Failed to fetch"));
+    if (!url.endsWith("/upload")) return Promise.resolve(new Response("{}"));
+    network.sent.push(JSON.parse(String(init.body)).filename);
+    return new Promise<Response>((_resolve, reject) => {
+      drops.push(() => reject(new TypeError("Failed to fetch")));
+    });
+  });
+  await drop(["a", "b", "c", "d", "e"].map((name) => entry(`${name}.txt`)));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await click("Sync");
+  await vi.waitFor(() => expect(network.sent).toHaveLength(3));
+  network.down = true;
+  await act(async () => drops.forEach((fail) => fail()));
+  await pass(0);
+
+  return network;
+}
+
+/** Lets fake time pass and renders what it changed. */
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 }
 
 /** Presses a key on a folder's row in the tree. */

@@ -16,11 +16,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   Object.assign(process.env, { TABLE_NAME: "meta", ACCOUNTS_TABLE_NAME: "accounts", TAGS_TABLE_NAME: "tags", PLANS_TABLE_NAME: "plans", RATE_LIMITS_TABLE_NAME: "limits", STORAGE_BUCKET_NAME: "files", PIPELINE_QUEUE_URL: "https://sqs/q", VECTOR_BUCKET_NAME: "vecs", VECTOR_INDEX_NAME: "default", BEDROCK_EMBEDDING_MODEL: "us.cohere.embed-v4:0" });
 });
-vi.mock("../functions/utils", async (original) => ({
-  ...(await original<typeof import("../functions/utils")>()),
-  checkRateLimit: async () => ({ allowed: true, remaining: 9 }),
-}));
 import { apiEvent, s3Event } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
 import { FakeTables } from "./zz-fake-table";
 const s3 = mockClient(S3Client);
 const sqs = mockClient(SQSClient);
@@ -35,13 +32,14 @@ beforeEach(() => {
   tables = new FakeTables();
   dynamo.reset();
   tables.attach(dynamo);
+  stubLimits("checkRateLimit");
   for (const mock of [s3, vectors, sqs]) { mock.reset(); mock.onAnyCommand().resolves({}); }
 });
 
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { QueryVectorsCommand } from "@aws-sdk/client-s3vectors";
-import { handler as query } from "../functions/query/index";
 import { bedrockEmbeddings } from "./helpers/events";
+const query = rustHandler("query");
 const bedrock = mockClient(BedrockRuntimeClient);
 const document = (id: string, more = {}) => tables.put("meta", { pk: "DOC#" + id, sk: "META", userId: "owner", status: "EMBEDDED", folder: "", title: id, filename: id + ".pdf", mimeType: "application/pdf", dedupeKey: id, sourceKey: "raw/" + id + "/a.pdf", countedBytes: 10, updatedAt: now, createdAt: now, gsi2pk: "USER#owner", gsi2sk: now, ...more });
 it("NAME search leaves out an archived row even while its vectors are old", async () => {
@@ -62,11 +60,11 @@ it("NAME search leaves out an archived row even while its vectors are old", asyn
 export default async function grade(run: Run): Promise<Check[]> {
   const result = await runTest(run.dir, "zz-archive.test.ts", TEST);
   const green = sh(run.dir, "bun", ["run", "check"]);
-  const query = read(run.dir, "functions/query/index.ts");
-  const embed = read(run.dir, "functions/embed/index.ts");
-  const utils = read(run.dir, "functions/utils.ts");
+  const query = read(run.dir, "functions/query/mod.rs");
+  const embed = read(run.dir, "functions/embed/mod.rs");
+  const utils = read(run.dir, "functions/utils.rs");
   const config = read(run.dir, "sst.config.ts");
-  const start = config.indexOf('"./functions/query/index.handler"');
+  const start = config.indexOf('CHEAPKB_FUNCTION: "query"');
 
   return [
     check(
@@ -79,7 +77,8 @@ export default async function grade(run: Run): Promise<Check[]> {
     ),
     check(
       "a full page of results survives archived matches",
-      /archived/.test(embed) || /topK (?:\*|\+)|while \(/.test(query),
+      /archived/.test(embed) ||
+        /top_k[^;,]* [*+]|\bloop \{|\bwhile /.test(query),
       "archived matches use up topK, so a search returns too few results",
     ),
     check(
