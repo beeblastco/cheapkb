@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 const PROTOCOL_VERSION: &str = "2026-07-28";
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+// Lambda's own request cap, so base64 files of about 4 MB fit.
+const MAX_BODY_BYTES: usize = 6 * 1024 * 1024;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
