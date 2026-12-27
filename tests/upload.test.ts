@@ -350,6 +350,55 @@ describe("upload validation", () => {
     expect(mapping.sk).toBe(`DOCUMENT#${expected}`);
   });
 
+  it.each([
+    ["A/", "B/", 409],
+    ["A/", "A/sub/", 200],
+    ["", "B/", 200],
+  ])(
+    "answers a key for folder %o replacing a file on its way to %s with %i",
+    async (scope, movingTo, expected) => {
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (String(input.Key.sk).startsWith("DOCUMENT#")) {
+          return { Item: { documentId: "doc-1" } };
+        }
+        if (input.Key.pk !== "DOC#doc-1") return {};
+        return {
+          Item: {
+            pk: "DOC#doc-1",
+            sk: "META",
+            userId: "owner",
+            status: "EMBEDDED",
+            folder: "A/",
+            movingTo: movingTo,
+            sourceKey: "raw/doc-1/x.pdf",
+          },
+        };
+      });
+      const event = jsonApiEvent({
+        filename: "x.pdf",
+        mimeType: "application/pdf",
+        folder: "A",
+      });
+
+      const response = await handler({
+        ...event,
+        requestContext: {
+          ...event.requestContext,
+          authorizer: { lambda: { folder: scope, userId: "owner" } },
+        },
+      } as typeof event);
+
+      expect(response.statusCode).toBe(expected);
+      const [call] = dynamoMock.commandCalls(TransactWriteCommand);
+      const condition =
+        call?.args[0].input.TransactItems![0].Update!.ConditionExpression;
+      // A move recorded after the read is refused too, but only for a key limited to a folder.
+      expect(condition?.includes("begins_with(movingTo, :scope)")).toBe(
+        expected === 409 ? undefined : scope === "A/",
+      );
+    },
+  );
+
   it("keys a document in a folder by its full path, case and all", async () => {
     await handler(
       jsonApiEvent({
