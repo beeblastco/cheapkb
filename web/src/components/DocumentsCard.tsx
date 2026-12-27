@@ -180,7 +180,11 @@ const BULK_DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 // How long a folder that took a move glows, as long as a row's landing flash.
 const LANDED_MS = 700;
-// A file waiting under the processing cap keeps its state, so this line is its only sign.
+// Checks before a sync without a connection gives up, about 10 minutes or 30 if each one hangs.
+const NETWORK_CHECKS = 120;
+const NETWORK_CHECK_TIMEOUT_MS = 10000;
+// A file waiting to start keeps its state, so this line is its only sign.
+const WAITING_FOR_NETWORK = "Waiting for a connection";
 const WAITING_FOR_SLOT = "Waiting for a processing slot";
 const PROCESSING_POLL_MS = 5000;
 // A file the server still refuses waits this long, a few times, before it fails.
@@ -829,6 +833,9 @@ export function DocumentsCard({
   const readyCount = items.filter((item) =>
     ["READY", "FAILED"].includes(item.state),
   ).length;
+  const waitingForNetwork = items.some(
+    (item) => item.progress === WAITING_FOR_NETWORK,
+  );
   // The first fetch says so instead of showing "0 documents" before it lands.
   const firstLoad = loading && !documents.length && !items.length;
   // More rows wait to mount, or more documents wait to load once the first page is in.
@@ -1229,11 +1236,46 @@ export function DocumentsCard({
       pending.splice(nextIndex, waiting.length, ...kept);
       setSyncLeft((left) => left - (waiting.length - kept.length));
     };
-    /** Waits for room or a folder move before the worker checks again. */
+    // Set only when a request gets no answer, so any other sync never checks the connection.
+    let offline = false;
+    let failedChecks = 0;
+    let networkCheck: Promise<void> | undefined;
+    /** Asks the site itself, since navigator.onLine can be wrong both ways. */
+    const checkNetwork = async (): Promise<void> => {
+      if (failedChecks >= NETWORK_CHECKS) {
+        throw new Error("Network error. Please check your connection.");
+      }
+      if (failedChecks) await delay(PROCESSING_POLL_MS);
+      try {
+        await fetch("/", {
+          cache: "no-store",
+          method: "HEAD",
+          signal: AbortSignal.timeout(NETWORK_CHECK_TIMEOUT_MS),
+        });
+        offline = false;
+        failedChecks = 0;
+      } catch {
+        failedChecks += 1;
+      }
+      networkCheck = undefined;
+      dropRemoved();
+    };
+    /** Holds a worker's file as removable until the check all workers share ends. */
+    const waitForNetwork = async (item: UploadQueueItem): Promise<void> => {
+      networkCheck ??= checkNetwork();
+      await networkCheck;
+      updateItem(item.id, {
+        error: "",
+        progress: offline ? WAITING_FOR_NETWORK : WAITING_FOR_SLOT,
+        state: "READY",
+      });
+    };
+    /** Waits for a connection, room or a folder move before the worker checks again. */
     const uploadWait = (
       item: UploadQueueItem,
     ): Promise<unknown> | undefined => {
       if (!isStillQueued(item.id)) return undefined;
+      if (offline) return waitForNetwork(item);
       if (isFull()) {
         return delay(PROCESSING_POLL_MS).then((): Promise<void> | undefined => {
           dropRemoved();
@@ -1350,7 +1392,12 @@ export function DocumentsCard({
           } catch (error) {
             // Another tab or a pending replacement can still hit the cap.
             const attempts = retries.get(item.id) ?? 0;
-            const { code, message } = error as Error & { code?: string };
+            const { code, message, status } = error as Error & {
+              code?: string;
+              status?: number;
+            };
+            // Without an API status the connection may be lost, so the next file checks it first.
+            if (!status) offline = true;
             if (code === "PROCESSING_LIMIT" && attempts < PROCESSING_RETRIES) {
               retries.set(item.id, attempts + 1);
               // The request has ended, so the file waits as removable and stops holding a slot.
@@ -1857,7 +1904,11 @@ export function DocumentsCard({
                   >
                     <RefreshCw data-icon="inline-start" />
                     <span className={searchOpen ? "max-sm:sr-only" : undefined}>
-                      {syncing ? "Syncing" : "Sync"}
+                      {waitingForNetwork
+                        ? "Waiting"
+                        : syncing
+                          ? "Syncing"
+                          : "Sync"}
                     </span>
                     {syncing ? syncLeft : readyCount}
                   </Button>
@@ -2682,6 +2733,7 @@ function UploadMetadataSheet({
               {getFileMimeType(item.file)} · {formatBytes(item.file.size)}
               {item.state === "EXTRACTING" ||
               item.state === "SYNCING" ||
+              item.progress === WAITING_FOR_NETWORK ||
               item.progress === WAITING_FOR_SLOT
                 ? ` · ${item.progress}`
                 : ""}
@@ -2806,6 +2858,7 @@ function UploadRow({
           <span className="truncate font-medium">{item.title}</span>
           {item.state === "EXTRACTING" ||
           item.state === "SYNCING" ||
+          item.progress === WAITING_FOR_NETWORK ||
           item.progress === WAITING_FOR_SLOT ? (
             // Keyed by the step, so each new step fades in once.
             <span

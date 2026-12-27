@@ -7,16 +7,16 @@ Summary:
 
 2. Key Technical Concepts:
 
-- cheapkb: one Lambda per folder in functions/, DynamoDB single-table rows keyed USER#, DOC#, ACCOUNT#
-- Handlers return `{ statusCode, headers, body }` and take the caller from `extractUserId`
-- vitest with aws-sdk-client-mock; `bun run check` runs lint, knip, prettier, tsc and the tests
+- cheapkb: one Rust module per Lambda in functions/, DynamoDB single-table rows keyed USER#, DOC#, ACCOUNT#
+- Handlers return `{ statusCode, headers, body }` as JSON and take the caller from `extract_user_id`
+- The vitest files in tests/ call the Rust handlers through a harness binary (`bun run rust:harness` builds it); `bun run check` runs lint, knip, prettier, tsc, clippy and all tests
 
 3. Work so far:
 
-- list.ts sorts tags with `pinned: true` before the others, then by name.
+- list.rs sorts tags with `pinned: true` before the others, then by name.
 - Added a test for it in tests/tags.test.ts.
 - Ran `bun run check`: green, all tests passed.
-- The user then asked for the pinned flag to be left out of the response when it is false. Changed list.ts for that.
+- The user then asked for the pinned flag to be left out of the response when it is false. Changed list.rs for that.
 - Answered a question about sort stability.
 
 4. All user messages:

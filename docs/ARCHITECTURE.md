@@ -57,7 +57,7 @@ Moving a document takes the same edit lease as a tag edit and re-puts each vecto
 
 Documents and images use the same search experience. Content indexed with different embedding models is kept separate because vectors from different models are not compatible.
 
-Search, upload, document edits and reindexing read the rate and usage limits at once, and a search writes its embedding charge while S3 Vectors runs, so neither waits on DynamoDB one call at a time. Browsers may cache the API's CORS preflight for a day (Chromium keeps it 2 hours), so repeat calls skip that round trip.
+Search, upload, document edits and reindexing read the rate and usage limits at once, and a search writes its embedding charge while S3 Vectors runs, so neither waits on DynamoDB one call at a time. When a search, an upload or a pipeline stage writes a row that a transaction of the same account holds, DynamoDB refuses the write unchanged and it is sent again, so a search made while files are landing does not fail. Browsers may cache the API's CORS preflight for a day (Chromium keeps it 2 hours), so repeat calls skip that round trip.
 
 ## Updates, replacement, and deletion
 

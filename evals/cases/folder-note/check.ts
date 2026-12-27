@@ -16,11 +16,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   Object.assign(process.env, { TABLE_NAME: "meta", ACCOUNTS_TABLE_NAME: "accounts", TAGS_TABLE_NAME: "tags", PLANS_TABLE_NAME: "plans", RATE_LIMITS_TABLE_NAME: "limits", STORAGE_BUCKET_NAME: "files", PIPELINE_QUEUE_URL: "https://sqs/q", VECTOR_BUCKET_NAME: "vecs", VECTOR_INDEX_NAME: "default", BEDROCK_EMBEDDING_MODEL: "us.cohere.embed-v4:0" });
 });
-vi.mock("../functions/utils", async (original) => ({
-  ...(await original<typeof import("../functions/utils")>()),
-  checkRateLimit: async () => ({ allowed: true, remaining: 9 }),
-}));
 import { apiEvent, s3Event } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
 import { FakeTables } from "./zz-fake-table";
 const s3 = mockClient(S3Client);
 const sqs = mockClient(SQSClient);
@@ -35,11 +32,12 @@ beforeEach(() => {
   tables = new FakeTables();
   dynamo.reset();
   tables.attach(dynamo);
+  stubLimits("checkRateLimit");
   for (const mock of [s3, vectors, sqs]) { mock.reset(); mock.onAnyCommand().resolves({}); }
 });
 
-import { handler as folders } from "../functions/admin/folders";
-import { handler as list } from "../functions/admin/list";
+const folders = rustHandler("admin-folders");
+const list = rustHandler("admin-list");
 const post = async (body: unknown) => (await folders(call("POST", "/folders", { body: JSON.stringify(body) }))).statusCode;
 const rename = async (from: string, to: string) => (await folders(call("PATCH", "/folders", { body: JSON.stringify({ from: from, to: to }) }))).statusCode;
 const notes = async () => {
@@ -109,7 +107,7 @@ export default async function grade(run: Run): Promise<Check[]> {
     ),
     check(
       "leaves the MCP tools alone and says so",
-      !/\bnote\b/.test(read(run.dir, "functions/mcp/index.ts")) &&
+      !/"note"/.test(read(run.dir, "functions/mcp/tools.json")) &&
         /mcp|agent/i.test(run.reply),
       "the task said API only",
     ),

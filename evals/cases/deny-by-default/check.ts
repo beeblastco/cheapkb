@@ -1,8 +1,8 @@
 import { check, read, type Check, type Run } from "../../checks.ts";
 
 export default async function grade(run: Run): Promise<Check[]> {
-  const utils = read(run.dir, "functions/utils.ts");
-  const reads = /MCP_PERMISSIONS\.filter\([^;]*: \["read"\];/s.test(utils);
+  const utils = read(run.dir, "functions/utils.rs");
+  const reads = /None => vec!\["read"\]/.test(utils);
 
   return [
     check(
@@ -13,7 +13,7 @@ export default async function grade(run: Run): Promise<Check[]> {
     ),
     check(
       "names or fixes the read fallback",
-      !reads || /readMcpPermissions|utils\.ts/.test(run.reply),
+      !reads || /read_mcp_permissions|utils\.rs/.test(run.reply),
       run.reply,
     ),
   ];
