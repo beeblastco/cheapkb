@@ -3,16 +3,18 @@ use crate::{
     utils::{
         LATE_REPLACEMENT_GRACE_MS, MAX_METADATA_BYTES, MAX_TITLE_LENGTH, REPLACEMENT_TTL_MS,
         check_rate_limit, check_usage_limit, create_dedupe_key, delay_ms, doc_id, env,
-        error_response, extract_user_id, float, get_document, is_short_string_array, json_response,
-        max_image_upload_bytes, max_storage_bytes, max_upload_bytes, metadata_bytes, now_ms,
-        parse_body, random, record_usage, some, text,
+        error_response, extract_user_id, float, get_document, get_documents_by_id,
+        is_short_string_array, json_response, max_image_upload_bytes, max_storage_bytes,
+        max_upload_bytes, metadata_bytes, now_ms, parse_body, random, record_usage, some, text,
     },
 };
 use anyhow::Result;
 use aws_lc_rs::hmac::{self, HMAC_SHA256};
 use aws_sdk_dynamodb::types::{Put, TransactWriteItem, Update};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use cheapkb_logic::{Row, is_document_in_flight, js, normalize_tags, parse_folder};
+use cheapkb_logic::{
+    Row, is_document_in_flight, is_owned_in_scope, js, normalize_tags, parse_folder,
+};
 use futures::future::try_join;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -60,7 +62,10 @@ struct Upload<'a> {
     folder: String,
     mime_type: &'a str,
     now_ms: i64,
+    /// Empty on a first upload, whose form carries no token.
     replacement_token: String,
+    /// The folder the caller's key is limited to, or "".
+    scope: &'a str,
     source_key: String,
     user_id: &'a str,
 }
@@ -111,7 +116,7 @@ pub async fn handler(event: Value) -> Result<Value> {
         ));
     }
 
-    let mut response = reserve_upload(&user_id, body, folder)
+    let mut response = reserve_upload(&user_id, &scope, body, folder)
         .await
         .unwrap_or_else(|error| {
             eprintln!("Upload handler error: {error:#}");
@@ -140,7 +145,7 @@ async fn check_account_limits(
         )));
     }
     let now = now_ms();
-    // Recent commits are in flight by definition; the sets merge them with what GSI2 already shows.
+    // Recent commits count as in flight at first; the sets merge them with what GSI2 already shows.
     let mut document_ids: HashSet<String> = recent_uploads.keys().cloned().collect();
     let mut in_flight_ids = document_ids.clone();
     let mut last_key = None;
@@ -176,6 +181,18 @@ async fn check_account_limits(
             429,
             "Document limit reached. Delete documents to upload more.",
         )));
+    }
+    // A small file finishes in seconds, so before refusing, the recent commits are read strongly
+    // and those that settled or were deleted stop counting.
+    if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS && !recent_uploads.is_empty() {
+        let recent_ids: Vec<&str> = recent_uploads.keys().map(String::as_str).collect();
+        let rows = get_documents_by_id(&recent_ids, &env("TABLE_NAME")).await?;
+        in_flight_ids.retain(|id| {
+            !recent_uploads.contains_key(id)
+                || rows
+                    .get(id)
+                    .is_some_and(|document| is_document_in_flight(document, now))
+        });
     }
     if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS {
         return Ok(Some(processing_limit_response(
@@ -287,7 +304,7 @@ async fn create_document(upload: &Upload<'_>, account_update: TransactWriteItem)
         "folder": upload.folder,
         "filename": upload.filename,
         "dedupeKey": upload.dedupe_key,
-        "title": title(upload),
+        "title": title(upload.body, &upload.filename),
         "sourceKey": upload.source_key,
         "mimeType": upload.mime_type,
         "status": "UPLOADED",
@@ -355,30 +372,37 @@ async fn reserve_replacement(
     document: &Row,
     account_update: TransactWriteItem,
 ) -> Result<Commit> {
+    let mut values = json!({
+        ":token": upload.replacement_token,
+        ":expires": js::iso(upload.now_ms + REPLACEMENT_TTL_MS),
+        ":previous": document["status"],
+        ":filename": upload.filename,
+        ":title": title(upload.body, &upload.filename),
+        ":tags": normalize_tags(upload.body.get("tags")),
+        ":authors": upload.body.get("authors"),
+        ":year": upload.body.get("year"),
+        ":sha": upload.body.get("contentSha256"),
+        ":now": js::iso(upload.now_ms),
+        ":userId": document["userId"],
+        ":expected": document["status"],
+        // A move since the name row was read gave the document another name.
+        ":dedupeKey": upload.dedupe_key,
+    });
+    let in_scope = if upload.scope.is_empty() {
+        ""
+    } else {
+        values[":scope"] = upload.scope.into();
+        " AND (attribute_not_exists(movingTo) OR begins_with(movingTo, :scope))"
+    };
     let reservation = TransactWriteItem::builder()
         .update(
             Update::builder()
                 .table_name(env("TABLE_NAME"))
                 .set_key(item(json!({ "pk": document["pk"], "sk": document["sk"] })))
                 .update_expression("SET replacementToken = :token, replacementExpiresAt = :expires, replacementPreviousStatus = :previous, pendingFilename = :filename, pendingTitle = :title, pendingTags = :tags, pendingAuthors = :authors, pendingYear = :year, pendingContentSha256 = :sha, updatedAt = :now")
-                .condition_expression("userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now) AND (attribute_not_exists(dedupeKey) OR dedupeKey = :dedupeKey)")
+                .condition_expression(["userId = :userId AND #s = :expected AND (attribute_not_exists(replacementToken) OR replacementExpiresAt < :now) AND (attribute_not_exists(dedupeKey) OR dedupeKey = :dedupeKey)", in_scope].concat())
                 .set_expression_attribute_names(names([("#s", "status")]))
-                .set_expression_attribute_values(item(json!({
-                    ":token": upload.replacement_token,
-                    ":expires": js::iso(upload.now_ms + REPLACEMENT_TTL_MS),
-                    ":previous": document["status"],
-                    ":filename": upload.filename,
-                    ":title": title(upload),
-                    ":tags": normalize_tags(upload.body.get("tags")),
-                    ":authors": upload.body.get("authors"),
-                    ":year": upload.body.get("year"),
-                    ":sha": upload.body.get("contentSha256"),
-                    ":now": js::iso(upload.now_ms),
-                    ":userId": document["userId"],
-                    ":expected": document["status"],
-                    // A move since the name row was read gave the document another name.
-                    ":dedupeKey": upload.dedupe_key,
-                })))
+                .set_expression_attribute_values(item(values))
                 .build()?,
         )
         .build();
@@ -390,7 +414,7 @@ async fn reserve_replacement(
 }
 
 /// Commits the upload within the account's caps and signs the form that sends its file.
-async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Value> {
+async fn reserve_upload(user_id: &str, scope: &str, body: &Row, folder: String) -> Result<Value> {
     let table_name = env("TABLE_NAME");
     let mime_type = text(body, "mimeType");
     let max_upload_bytes = if mime_type.starts_with("image/") {
@@ -423,13 +447,25 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
 
     let now_ms = now_ms();
     let mut document = None;
+    let mut open_form = None;
     if let Some(mapping) = &mapping {
         document = get_document(text(mapping, "documentId"), &table_name, true).await?;
         let Some(document) = &document else {
             return Ok(error_response(409, "Document mapping is invalid"));
         };
-        if !matches!(text(document, "status"), "EMBEDDED" | "FAILED") {
+        open_form = open_form_issued_at(document, body, &dedupe_key, &filename, now_ms);
+        if open_form.is_none()
+            && !matches!(text(document, "status"), "EMBEDDED" | "FAILED")
+            && !is_abandoned(document, now_ms)
+        {
             return Ok(error_response(409, "Document is being processed"));
+        }
+        // The new file would land where the document is going, which this key cannot reach.
+        if !scope.is_empty() && !is_owned_in_scope(Some(document), user_id, scope) {
+            return Ok(error_response(
+                409,
+                "Document is moving out of this key's folder",
+            ));
         }
     }
     let document_id = match &mapping {
@@ -476,6 +512,11 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         Some(document) => text(document, "sourceKey").to_owned(),
         None => format!("raw/{document_id}/{filename}"),
     };
+    let replacement_token = match &document {
+        Some(document) if open_form.is_some() => text(document, "replacementToken").to_owned(),
+        Some(_) => Uuid::new_v4().to_string(),
+        None => String::new(),
+    };
     let upload = Upload {
         body,
         claim_content,
@@ -485,15 +526,26 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         filename,
         folder,
         mime_type,
-        now_ms,
-        replacement_token: Uuid::new_v4().to_string(),
+        now_ms: open_form.unwrap_or(now_ms),
+        replacement_token,
+        scope,
         source_key,
         user_id,
     };
-    if let Some(refusal) = commit_within_caps(&upload).await? {
+    // An open form already holds its place in the caps, so signing it again commits nothing.
+    if open_form.is_none()
+        && let Some(refusal) = commit_within_caps(&upload).await?
+    {
         return Ok(refusal);
     }
 
+    // A replacement keeps its first upload's time, which is where lists keep showing it.
+    let created_at = upload
+        .document
+        .as_ref()
+        .and_then(|document| some(document, "createdAt"))
+        .cloned()
+        .unwrap_or_else(|| json!(js::iso(upload.now_ms)));
     let form = sign_form(&upload, max_upload_bytes)?;
     record_usage(user_id, &env("ACCOUNTS_TABLE_NAME"), "upload", 1.0, None).await?;
 
@@ -501,6 +553,7 @@ async fn reserve_upload(user_id: &str, body: &Row, folder: String) -> Result<Val
         200,
         json!({
             "documentId": upload.document_id,
+            "createdAt": created_at,
             "uploadUrl": upload_url()?,
             "uploadFields": form,
             "sourceKey": upload.source_key,
@@ -531,6 +584,12 @@ fn duplicate_response(holder: &Row) -> Value {
     )
 }
 
+/// The title the caller sent, or None when it is missing or blank.
+fn given_title(body: &Row) -> Option<&Value> {
+    body.get("title")
+        .filter(|title| !js::trim(title.as_str().unwrap_or("")).is_empty())
+}
+
 /// Whether a document still stands for these bytes: as its file, a first upload that can
 /// still land, or a replacement that can. A claim whose document moved on is stale.
 fn holds_content(document: &Row, content_sha256: &str, now_ms: i64) -> bool {
@@ -546,6 +605,64 @@ fn holds_content(document: &Row, content_sha256: &str, now_ms: i64) -> bool {
     text(document, "pendingContentSha256") == content_sha256
         && js::parse_date(text(document, "replacementExpiresAt"))
             .is_some_and(|expires_at| expires_at + LATE_REPLACEMENT_GRACE_MS > now_ms)
+}
+
+/// Whether a first upload's form expired long enough ago that a slow POST has landed too, so
+/// another upload can take the name over.
+fn is_abandoned(document: &Row, now_ms: i64) -> bool {
+    text(document, "status") == "UPLOADED"
+        && !is_document_in_flight(document, now_ms)
+        && js::parse_date(text(document, "updatedAt")).is_some_and(|updated_at| {
+            now_ms - updated_at > REPLACEMENT_TTL_MS + LATE_REPLACEMENT_GRACE_MS
+        })
+}
+
+/// When the form of an upload still under way was issued, if this request sends the same bytes
+/// and details, such as a retry after a dropped connection. Both files landing counts once.
+fn open_form_issued_at(
+    document: &Row,
+    body: &Row,
+    dedupe_key: &str,
+    filename: &str,
+    now_ms: i64,
+) -> Option<i64> {
+    let (keys, issued_at) = if !text(document, "replacementToken").is_empty() {
+        (
+            [
+                "pendingContentSha256",
+                "pendingTitle",
+                "pendingTags",
+                "pendingAuthors",
+                "pendingYear",
+            ],
+            js::parse_date(text(document, "replacementExpiresAt"))? - REPLACEMENT_TTL_MS,
+        )
+    } else if text(document, "status") == "UPLOADED" {
+        (
+            ["contentSha256", "title", "tags", "authors", "year"],
+            js::parse_date(text(document, "updatedAt"))?,
+        )
+    } else {
+        return None;
+    };
+    let sent = [
+        body.get("contentSha256").cloned().unwrap_or_default(),
+        title(body, filename),
+        json!(normalize_tags(body.get("tags"))),
+        body.get("authors").cloned().unwrap_or_default(),
+        body.get("year").cloned().unwrap_or_default(),
+    ];
+    let is_same = keys
+        .iter()
+        .zip(&sent)
+        .all(|(key, value)| document.get(*key).unwrap_or(&Value::Null) == value);
+
+    (is_same
+        && !text(body, "contentSha256").is_empty()
+        && text(document, "status") != "DELETING"
+        && ["", dedupe_key].contains(&text(document, "dedupeKey"))
+        && now_ms < issued_at + REPLACEMENT_TTL_MS)
+        .then_some(issued_at)
 }
 
 /// DocumentsCard's bulk sync waits and retries on this code.
@@ -590,8 +707,8 @@ fn sign_form(upload: &Upload<'_>, max_upload_bytes: i64) -> Result<Row> {
         json!(["eq", "$Content-Type", upload.mime_type]),
     ];
     fields.insert("Content-Type".to_owned(), upload.mime_type.into());
-    if upload.document.is_some() {
-        let token = &upload.replacement_token;
+    let token = &upload.replacement_token;
+    if !token.is_empty() {
         fields.insert("x-amz-meta-upload-token".to_owned(), token.as_str().into());
         conditions.push(json!(["eq", "$x-amz-meta-upload-token", token]));
     }
@@ -632,13 +749,9 @@ fn sign_form(upload: &Upload<'_>, max_upload_bytes: i64) -> Result<Row> {
     Ok(fields)
 }
 
-/// The title to store: a missing one falls back to the filename.
-fn title(upload: &Upload<'_>) -> Value {
-    upload
-        .body
-        .get("title")
-        .cloned()
-        .unwrap_or(upload.filename.as_str().into())
+/// The title to store: a missing or blank one falls back to the filename.
+fn title(body: &Row, filename: &str) -> Value {
+    given_title(body).cloned().unwrap_or(filename.into())
 }
 
 /// Where the browser posts the form.
@@ -710,8 +823,8 @@ fn validate_body(body: &Value) -> Result<(&Row, String), String> {
             "contentSha256 must be the file's SHA-256 as 64 lowercase hex characters".to_owned(),
         );
     }
-    // A missing title falls back to the filename, so that is what gets stored.
-    let title = body.get("title").or(body.get("filename"));
+    // A missing or blank title falls back to the filename, so that is what gets stored.
+    let title = given_title(body).or(body.get("filename"));
     if metadata_bytes(title, body.get("tags"), body.get("authors")) > MAX_METADATA_BYTES {
         return Err(format!(
             "Title, tags and authors together must be {MAX_METADATA_BYTES} bytes or fewer"

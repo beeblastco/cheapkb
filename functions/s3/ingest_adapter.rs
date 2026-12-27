@@ -116,11 +116,11 @@ async fn dispatch(upload: &Upload<'_>, document: &Row, object_size: f64) -> Resu
         &accounts_table_name,
         object_size - float(document, "countedBytes"),
         Some(&format!("ingest:{}", upload.event_id)),
-        Some(count_bytes(
+        vec![count_bytes(
             upload.document_id,
             "#s = :queued",
             json!({ ":counted": js::number(object_size), ":queued": "QUEUED" }),
-        )?),
+        )?],
         None,
         upload.late.then(|| max_storage_bytes() as f64),
     )
@@ -379,7 +379,7 @@ async fn recount_storage(upload: &Upload<'_>, document: &Row, capped: bool) -> R
             &env("ACCOUNTS_TABLE_NAME"),
             object_size - counted_bytes,
             Some(&format!("recount:{}:{object_size}", upload.event_id)),
-            Some(count_bytes(upload.document_id, condition, values)?),
+            vec![count_bytes(upload.document_id, condition, values)?],
             None,
             capped.then(|| max_storage_bytes() as f64),
         )
@@ -528,8 +528,9 @@ async fn skip_stale_replacement(upload: &Upload<'_>, document: &Row) -> Result<b
     if token.map(String::as_str) == Some(replacement_token) {
         return Ok(false);
     }
-    // The old token-less POST can still overwrite a dispatched source, so charge what now sits there.
-    if is_dispatched(document) {
+    // The old token-less POST can still overwrite a dispatched source, or land first after its
+    // name was taken over, so charge what now sits there.
+    if is_dispatched(document) || text(document, "status") == "UPLOADED" {
         recount_storage(upload, document, true).await?;
     }
     println!(

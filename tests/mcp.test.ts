@@ -232,6 +232,37 @@ describe("MCP", () => {
     expect(await (form.get("file") as Blob).text()).toBe("# Notes");
   });
 
+  it("names the document to delete when the file cannot be sent to storage", async () => {
+    const apiKey = await trustDefaultKey();
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("socket hang up");
+    });
+    const client = await connect(apiKey, "2026-07-28");
+
+    const added = await client.callTool({
+      name: "add_document",
+      arguments: {
+        filename: "notes.md",
+        mimeType: "text/markdown",
+        content: "# Notes",
+      },
+    });
+    await client.close();
+
+    expect(added.isError).toBe(true);
+    const [{ text }] = added.content as Array<{ text: string }>;
+    const { documentId, error } = JSON.parse(text);
+    expect(error).toBe(
+      "The file may not have reached storage. Delete this document before adding it again.",
+    );
+    expect(
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems![1].Put!.Item!.pk,
+    ).toBe(`DOC#${documentId}`);
+  });
+
   it("searches by an image alone, scoped to the key's user", async () => {
     const apiKey = await trustKey({});
     dynamoMock.on(PutCommand).resolves({});
@@ -503,6 +534,11 @@ describe("MCP", () => {
     const apiKey = await trustKey({});
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: [] } });
+    dynamoMock
+      .on(QueryCommand, {
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      })
+      .resolves({ Items: [{ sk: "FOLDER#projects/acme/" }] });
     dynamoMock.on(BatchWriteCommand).resolves({});
     const client = await connect(apiKey, "2026-07-28");
 
@@ -667,6 +703,28 @@ describe("MCP", () => {
     expect(deleted.isError).toBe(true);
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+
+  it("adds a 4 MB file, which base64 makes a third larger", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
+    );
+    const client = await connect(apiKey, "2026-07-28");
+
+    const added = await client.callTool({
+      name: "add_document",
+      arguments: {
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        content: Buffer.alloc(4_000_000).toString("base64"),
+      },
+    });
+    await client.close();
+
+    expect(added.isError).toBe(false);
   });
 
   it("refuses empty or non-base64 content before reserving the filename", async () => {

@@ -1301,7 +1301,7 @@ export function DocumentsCard({
             counted = true;
             // A rename while it waited moved it, so it uploads to the folder's new path.
             const folder = queuedFolder(item);
-            const documentId = await uploadDocument(
+            const { createdAt, documentId } = await uploadDocument(
               token,
               item.file,
               {
@@ -1315,7 +1315,8 @@ export function DocumentsCard({
             );
             const now = new Date().toISOString();
             const queued: Document = {
-              createdAt: now,
+              // A refresh covers rows since their upload, so a replaced file needs its first one.
+              createdAt: createdAt ?? now,
               documentId: documentId,
               folder: folder,
               inFlight: true,

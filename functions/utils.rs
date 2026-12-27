@@ -15,7 +15,8 @@ use aws_sdk_bedrockruntime::{
     types::Trace,
 };
 use aws_sdk_dynamodb::types::{
-    DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem, Update, WriteRequest,
+    CancellationReason, DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem,
+    Update, WriteRequest,
 };
 use aws_sdk_s3::types::{Delete, ObjectIdentifier};
 use aws_sdk_s3vectors::types::PutInputVector;
@@ -44,8 +45,12 @@ pub const MCP_PERMISSIONS: [&str; 4] = ["read", "write", "delete", "admin"];
 const VECTOR_GET_BATCH: usize = 100;
 const VECTOR_DELETE_BATCH: usize = 500;
 const CHUNK_DELETE_BACKOFF_MS: u64 = 100;
-// Upload commits also write the account row, so a lost storage update waits a moment.
-const STORAGE_RETRY_BACKOFF_MS: f64 = 50.0;
+// Files that land together all write one account row. The waits add up to 3.9 seconds at
+// most, so a delete still finishes within its 10 second timeout.
+const CONFLICT_ATTEMPTS: u32 = 12;
+const CONFLICT_BACKOFF_MS: f64 = 50.0;
+// Tries when something other than the race for the row refused the write.
+const REFUSED_ATTEMPTS: u32 = 3;
 // The upload form's TTL, shared so upload, list and sweeper agree.
 pub const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;
 // A replacement POST that starts just before its form expires can land this much later.
@@ -871,52 +876,101 @@ pub async fn record_usage(
     let event_key = json!({ "pk": pk, "sk": format!("USAGEEVENT#{operation_id}") });
     let mut event = event_key.clone();
     event["ttl"] = ttl.into();
-    let written = dynamo()
-        .transact_write_items()
-        .transact_items(
-            TransactWriteItem::builder()
-                .update(
-                    Update::builder()
-                        .table_name(table_name)
-                        .set_key(key)
-                        .update_expression(expression)
-                        .set_expression_attribute_names(attribute_names)
-                        .set_expression_attribute_values(values)
-                        .build()?,
-                )
-                .build(),
-        )
-        .transact_items(
-            TransactWriteItem::builder()
-                .put(
-                    Put::builder()
-                        .table_name(table_name)
-                        .set_item(item(event))
-                        .condition_expression("attribute_not_exists(pk)")
-                        .build()?,
-                )
-                .build(),
-        )
-        .send()
-        .await
-        .map_err(anyhow::Error::from);
-    if let Err(error) = written {
-        if cancellation_reasons(&error).is_none() {
+    let transact_items = vec![
+        TransactWriteItem::builder()
+            .update(
+                Update::builder()
+                    .table_name(table_name)
+                    .set_key(key)
+                    .update_expression(expression)
+                    .set_expression_attribute_names(attribute_names)
+                    .set_expression_attribute_values(values)
+                    .build()?,
+            )
+            .build(),
+        TransactWriteItem::builder()
+            .put(
+                Put::builder()
+                    .table_name(table_name)
+                    .set_item(item(event))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?,
+            )
+            .build(),
+    ];
+    // Files that land together share the day's row. The marker keeps a repeat from counting twice.
+    let mut attempt = 0;
+    loop {
+        let written = dynamo()
+            .transact_write_items()
+            .set_transact_items(Some(transact_items.clone()))
+            .send()
+            .await
+            .map_err(anyhow::Error::from);
+        let Err(error) = written else {
+            return Ok(());
+        };
+        let Some(reasons) = cancellation_reasons(&error) else {
             return Err(error);
-        }
+        };
         let existing = dynamo()
             .get_item()
             .table_name(table_name)
-            .set_key(item(event_key))
+            .set_key(item(event_key.clone()))
             .consistent_read(true)
             .send()
             .await?;
-        if existing.item.is_none() {
+        if existing.item.is_some() {
+            return Ok(());
+        }
+        let is_conflict = reasons
+            .iter()
+            .any(|reason| reason.code() == Some("TransactionConflict"));
+        attempt += 1;
+        if !is_conflict || attempt == CONFLICT_ATTEMPTS {
             return Err(error);
         }
+        wait_after_conflict(attempt - 1).await;
     }
+}
 
-    Ok(())
+/// Refunds a batch a bulk delete just marked with one write of the account row, under the operation
+/// ids its cleanups check. When it fails nothing is written, and each cleanup refunds its own.
+pub async fn refund_marked(user_id: &str, marked: &[Row]) {
+    // Whoever marked a document DELETING earlier may have refunded it already.
+    let documents: Vec<&Row> = marked
+        .iter()
+        .filter(|document| {
+            text(document, "status") != "DELETING" && float(document, "countedBytes") > 0.0
+        })
+        .collect();
+    let bytes: f64 = documents
+        .iter()
+        .map(|document| float(document, "countedBytes"))
+        .sum();
+    let table_name = env("ACCOUNTS_TABLE_NAME");
+    let refunded = async {
+        let operations = documents
+            .iter()
+            .map(|document| {
+                let document_id = doc_id(text(document, "pk"));
+                let operation = Put::builder()
+                    .table_name(&table_name)
+                    .set_item(item(json!({
+                        "pk": format!("ACCOUNT#{user_id}"),
+                        "sk": format!("STORAGE#delete:{document_id}"),
+                        "ttl": now_ms().div_euclid(1000) + 90 * DAY_SECONDS,
+                    })))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?;
+                Ok(TransactWriteItem::builder().put(operation).build())
+            })
+            .collect::<Result<_>>()?;
+        update_storage_bytes(user_id, &table_name, -bytes, None, operations, None, None).await
+    };
+    if let Err(error) = refunded.await {
+        eprintln!("[storage] Left a bulk refund to the cleanups: {error:#}");
+    }
 }
 
 /// Sets the tags and folder on a document's vectors and returns how many were rewritten.
@@ -1055,19 +1109,19 @@ pub async fn update_storage_bytes(
     table_name: &str,
     delta_bytes: f64,
     operation_id: Option<&str>,
-    also_write: Option<TransactWriteItem>,
+    also_write: Vec<TransactWriteItem>,
     expected_bytes: Option<f64>,
     cap_bytes: Option<f64>,
 ) -> Result<bool> {
     // A paired write must still run, with its condition, when the bytes do not change.
-    if delta_bytes == 0.0 && also_write.is_none() {
+    if delta_bytes == 0.0 && also_write.is_empty() {
         return Ok(true);
     }
     let pk = format!("ACCOUNT#{user_id}");
     let profile_key = json!({ "pk": pk, "sk": "PROFILE" });
     let operation_key = operation_id.map(|id| json!({ "pk": pk, "sk": format!("STORAGE#{id}") }));
 
-    for attempt in 0..3 {
+    for attempt in 0..CONFLICT_ATTEMPTS {
         if let Some(operation_key) = &operation_key {
             let existing = dynamo()
                 .get_item()
@@ -1159,15 +1213,21 @@ pub async fn update_storage_bytes(
             .send()
             .await
             .map_err(anyhow::Error::from);
-        match written {
-            Ok(_) => return Ok(true),
-            Err(error) if cancellation_reasons(&error).is_none() => return Err(error),
-            Err(_) if attempt < 2 => {
-                let wait = f64::from(attempt + 1) + random();
-                delay_ms((wait * STORAGE_RETRY_BACKOFF_MS) as u64).await;
-            }
-            Err(_) => {}
+        let Err(error) = written else {
+            return Ok(true);
+        };
+        let Some(reasons) = cancellation_reasons(&error) else {
+            return Err(error);
+        };
+        let attempts = if lost_account_row(reasons) {
+            CONFLICT_ATTEMPTS
+        } else {
+            REFUSED_ATTEMPTS
+        };
+        if attempt + 1 >= attempts {
+            break;
         }
+        wait_after_conflict(attempt).await;
     }
 
     bail!("Storage usage changed concurrently")
@@ -1500,6 +1560,12 @@ async fn sum_usage_nano(
     }
 }
 
+/// Random waits that grow for the first tries, so writes that met once spread out.
+async fn wait_after_conflict(attempt: u32) {
+    let wait = f64::from(attempt.min(5) + 1) * (0.5 + random());
+    delay_ms((wait * CONFLICT_BACKOFF_MS) as u64).await;
+}
+
 /// Returns vector metadata with its tags and folder replaced, dropping a key when empty, and
 /// the row's title, authors and file link put back. Used by rewrite_document_vectors.
 fn apply_document_fields(metadata: Option<Value>, fields: &DocumentFields) -> Value {
@@ -1556,6 +1622,19 @@ fn embedding_price_per_token() -> f64 {
         .filter(|price: &f64| price.is_finite() && *price > 0.0)
         .unwrap_or(0.12)
         / 1_000_000.0
+}
+
+/// Whether only another write to the account row refused a storage charge. A refused document
+/// or operation row is not a race that waiting wins.
+fn lost_account_row(reasons: &[CancellationReason]) -> bool {
+    reasons
+        .iter()
+        .enumerate()
+        .all(|(index, reason)| match reason.code() {
+            Some("ConditionalCheckFailed") => index == 0,
+            Some("None" | "TransactionConflict") | None => true,
+            Some(_) => false,
+        })
 }
 
 /// A number from 0 up to 1 that spreads out retries.

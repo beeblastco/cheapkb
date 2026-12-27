@@ -442,7 +442,7 @@ describe("frontend", () => {
           "reports/2026/",
           vi.fn(),
         ),
-      ).resolves.toBe("doc-1");
+      ).resolves.toMatchObject({ documentId: "doc-1" });
       // The upload request carries the SHA-256 of "hello" for the duplicate check, and the
       // folder the file lands in.
       const body = JSON.parse(fetchMock.mock.calls[0][1].body);

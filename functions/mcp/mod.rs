@@ -160,7 +160,7 @@ async fn add_document(caller: &Caller, mut args: Row) -> Result<Value> {
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob\"\r\nContent-Type: {mime_type}\r\n\r\n"
     );
     let end = format!("\r\n--{boundary}--\r\n");
-    let (status, _, _) = aws::fetch(
+    let sent = aws::fetch(
         "POST",
         upload["uploadUrl"].as_str().unwrap_or(""),
         &[(
@@ -170,12 +170,22 @@ async fn add_document(caller: &Caller, mut args: Row) -> Result<Value> {
         [form.as_bytes(), &bytes, end.as_bytes()].concat(),
         Duration::from_secs(60),
     )
-    .await?;
-    if !(200..300).contains(&status) {
+    .await;
+    let failure = match sent {
+        Ok((200..300, _, _)) => None,
+        Ok(_) => Some("Storage rejected the file. Delete this document before adding it again."),
+        Err(error) => {
+            eprintln!("[mcp] add_document upload: {error:#}");
+            Some(
+                "The file may not have reached storage. Delete this document before adding it again.",
+            )
+        }
+    };
+    if let Some(message) = failure {
         return Ok(json!({
             "statusCode": 502,
             "body": js::stringify(&json!({
-                "error": "Storage rejected the file. Delete this document before adding it again.",
+                "error": message,
                 "documentId": upload["documentId"],
             })),
         }));
