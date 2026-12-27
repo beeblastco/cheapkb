@@ -12,7 +12,12 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { chromium, type Browser, type Page, type Route } from "playwright-core";
-import type { Document, Tag, UsageSummary } from "../web/src/lib/types.ts";
+import type {
+  Document,
+  FolderSummary,
+  Tag,
+  UsageSummary,
+} from "../web/src/lib/types.ts";
 
 const DIST_DIR = resolve("web/dist");
 const BUDGETS_PATH = "scripts/render-budgets.json";
@@ -279,13 +284,15 @@ async function measure(browser: Browser): Promise<Record<string, RenderCount>> {
   }
   counts["signed-in-boot"] = await takeCounts(session);
 
-  // One in-flight row moves to its next status; the visibility listener polls at once.
+  // One in-flight row finishes, which also moves the folder counts; the visibility listener
+  // polls at once.
   const polls = session.served["GET /documents"];
   session.documents = session.documents.map((document, index) =>
     index === 0
       ? {
           ...document,
-          status: "PARSING",
+          inFlight: false,
+          status: "EMBEDDED",
           updatedAt: new Date(FIXTURE_NOW).toISOString(),
         }
       : document,
@@ -489,29 +496,18 @@ function apiResponse(
     const next = start + limit < listed.length ? String(start + limit) : null;
     return [
       200,
-      { count: page.length, cursor: next, documents: page, folders: [] },
+      {
+        count: page.length,
+        cursor: next,
+        documents: page,
+        folders: [],
+        // Only a refresh gets the folder counts with its documents.
+        ...(since ? { summaries: folderSummaries(session) } : {}),
+      },
     ];
   }
   if (key === "GET /folders") {
-    const kept = session.documents.filter(
-      (document) => document.status !== "DELETING",
-    );
-    const count = (status: string): number =>
-      kept.filter((document) => document.status === status).length;
-    return [
-      200,
-      {
-        folders: [
-          {
-            count: kept.length,
-            failed: count("FAILED"),
-            files: kept.length,
-            indexed: count("EMBEDDED"),
-            path: "",
-          },
-        ],
-      },
-    ];
+    return [200, { folders: folderSummaries(session) }];
   }
   if (key === "GET /tags") return [200, { tags: TAGS }];
   if (key === "GET /account/usage") return [200, USAGE];
@@ -572,6 +568,25 @@ function fakeIdentity(): { key: string; value: string } {
       },
     }),
   };
+}
+
+// The counts GET /folders gives: every document sits at the top level.
+function folderSummaries(session: Session): FolderSummary[] {
+  const kept = session.documents.filter(
+    (document) => document.status !== "DELETING",
+  );
+  const count = (status: string): number =>
+    kept.filter((document) => document.status === status).length;
+
+  return [
+    {
+      count: kept.length,
+      failed: count("FAILED"),
+      files: kept.length,
+      indexed: count("EMBEDDED"),
+      path: "",
+    },
+  ];
 }
 
 // Runs in the page before any app script: seeds the identity, records CSP violations, and
