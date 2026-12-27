@@ -1,6 +1,6 @@
 use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
-    utils::{capture_event, env, get_document, into_row, now_ms, text},
+    utils::{capture_event, env, get_document, into_row, now_ms, queue_group, text},
 };
 use anyhow::Result;
 use aws_sdk_dynamodb::types::ReturnValue;
@@ -202,6 +202,7 @@ async fn redrive_pipeline_message(body: &str) -> Result<bool> {
         aws::sqs()
             .send_message()
             .queue_url(env("PIPELINE_QUEUE_URL"))
+            .set_message_group_id(queue_group(text(&document, "userId")))
             .message_body(js::stringify(&again))
             .send()
             .await?;

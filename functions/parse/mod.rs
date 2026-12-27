@@ -4,7 +4,7 @@ use crate::{
     pipeline::{message_id, receive_count, send_again},
     utils::{
         decode_text, delete_s3_prefix, env, env_int, get_document, matches_image_signature, now_ms,
-        record_stage_error, start_stage, text,
+        queue_group, record_stage_error, start_stage, text,
     },
 };
 use anyhow::Result;
@@ -72,7 +72,7 @@ pub async fn handler(records: &[Value], is_only_record: bool) -> Vec<String> {
             }
             continue;
         }
-        if send_again(&body, &error).await {
+        if send_again(record, &body, &error).await {
             continue;
         }
         let is_content_error = error.is::<ContentError>();
@@ -119,6 +119,7 @@ async fn delete_leftover_text(document_id: &str) -> Result<()> {
 /// stage with, or queues its chunk stage message. The first of `written` is what gets chunked.
 async fn finish_parsing(
     document_id: &str,
+    user_id: &str,
     written: &[Written],
     reindexed_at: &str,
     now: &str,
@@ -156,6 +157,7 @@ async fn finish_parsing(
     aws::sqs()
         .send_message()
         .queue_url(env("PIPELINE_QUEUE_URL"))
+        .set_message_group_id(queue_group(user_id))
         .message_body(body)
         .set_delay_seconds(inline_record.map(|_| CHUNK_RETRY_DELAY_SECONDS))
         .send()
@@ -207,6 +209,7 @@ async fn parse_document(
     let now = js::iso(now_ms());
     let storage_bucket_name = env("STORAGE_BUCKET_NAME");
     let document = start_stage(document_id, &env("TABLE_NAME"), "PARSING", &now, None).await?;
+    let user_id = text(&document, "userId");
     let reindexed_at = text(&document, "reindexedAt");
 
     if matches!(
@@ -237,7 +240,7 @@ async fn parse_document(
             "pageCount": 1,
         }));
         let written = put_object(&parsed_key, image.into_bytes(), "application/json").await?;
-        finish_parsing(document_id, &[written], reindexed_at, &now, None).await?;
+        finish_parsing(document_id, user_id, &[written], reindexed_at, &now, None).await?;
         println!("[parse] OK: {document_id} - image -> {parsed_key}");
         return Ok(());
     }
@@ -303,7 +306,15 @@ async fn parse_document(
     let overlap_tokens = env_int("CHUNK_OVERLAP_TOKENS", 100);
     let is_small = text_length as i64 <= INLINE_CHUNK_LIMIT * (max_tokens - overlap_tokens);
     let inline_record = record.filter(|_| is_small);
-    finish_parsing(document_id, &written, reindexed_at, &now, inline_record).await?;
+    finish_parsing(
+        document_id,
+        user_id,
+        &written,
+        reindexed_at,
+        &now,
+        inline_record,
+    )
+    .await?;
 
     println!(
         "[parse] OK: {document_id} - {} pages -> {parsed_key}",

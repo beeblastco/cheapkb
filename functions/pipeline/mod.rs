@@ -52,7 +52,8 @@ pub async fn handler(event: Value) -> Result<Value> {
 /// side, and returns whether it did. The copy has its own three receives, so a longer outage
 /// still gets the full retries. A failed queue or chunk row write waits the full 900 seconds:
 /// embeds may be queued, or other rows still being written, and must not be overwritten.
-pub async fn send_again(message: &Value, error: &anyhow::Error) -> bool {
+/// The copy keeps the record's group, since DynamoDB may be too short to name the customer.
+pub async fn send_again(record: &Value, message: &Value, error: &anyhow::Error) -> bool {
     let resends = message["resends"].as_u64().unwrap_or(0) as u32;
     let is_brief = is_server_error::<GetObjectError>(error)
         || is_server_error::<PutObjectError>(error)
@@ -66,6 +67,11 @@ pub async fn send_again(message: &Value, error: &anyhow::Error) -> bool {
     let sent = aws::sqs()
         .send_message()
         .queue_url(env("PIPELINE_QUEUE_URL"))
+        .set_message_group_id(
+            record["attributes"]["MessageGroupId"]
+                .as_str()
+                .map(str::to_owned),
+        )
         .message_body(js::stringify(&message))
         .delay_seconds(FIRST_RESEND_WAIT_SECONDS << resends)
         .send()

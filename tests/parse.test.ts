@@ -26,6 +26,9 @@ import { rustHandler } from "./helpers/rust";
 
 const parse = rustHandler("parse");
 const pipeline = rustHandler("pipeline");
+// The SHA-256 of "owner", which SQS uses to share its deliveries between customers.
+const OWNER_GROUP =
+  "4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581";
 const PIPELINE_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/1/pipeline";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -450,8 +453,16 @@ describe("chunking inside the parse invocation", () => {
         .commandCalls(SendMessageCommand)
         .map((call) => call.args[0].input),
     ).toEqual([
-      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
-      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        MessageGroupId: OWNER_GROUP,
+      },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        MessageGroupId: OWNER_GROUP,
+      },
     ]);
     expect(embedChunkIds()).toEqual([]);
   });
@@ -475,8 +486,16 @@ describe("chunking inside the parse invocation", () => {
         QueueUrl: PIPELINE_QUEUE_URL,
         MessageBody: chunkMessage,
         DelaySeconds: 900,
+        MessageGroupId: OWNER_GROUP,
       },
     ]);
+    expect(
+      sqsMock
+        .commandCalls(SendMessageBatchCommand)[0]
+        .args[0].input.Entries!.every(
+          (entry) => entry.MessageGroupId === OWNER_GROUP,
+        ),
+    ).toBe(true);
     const errors = dynamoMock
       .commandCalls(UpdateCommand)
       .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
@@ -590,12 +609,17 @@ describe("a stage that a brief AWS error stops", () => {
     ["an S3 write", () => s3Mock.on(PutObjectCommand).rejects(unavailable)],
   ])("sends the parse message again soon after %s fails", async (_, fail) => {
     const event = storeText("Hello world");
+    Object.assign(event.Records[0].attributes, { MessageGroupId: OWNER_GROUP });
     fail();
 
     const result = await pipeline(event);
 
     expect(result.batchItemFailures).toEqual([]);
     expect(sent()).toEqual([[10, parseBody(1)]]);
+    // The copy keeps the customer's group, so it waits its turn like the first message.
+    expect(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageGroupId,
+    ).toBe(OWNER_GROUP);
   });
 
   it("sends only the chunk message again when chunking cannot read the text", async () => {

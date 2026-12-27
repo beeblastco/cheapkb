@@ -4,8 +4,8 @@ use crate::{
     pipeline::{message_id, receive_count},
     utils::{
         delay_ms, embedding_dimension, embedding_model, env, env_int, float, get_document,
-        invoke_embedding_model, max_image_upload_bytes, now_ms, random, record_embed_usage,
-        record_stage_error, slice, text, truthy,
+        invoke_embedding_model, max_image_upload_bytes, now_ms, queue_group, random,
+        record_embed_usage, record_stage_error, slice, text, truthy,
     },
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -787,6 +787,7 @@ async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
                     .id(index.to_string())
                     .delay_seconds(wait as i32)
                     .message_body(js::stringify(&body))
+                    .set_message_group_id(queue_group(&work.user_id))
                     .build()?,
             );
         }

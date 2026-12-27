@@ -1651,6 +1651,12 @@ pub fn random() -> f64 {
     f64::from(uuid::Uuid::new_v4().as_fields().0) / (f64::from(u32::MAX) + 1.0)
 }
 
+/// The SQS message group of a customer's pipeline work, so a customer with a long backlog does not
+/// hold up the others. Hashed, since a group id takes at most 128 characters.
+pub fn queue_group(user_id: &str) -> Option<String> {
+    (!user_id.is_empty()).then(|| sha256_hex(user_id))
+}
+
 pub fn sha256_hex(text: &str) -> String {
     hex::encode(digest(&SHA256, text.as_bytes()))
 }
