@@ -1,7 +1,8 @@
 import { buttonVariants } from "@/components/ui/button";
+import { openPdf } from "@/lib/pdf-open";
 import { ExternalLink } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 // Text and Markdown previews read only the start of a file, so a huge log opens fast.
 const TEXT_PREVIEW_BYTES = 1024 * 1024;
@@ -9,6 +10,8 @@ const TEXT_PREVIEW_BYTES = 1024 * 1024;
 const PAGE_MARGIN = "1200px 0px";
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+// Edits, clicks and polls re-render the sheet; a long file parses again only when its link changes.
+const MemoTextFile = memo(TextFile);
 
 /** Shows a stored file from its signed link: every PDF page, an image, Markdown or text, or a
  * Word file as its indexed Markdown from textUrl. DocumentDialog places it beside the details sheet. */
@@ -61,7 +64,7 @@ export function FilePreview({
           />
         ) : (
           // Only a Word file has textUrl: the Markdown it was indexed as.
-          <TextFile
+          <MemoTextFile
             markdown={mimeType === "text/markdown"}
             url={textUrl ?? url}
           />
@@ -85,12 +88,16 @@ function PdfPage({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let closed = false;
+    // Counts what the observer reports, so a page read for an older report never draws.
+    let turn = 0;
     let render: RenderTask | undefined;
     const observer = new IntersectionObserver(
-      ([entry]) => {
+      (entries) => {
+        turn += 1;
+        const current = turn;
         render?.cancel();
-        if (!entry?.isIntersecting) {
+        // A busy browser reports several crossings at once; only the last one still holds.
+        if (!entries[entries.length - 1]?.isIntersecting) {
           canvas.width = 0;
           canvas.height = 0;
           return;
@@ -98,7 +105,7 @@ function PdfPage({
         pdf
           .getPage(number)
           .then((page) => {
-            if (closed) return undefined;
+            if (current !== turn) return undefined;
             const base = page.getViewport({ scale: 1 });
             const viewport = page.getViewport({
               scale:
@@ -109,7 +116,9 @@ function PdfPage({
             canvas.width = viewport.width;
             canvas.height = viewport.height;
             render = page.render({ canvas: canvas, viewport: viewport });
-            return render.promise;
+            // pdf.js holds a page's decoded images, up to 9 MB for a scan, until told. Nothing
+            // needs them once a draw ends or is cancelled: scrolling back draws the page anew.
+            return render.promise.finally(() => page.cleanup());
           })
           // A cancelled draw or a closed document rejects; the page just stays blank.
           .catch(() => {});
@@ -122,7 +131,7 @@ function PdfPage({
     );
     observer.observe(canvas);
     return () => {
-      closed = true;
+      turn += 1;
       observer.disconnect();
       render?.cancel();
     };
@@ -137,14 +146,19 @@ function PdfPage({
   );
 }
 
-/** Loads a PDF once and lists its pages; each page draws itself near the viewport. */
+/** Loads a PDF and lists its pages; each page draws itself near the viewport. */
 function PdfPages({ url }: { url: string }): React.JSX.Element {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    let destroy = (): void => {};
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fail = (): void => {
+      if (signal.aborted) return;
+      setFailed(true);
+      controller.abort();
+    };
     // Lazy, so pdf.js only loads when a PDF is opened.
     import("pdfjs-dist")
       .then((pdfjs) => {
@@ -152,22 +166,14 @@ function PdfPages({ url }: { url: string }): React.JSX.Element {
           "pdfjs-dist/build/pdf.worker.mjs",
           import.meta.url,
         ).href;
-        const task = pdfjs.getDocument({ url: url });
-        destroy = () => void task.destroy();
-        if (cancelled) destroy();
-        return task.promise;
+        return openPdf(pdfjs, url, signal, fail);
       })
       .then((loaded) => {
-        if (!cancelled) setPdf(loaded);
+        if (!signal.aborted) setPdf(loaded);
         return undefined;
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-      destroy();
-    };
+      .catch(fail);
+    return () => controller.abort();
   }, [url]);
 
   if (failed) return <PreviewNote text="Couldn't load this PDF." />;

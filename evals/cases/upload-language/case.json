@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "4 new fields that worked on the main path and were lost on a second path that copies fields by hand.",
+  "prompt": "Let POST /documents/upload accept an optional `language`, a two-letter lowercase code like \"en\", store it on the document, and return it from GET /documents/{id} and the list. API only, no web app change. Add tests and update the API docs."
+}

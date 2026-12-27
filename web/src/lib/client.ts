@@ -1,5 +1,6 @@
 import type { Badge } from "@/components/ui/badge";
 import { createShooAuth, type ShooAuthClient } from "@shoojs/auth";
+import type { PDFDocumentProxy, PDFWorker } from "pdfjs-dist";
 import type React from "react";
 import { posthog } from "./posthog";
 import {
@@ -33,6 +34,8 @@ const UPLOAD_TIMEOUT_MS = 120000;
 const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_METADATA_BYTES = 1200;
+// A PDF that pdf.js cannot finish in this time keeps its file name as the title.
+const PDF_READ_TIMEOUT_MS = 20000;
 // Mirrors the upload handler's per-account cap on documents in flight.
 export const MAX_PROCESSING_DOCUMENTS = 10;
 // Built once: toLocaleString with options builds a new formatter on every call.
@@ -70,6 +73,8 @@ interface UploadMetadata {
   reused: boolean;
 }
 
+// Each worker reads one PDF at a time, so a PDF that hangs one never blocks another file.
+let idlePdfWorkers: PDFWorker[] = [];
 let shooClient: ShooAuthClient | undefined;
 let signingOut = false;
 
@@ -111,7 +116,12 @@ export async function apiCall(
     }
   }
 
-  const data: Record<string, unknown> = await response.json().catch(() => ({}));
+  const data: Record<string, unknown> = await response.json().catch(() => {
+    // Only a 204 or a gateway error may lack JSON. A cut-off success read as
+    // empty would clear what the page shows.
+    if (!response.ok || response.status === 204) return {};
+    throw new Error("The server's response was cut off. Please retry.");
+  });
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) signOut();
     // The code lets callers branch on a failure without matching its text.
@@ -424,6 +434,12 @@ export function addDocuments(
 /** The configured API base URL without a trailing slash, read at call time. */
 export function apiUrl(): string {
   return (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
+}
+
+/** Ends the pdf.js workers no file is using, which frees the memory they hold. */
+export function closePdfWorkers(): void {
+  for (const worker of idlePdfWorkers) worker.destroy();
+  idlePdfWorkers = [];
 }
 
 /** Counts documents the server marks as in flight, so a bulk sync can wait for
@@ -746,13 +762,14 @@ export function writePendingDocuments(
   }
 }
 
-/** Reads PDF metadata, then the first 3 pages if title or authors are missing. */
+/** Reads a PDF's metadata on an idle pdf.js worker, or a new one. The document is always
+ * destroyed, and a worker that hangs is ended instead of being used again. */
 async function extractPdfMetadata(
   file: File,
   fallback: { title: string; year: number | null; authors: string[] },
 ): Promise<{ title: string; year: number | null; authors: string[] }> {
   // Lazy, so pdf.js and the header reader only load when a PDF is added.
-  const [pdfjs, { readPaperHeader }] = await Promise.all([
+  const [pdfjs, header] = await Promise.all([
     import("pdfjs-dist"),
     import("./pdf-header"),
   ]);
@@ -760,8 +777,36 @@ async function extractPdfMetadata(
     "pdfjs-dist/build/pdf.worker.mjs",
     import.meta.url,
   ).href;
-  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() })
-    .promise;
+  const data = await file.arrayBuffer();
+  const worker = idlePdfWorkers.pop() ?? new pdfjs.PDFWorker();
+  // The time limit starts once the worker runs, so a slow download never uses it up.
+  await worker.promise;
+  const task = pdfjs.getDocument({ data: data, worker: worker });
+  const read = task.promise
+    .then((pdf) => readPdfMetadata(pdf, header, fallback))
+    .finally(() => task.destroy());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), PDF_READ_TIMEOUT_MS);
+  });
+  const outcome = await Promise.race([read.catch(() => fallback), timeout]);
+  clearTimeout(timer);
+  if (outcome === "timeout") {
+    void task.destroy().catch(() => {});
+    worker.destroy();
+    return fallback;
+  }
+  idlePdfWorkers.push(worker);
+
+  return outcome;
+}
+
+/** Reads a PDF's Info, then its first 3 pages if the title or authors are missing. */
+async function readPdfMetadata(
+  pdf: PDFDocumentProxy,
+  { isName, readPaperHeader }: typeof import("./pdf-header"),
+  fallback: { title: string; year: number | null; authors: string[] },
+): Promise<{ title: string; year: number | null; authors: string[] }> {
   const metadata = await pdf.getMetadata().catch(() => ({}));
   const info = (metadata as { info?: Record<string, string> }).info ?? {};
   let title = info.Title || info.title;
@@ -787,11 +832,18 @@ async function extractPdfMetadata(
     title ||= header.title;
     authors ||= header.authors.join(", ");
     const parsed = parseMetadata(
-      pages.map((items) => items.map((item) => item.str).join(" ")).join("\n"),
+      // Keeps the line ends, or the text after "Authors: Jane Doe" would count as authors too.
+      pages
+        .map((items) =>
+          items.map((item) => item.str + (item.hasEOL ? "\n" : " ")).join(""),
+        )
+        .join("\n")
+        .replace(/ +/g, " "),
       fallback,
     );
     title ||= parsed.title;
-    authors ||= parsed.authors.join(", ");
+    // Ordinary text can also start a line with "by", so only names count.
+    authors ||= parsed.authors.filter(isName).join(", ");
     year ||= parsed.year?.toString();
   }
 
@@ -846,6 +898,8 @@ function keepsLocal(
   updatedAt: number,
 ): boolean {
   if (!covered) return true;
+  // The API gives every listed row a chunkCount, so this one was listed and is now deleted.
+  if (document.chunkCount !== undefined) return false;
   const maxAge =
     document.status === "FAILED"
       ? FAILED_DOCUMENT_MAX_AGE_MS
