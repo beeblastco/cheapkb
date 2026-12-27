@@ -36,13 +36,13 @@ struct Linearization {
 }
 
 impl Document {
-    pub fn open(bytes: &[u8]) -> Res<Self> {
+    pub fn open(bytes: Vec<u8>) -> Res<Self> {
         if bytes.is_empty() {
             return Err(Error::other(
                 "The PDF file is empty, i.e. its size is zero bytes.",
             ));
         }
-        let mut source = Source::new(Rc::new(bytes.to_vec()));
+        let mut source = Source::new(bytes);
         if let Some(position) = memchr::memmem::find(source.peek_bytes(SCAN_LENGTH), b"%PDF-")
             && position + 5 < source.peek_bytes(SCAN_LENGTH).len()
         {
@@ -85,7 +85,7 @@ impl Document {
             _ => Rc::default(),
         };
         let mut page = Page {
-            content: Source::new(Rc::default()),
+            content: Source::new(Vec::new()),
             content_id: None,
             resources,
             view: intersection(crop_box, media_box),
@@ -100,7 +100,7 @@ impl Document {
                     page.resources = Rc::new(merged_deep(&local, &page.resources));
                 }
             }
-            Obj::Array(parts) => page.content = Source::new(Rc::new(joined(parts))),
+            Obj::Array(parts) => page.content = Source::new(joined(parts)),
             _ => {}
         }
         Ok(page)
