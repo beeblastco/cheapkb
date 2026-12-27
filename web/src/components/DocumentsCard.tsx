@@ -187,6 +187,8 @@ const NETWORK_CHECK_TIMEOUT_MS = 10000;
 const WAITING_FOR_NETWORK = "Waiting for a connection";
 const WAITING_FOR_SLOT = "Waiting for a processing slot";
 const PROCESSING_POLL_MS = 5000;
+// Reads what the app's poll already loaded, so it costs no request.
+const SLOT_CHECK_MS = 250;
 // A file the server still refuses waits this long, a few times, before it fails.
 const PROCESSING_RETRY_MS = 30000;
 const PROCESSING_RETRIES = 3;
@@ -1278,7 +1280,10 @@ export function DocumentsCard({
       if (!isStillQueued(item.id)) return undefined;
       if (offline) return waitForNetwork(item);
       if (isFull()) {
-        return delay(PROCESSING_POLL_MS).then((): Promise<void> | undefined => {
+        const wait = window.document.hidden
+          ? PROCESSING_POLL_MS
+          : SLOT_CHECK_MS;
+        return delay(wait).then((): Promise<void> | undefined => {
           dropRemoved();
           // The app's poll pauses in hidden tabs.
           return window.document.hidden ? loadDocuments(false) : undefined;

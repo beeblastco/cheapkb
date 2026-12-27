@@ -180,6 +180,36 @@ describe("documents card", () => {
     expect(document.body.textContent).toContain("Sync5");
   });
 
+  it("sends a waiting file as soon as the list shows a free slot", async () => {
+    const processing = Array.from({ length: 10 }, (_, index) => ({
+      createdAt: "2026-01-02T03:04:05.678Z",
+      documentId: `doc-${index}`,
+      inFlight: true,
+      status: "EMBEDDING",
+      title: `doc-${index}`,
+    })) as Document[];
+    const show = async (list: Document[]): Promise<void> => {
+      listed = list;
+      await act(async () => root.render(createElement(Card)));
+    };
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      sent.push(url);
+      return new Promise<Response>(() => {});
+    });
+    await show(processing);
+    await drop([entry("one.txt")]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await click("Sync");
+    await pass(1000);
+    expect(sent).toEqual([]);
+
+    await show(processing.slice(1));
+    await pass(250);
+
+    expect(sent).toEqual(["https://api.cheapkb.test/v1/upload"]);
+  });
+
   it("gives a file uploaded again its first upload's time, so a refresh covers it", async () => {
     vi.stubGlobal("fetch", async (url: string) =>
       url.endsWith("/upload")
