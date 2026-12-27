@@ -10,6 +10,7 @@ import Proofs.Metadata
 import Proofs.QueryFilter
 import Proofs.RateLimit
 import Proofs.StorageAccounting
+import Proofs.SurplusVectors
 import Proofs.TagCap
 import Proofs.Tags
 import Proofs.Truncate
