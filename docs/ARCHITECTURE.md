@@ -51,7 +51,7 @@ Moving a document takes the same edit lease as a tag edit and re-puts each vecto
 ## Search flow
 
 1. The user submits text, one supported image up to about 4.4 MiB (as base64 it must fit in the 6 MB request Lambda takes), or both, with optional metadata filters.
-2. The query handler asks Cohere Embed v4 to create one search embedding. A combined query uses its text and image together.
+2. The query handler asks Cohere Embed v4 to create one search embedding. A combined query uses its text and image together. A warm function remembers each customer's recent text queries, so a repeat, such as the same words with another filter, skips the model and its charge. Nothing remembered is shared between customers or outlives the function.
 3. S3 Vectors narrows the index to the signed-in user's vectors and the selected metadata filters, then returns the closest of those. Every query asks for the `ENHANCED` query mode, so a user with few documents still gets up to `topK` of their own matches on any index.
 4. Each vector stores its chunk's full text, up to 32 KiB, so CheapKB returns ranked results without reading the content bucket. Vectors written before this keep 500 characters and are completed from their stored chunk file.
 
