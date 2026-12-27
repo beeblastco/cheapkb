@@ -92,6 +92,30 @@ describe("reindex migration", () => {
     );
   });
 
+  it("refuses a document whose replacement can still land", async () => {
+    dynamoMock.on(GetCommand).callsFake((input) => {
+      if (input.Key?.pk?.startsWith("RATE#")) return {};
+      return {
+        Item: {
+          documentId: "doc-1",
+          userId: "owner",
+          status: "EMBEDDED",
+          replacementExpiresAt: new Date(
+            Date.now() - 10 * 60 * 1000,
+          ).toISOString(),
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      };
+    });
+
+    const response = await handler(
+      apiEvent({ pathParameters: { id: "doc-1" } }),
+    );
+
+    expect(response.statusCode).toBe(409);
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
   it("refuses to claim a document with a pending replacement upload", async () => {
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.pk?.startsWith("RATE#")) return {};
@@ -112,6 +136,14 @@ describe("reindex migration", () => {
     await handler(apiEvent({ pathParameters: { id: "doc-1" } }));
 
     const claim = dynamoMock.commandCalls(UpdateCommand)[0].args[0].input;
+    // A second concurrent reindex reads the same row, so this makes it lose.
+    expect(claim.ConditionExpression).toContain(
+      "#s = :current AND updatedAt = :updatedAt AND ",
+    );
+    expect(claim.ExpressionAttributeValues).toMatchObject({
+      ":current": "FAILED",
+      ":updatedAt": "2026-01-01T00:00:00.000Z",
+    });
     // Landing the replacement deletes the chunks this reindex would process.
     expect(claim.ConditionExpression).toContain(
       "attribute_not_exists(replacementExpiresAt) OR replacementExpiresAt < :replacementCutoff",
