@@ -5,6 +5,9 @@ source overwritten after dispatch, and delete and the cleanup adapter refund wha
 document counted. Every write is guarded by an operation id, so a retried event is a no-op;
 the model therefore takes each operation once.
 
+An account reset and a folder delete refund up to 25 documents in one transaction, under the same
+operation ids as the cleanups. Either all are refunded or none, so it is `refund` for each in turn.
+
 Assumptions: DynamoDB transactions are atomic; once a document is DELETING no charge
 touches it (the ingest and recount conditions exclude DELETING).
 -/
@@ -226,8 +229,11 @@ Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
   [("functions/utils.rs", "\"storageBytes = :currentBytes AND storageCostUpdatedAt = :previousUpdate\""),
    ("functions/utils.rs", "\"storageBytes = :currentBytes AND attribute_not_exists(storageCostUpdatedAt)\""),
-   ("functions/utils.rs", "if delta_bytes == 0.0 && also_write.is_none() {"),
+   ("functions/utils.rs", "if delta_bytes == 0.0 && also_write.is_empty() {"),
    ("functions/utils.rs", "transact_items.extend(also_write.clone());"),
+   ("functions/utils.rs", "text(document, \"status\") != \"DELETING\" && float(document, \"countedBytes\") > 0.0"),
+   ("functions/utils.rs", "\"sk\": format!(\"STORAGE#delete:{document_id}\"),"),
+   ("functions/utils.rs", "update_storage_bytes(user_id, &table_name, -bytes, None, operations, None, None).await"),
    ("functions/admin/delete.rs", "let counted_bytes = match mark_deleting(document_id, None, &scope).await {"),
    ("functions/admin/delete.rs", "Some(counted_bytes) => counted_bytes,"),
    ("functions/admin/delete.rs", "Some(&format!(\"delete:{document_id}\")),"),

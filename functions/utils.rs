@@ -892,6 +892,45 @@ pub async fn record_usage(
     Ok(())
 }
 
+/// Refunds a batch a bulk delete just marked with one write of the account row, under the operation
+/// ids its cleanups check. When it fails nothing is written, and each cleanup refunds its own.
+pub async fn refund_marked(user_id: &str, marked: &[Row]) {
+    // Whoever marked a document DELETING earlier may have refunded it already.
+    let documents: Vec<&Row> = marked
+        .iter()
+        .filter(|document| {
+            text(document, "status") != "DELETING" && float(document, "countedBytes") > 0.0
+        })
+        .collect();
+    let bytes: f64 = documents
+        .iter()
+        .map(|document| float(document, "countedBytes"))
+        .sum();
+    let table_name = env("ACCOUNTS_TABLE_NAME");
+    let refunded = async {
+        let operations = documents
+            .iter()
+            .map(|document| {
+                let document_id = doc_id(text(document, "pk"));
+                let operation = Put::builder()
+                    .table_name(&table_name)
+                    .set_item(item(json!({
+                        "pk": format!("ACCOUNT#{user_id}"),
+                        "sk": format!("STORAGE#delete:{document_id}"),
+                        "ttl": now_ms().div_euclid(1000) + 90 * DAY_SECONDS,
+                    })))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?;
+                Ok(TransactWriteItem::builder().put(operation).build())
+            })
+            .collect::<Result<_>>()?;
+        update_storage_bytes(user_id, &table_name, -bytes, None, operations, None, None).await
+    };
+    if let Err(error) = refunded.await {
+        eprintln!("[storage] Left a bulk refund to the cleanups: {error:#}");
+    }
+}
+
 /// Sets the tags and folder on a document's vectors and returns how many were rewritten.
 /// PutVectors replaces metadata, so each vector is fetched and re-put whole with its embedding.
 pub async fn rewrite_document_vectors(
@@ -1022,12 +1061,12 @@ pub async fn update_storage_bytes(
     table_name: &str,
     delta_bytes: f64,
     operation_id: Option<&str>,
-    also_write: Option<TransactWriteItem>,
+    also_write: Vec<TransactWriteItem>,
     expected_bytes: Option<f64>,
     cap_bytes: Option<f64>,
 ) -> Result<bool> {
     // A paired write must still run, with its condition, when the bytes do not change.
-    if delta_bytes == 0.0 && also_write.is_none() {
+    if delta_bytes == 0.0 && also_write.is_empty() {
         return Ok(true);
     }
     let pk = format!("ACCOUNT#{user_id}");
