@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "4 renames of a stored field where old rows kept the old name, so the check that read it quietly stopped limiting anything.",
+  "prompt": "On MCP keys the field `folder` is easy to confuse with a document's folder. Rename it to `scope` on keys only: the row we store, the /account/mcp-keys API, the web app and the docs. Documents keep `folder`."
+}

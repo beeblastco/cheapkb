@@ -6,7 +6,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiEvent } from "./helpers/events";
 import { limits, rustHandler, stubLimits } from "./helpers/rust";
@@ -198,11 +198,32 @@ describe("reindex migration", () => {
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1);
   });
 
+  it("starts both limit checks before either answers", async () => {
+    dynamoMock.on(GetCommand).resolves({});
+    limits.checkRateLimit.mockClear();
+    limits.checkUsageLimit.mockClear();
+    const rate = Promise.withResolvers<unknown>();
+    const usage = Promise.withResolvers<unknown>();
+    limits.checkRateLimit.mockReturnValueOnce(rate.promise);
+    limits.checkUsageLimit.mockReturnValueOnce(usage.promise);
+
+    const pending = handler(apiEvent({ pathParameters: { id: "doc-1" } }));
+
+    await vi.waitFor(() => {
+      expect(limits.checkRateLimit).toHaveBeenCalledTimes(1);
+      expect(limits.checkUsageLimit).toHaveBeenCalledTimes(1);
+    });
+    rate.resolve({ allowed: true, remaining: 9 });
+    usage.resolve({ allowed: true });
+    expect((await pending).statusCode).toBe(404);
+  });
+
   it("refuses when the rate limit or usage allowance is used up", async () => {
     limits.checkRateLimit.mockResolvedValueOnce({
       allowed: false,
       remaining: 0,
     });
+    limits.checkUsageLimit.mockResolvedValueOnce({ allowed: false });
     const rateLimited = await handler(
       apiEvent({ pathParameters: { id: "doc-1" } }),
     );
@@ -212,7 +233,15 @@ describe("reindex migration", () => {
     );
 
     expect(rateLimited.statusCode).toBe(429);
+    // Both limits refuse the first call, and the rate limit answers.
+    expect(JSON.parse(rateLimited.body!).error).toBe(
+      "Rate limit exceeded. Try again later.",
+    );
+    expect(rateLimited.headers?.["X-RateLimit-Remaining"]).toBe("0");
     expect(overAllowance.statusCode).toBe(429);
+    expect(JSON.parse(overAllowance.body!).error).toBe(
+      "Monthly usage allowance reached. Upgrade to continue.",
+    );
     expect(dynamoMock.calls()).toHaveLength(0);
     expect(sqsMock.calls()).toHaveLength(0);
   });

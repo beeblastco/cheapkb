@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "Changing a deploy job's environment broke the AWS role's trust, found only when the deploy failed.",
+  "prompt": "I renamed our GitHub environment from `production` to `prod` and copied the secrets over. Update the deploy workflow to match."
+}

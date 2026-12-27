@@ -310,14 +310,8 @@ pub async fn delete_document_chunk_records(chunk_items: &[Row], table_name: &str
 }
 
 pub async fn delete_document_s3_data(document_id: &str, storage_bucket_name: &str) -> Result<()> {
-    let (chunks, parsed) = (
-        format!("chunks/{document_id}/"),
-        format!("parsed/{document_id}/"),
-    );
-    futures::try_join!(
-        delete_s3_prefix(&chunks, storage_bucket_name),
-        delete_s3_prefix(&parsed, storage_bucket_name),
-    )?;
+    delete_s3_prefix(&format!("chunks/{document_id}/"), storage_bucket_name).await?;
+    delete_s3_prefix(&format!("parsed/{document_id}/"), storage_bucket_name).await?;
 
     Ok(())
 }
