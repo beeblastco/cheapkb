@@ -25,6 +25,10 @@ prepare() {
   git -C "$WORK/$1" checkout -qf --detach "origin/$2"
   # Code files are shared by content with production, so removing this stage must keep them.
   extra='$transform(aws.s3.BucketObjectv2, (_, options) => { options.retainOnDelete = true; });'
+  # SST would store source maps under a path the limited key can't write, so they stay in the bundle.
+  extra+=' $transform(sst.aws.Function, (fn) => { if (fn.runtime !== "rust") fn.nodejs = { ...fn.nodejs, sourcemap: true }; });'
+  # SST shortens one long log group name to cheap-, which the limited key can't create.
+  extra+=' $transform(aws.cloudwatch.LogGroup, (group) => { group.name = $util.output(group.name).apply((name) => name?.replace("/cheap-", "/cheapkb-")); });'
   [ -z "${ROLE_BOUNDARY:-}" ] || extra+=' $transform(aws.iam.Role, (role) => { role.permissionsBoundary = process.env.ROLE_BOUNDARY; });'
   EXTRA=$extra perl -i -pe 's/^  run: async function \(\) \{$/$& $ENV{EXTRA}/' "$WORK/$1/sst.config.ts"
   grep -q retainOnDelete "$WORK/$1/sst.config.ts" || die "sst.config.ts changed, so this script must too."
@@ -48,7 +52,10 @@ for name in AWS_ACCOUNT_ID AWS_PROFILE AWS_REGION; do
   fi
 done
 unset DOMAIN DEPLOY_ROLE_REPO POSTHOG_KEY
+# The deploy job's settings, since the worktrees have no .env.
+eval "$(sed -nE 's/^  ((BEDROCK|CHUNK|EMBED|MAX|VECTOR)[A-Z_0-9]*): "?([^"]*)"?$/export \1=\3/p' "$REPO/.github/workflows/deploy.yml")"
 export AWS_REGION=${AWS_REGION:-us-east-1}
+export AWS_DEFAULT_REGION=$AWS_REGION
 for tool in git bun aws jq; do
   command -v "$tool" >/dev/null || die "Install $tool first."
 done

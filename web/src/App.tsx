@@ -39,6 +39,9 @@ const NOTICE_MS = 6000;
 const PAGE_SIZE = 100;
 const MAX_DOCUMENTS = 1000;
 const POLL_MS = 3000;
+// After QUIET_MS without a change, only every fifth tick polls, so every 15 seconds.
+const QUIET_MS = 120_000;
+const QUIET_TICKS = 5;
 // Every delete rewrites the account's stored size, and the server gives up on a write that
 // loses 3 races. Two at a time leaves room for an upload finishing at the same moment.
 const DELETE_CONCURRENCY = 2;
@@ -70,13 +73,17 @@ export default function App(): React.JSX.Element {
   const [workspace, setWorkspace] = useState<
     typeof import("@/components/Workspace") | null
   >(null);
+  // When documents last changed or something other than a poll reloaded them.
+  const activeAt = useRef(0);
   const documentsRef = useRef(documents);
   const noticesRef = useRef(notices);
   const documentRequest = useRef(0);
   const documentsRequest = useRef(0);
   const foldersRequest = useRef(0);
+  const listedRef = useRef<Document[]>([]);
   const pageRequests = useRef(new Map<string, Promise<boolean>>());
   const pagesRef = useRef(pages);
+  const summariesRef = useRef(summaries);
   const usageRequest = useRef(0);
   const hadInflight = useRef(false);
   const hasInflight = documents.some(
@@ -91,6 +98,7 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     documentsRef.current = documents;
+    activeAt.current = Date.now();
   }, [documents]);
 
   useEffect(() => {
@@ -152,13 +160,13 @@ export default function App(): React.JSX.Element {
 
   // A quiet poll keeps the same arrays, so nothing that reads them renders again.
   const applySummaries = useCallback((next: FolderSummary[]): void => {
-    const paths = next.map((summary) => summary.path).filter(Boolean);
-    setSummaries((current) =>
-      JSON.stringify(current) === JSON.stringify(next) ? current : next,
-    );
-    setFolders((current) =>
-      current.join("\n") === paths.join("\n") ? current : paths,
-    );
+    const listed = keepEqual(summariesRef.current, next);
+    summariesRef.current = listed;
+    setSummaries(listed);
+    setFolders((current) => {
+      const paths = listed.map((summary) => summary.path).filter(Boolean);
+      return current.join("\n") === paths.join("\n") ? current : paths;
+    });
   }, []);
 
   // The folder tree and its counts; polls and reloads overlap, so only the newest applies.
@@ -198,7 +206,11 @@ export default function App(): React.JSX.Element {
             : `/documents?limit=${PAGE_SIZE}`,
         );
         if (requestId !== documentsRequest.current) return;
-        const listed = (data.documents as Document[]) || [];
+        const listed = keepEqual(
+          listedRef.current,
+          (data.documents as Document[]) || [],
+        );
+        listedRef.current = listed;
         const cursor = typeof data.cursor === "string" ? data.cursor : null;
         // A first page covers what is newer than its last document, or everything when it ends.
         const from =
@@ -230,7 +242,8 @@ export default function App(): React.JSX.Element {
   // A refresh gets the folder counts with its documents. The first load asks for the tree and
   // the first page side by side, so each shows as soon as it lands.
   const loadDocuments = useCallback(
-    async (showLoading = false): Promise<void> => {
+    async (showLoading = false, polled = false): Promise<void> => {
+      if (!polled) activeAt.current = Date.now();
       if (oldestLoaded(documentsRef.current, pagesRef.current)) {
         await loadList(showLoading);
         return;
@@ -352,10 +365,15 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     if (!hasInflight) return;
     let running = false;
+    let ticks = 0;
     function poll(): void {
+      ticks += 1;
+      const quiet = Date.now() - activeAt.current >= QUIET_MS;
       if (running || window.document.hidden) return;
+      if (quiet && ticks < QUIET_TICKS) return;
+      ticks = 0;
       running = true;
-      loadDocuments(false).finally(() => {
+      loadDocuments(false, true).finally(() => {
         running = false;
       });
     }
@@ -435,7 +453,7 @@ export default function App(): React.JSX.Element {
         }
         return true;
       } catch (error) {
-        const { message } = error as Error;
+        const { message, status } = error as Error & { status?: number };
         // Built from the newest rows, so deletes finishing together keep each other's changes.
         setDocuments((current) => {
           let restored = current;
@@ -455,7 +473,12 @@ export default function App(): React.JSX.Element {
 
           return restored;
         });
-        notify("Delete failed", message);
+        // A delete that stops partway answers 500 without a message.
+        notify(
+          "Delete failed",
+          status === 500 ? "It did not finish. Please try again." : message,
+        );
+        if (refresh) await loadDocuments();
         return false;
       }
     },
@@ -490,15 +513,22 @@ export default function App(): React.JSX.Element {
     return failedDocumentIds;
   }
 
-  /** Queues a document for reindexing and rolls the table back on failure. */
+  /** Queues a document for reindexing and restores its row on failure. */
   const reindexDocument = useCallback(
     async (documentId: string): Promise<void> => {
-      const previous = documentsRef.current;
+      const previous = documentsRef.current.find(
+        (document) => document.documentId === documentId,
+      );
+      const queued: Document = {
+        ...previous,
+        documentId: documentId,
+        inFlight: true,
+        lastError: null,
+        status: "QUEUED",
+      };
       setDocuments((current) =>
         current.map((document) => {
-          return document.documentId === documentId
-            ? { ...document, inFlight: true, lastError: null, status: "QUEUED" }
-            : document;
+          return document.documentId === documentId ? queued : document;
         }),
       );
       try {
@@ -509,7 +539,12 @@ export default function App(): React.JSX.Element {
         posthog.capture("document_reindexed");
         await loadDocuments();
       } catch (error) {
-        setDocuments(previous);
+        // A poll may have added rows or refreshed this one since; both are kept.
+        setDocuments((current) =>
+          current.map((document) => {
+            return document === queued && previous ? previous : document;
+          }),
+        );
         notify("Reindex failed", (error as Error).message);
       }
     },
@@ -612,6 +647,12 @@ export default function App(): React.JSX.Element {
       usage={usage}
     />
   );
+}
+
+/** The current list when the next equals it. React keeps a poll that changes nothing until the
+ * next render, so equal answers share one list instead of piling up in an idle tab. */
+function keepEqual<T>(current: T[], next: T[]): T[] {
+  return JSON.stringify(current) === JSON.stringify(next) ? current : next;
 }
 
 /** The oldest loaded document's upload time, which a refresh covers from, or undefined before
