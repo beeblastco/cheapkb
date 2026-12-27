@@ -42,7 +42,7 @@
  {"text": "transact_items.extend(also_write.clone());", "file": "functions/utils.rs"},
  {"text": "let counted_bytes = match mark_deleting(document_id, None, &scope).await {",
   "file": "functions/admin/delete.rs"},
- {"text": "Some(counted_bytes) => counted_bytes,", "file": "functions/admin/delete.rs"},
+ {"text": "let refund = counted_bytes.unwrap_or(0.0);", "file": "functions/admin/delete.rs"},
  {"text": "Some(&format!(\"delete:{document_id}\")),", "file": "functions/admin/delete.rs"},
  {"text": ".update_expression(\"SET countedBytes = :counted\")",
   "file": "functions/s3/ingest_adapter.rs"},
