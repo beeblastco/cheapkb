@@ -318,6 +318,24 @@ describe("frontend", () => {
       );
     });
 
+    it("sends an upload request again when the busy gateway turned it away", async () => {
+      vi.useFakeTimers();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({ message: "Too Many Requests" }, { status: 429 }),
+        )
+        .mockResolvedValueOnce(Response.json({ documentId: "doc-1" }));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const sent = apiCall("token", "POST", "/upload", { filename: "a.txt" });
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+
+      await expect(sent).resolves.toEqual({ documentId: "doc-1" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
     it("attaches the server's error code to a failed request", async () => {
       globalThis.fetch = vi.fn().mockResolvedValue(
         new Response(
@@ -334,6 +352,7 @@ describe("frontend", () => {
         message: "Too many documents processing. Try again when they finish.",
         status: 429,
       });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     });
 
     it("fails on a cut-off success instead of reading it as empty", async () => {

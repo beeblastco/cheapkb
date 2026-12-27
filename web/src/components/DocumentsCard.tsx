@@ -438,8 +438,9 @@ export function DocumentsCard({
     (row: HTMLTableRowElement): (() => void) => {
       const container = row.closest("[data-slot=table-container]");
       const observer = new IntersectionObserver(
-        ([entry]) => {
-          if (entry.isIntersecting) showMore.current();
+        (entries) => {
+          // A busy browser reports several crossings at once; only the last one still holds.
+          if (entries[entries.length - 1]?.isIntersecting) showMore.current();
         },
         {
           root:

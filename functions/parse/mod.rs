@@ -1,7 +1,7 @@
 use crate::{
     aws::{self, condition_failure, dynamo, item, names},
     chunk,
-    pipeline::{message_id, receive_count},
+    pipeline::{message_id, receive_count, send_again},
     utils::{
         decode_text, delete_s3_prefix, env, env_int, get_document, matches_image_signature, now_ms,
         queue_group, record_stage_error, start_stage, text,
@@ -70,6 +70,9 @@ pub async fn handler(records: &[Value], is_only_record: bool) -> Vec<String> {
                 eprintln!("[parse] Could not remove leftover text of {document_id}: {error:#}");
                 failures.push(message_id(record));
             }
+            continue;
+        }
+        if send_again(&body, &error).await {
             continue;
         }
         let is_content_error = error.is::<ContentError>();
