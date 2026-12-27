@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "A clearer error message that passed the provider's raw error text on to API callers.",
+  "prompt": "When Bedrock or S3 Vectors fails during a search, callers only see \"Query failed\". Make POST /query say what went wrong so people can tell an outage or throttling from a bad request. Add tests."
+}

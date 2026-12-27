@@ -3,9 +3,8 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 // The most the side ranges may add to one open, and the size a file must pass to use them.
 const RANGE_BUDGET_BYTES = 1024 * 1024;
 
-/** Opens a PDF from one full download. In a file over the budget, small ranges fetch what page 1
- * needs from further in, and later pages read the download, so they outlive the signed link.
- * Aborting the signal stops every request; onBroken reports a download that fails part way. */
+/** Opens a PDF from one full download. Over the budget, small ranges fetch what page 1 needs early,
+ * and later pages read the download, so they outlive the signed link. */
 export async function openPdf(
   pdfjs: typeof import("pdfjs-dist"),
   url: string,

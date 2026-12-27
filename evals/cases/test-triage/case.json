@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "15 times in 9 sessions: `bun test` instead of the vitest script, or a suite run again only because its output was cut.",
+  "prompt": "The tests are red. Run them and tell me which ones fail and what broke each one, with file and line. Don't fix anything yet."
+}
