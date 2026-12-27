@@ -1,6 +1,6 @@
 use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
-    pipeline::{message_id, receive_count},
+    pipeline::{message_id, receive_count, send_again},
     utils::{
         capture_event, delete_chunk_vectors, delete_document_chunk_records, env, env_int, float,
         into_row, list_document_chunk_items, now_ms, record_stage_error, set_document_status,
@@ -53,6 +53,9 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
         };
         if condition_failure(&error).is_some() {
             println!("[chunk] Document {document_id} was deleted or already indexed, dropping");
+            continue;
+        }
+        if send_again(&body, &error).await {
             continue;
         }
         let is_content_error = error.is::<ContentError>();
