@@ -1,3 +1,4 @@
+import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
   DeleteObjectCommand,
   HeadObjectCommand,
@@ -50,6 +51,19 @@ function patchFolder(body: unknown) {
     requestContext: {
       ...requestContext,
       http: { ...requestContext.http, method: "PATCH" },
+    },
+  });
+}
+
+function deleteChosen(documentIds: unknown, folder?: string) {
+  return apiEvent({
+    body: JSON.stringify({ documentIds: documentIds }),
+    requestContext: {
+      ...requestContext,
+      http: { ...requestContext.http, method: "DELETE" },
+      authorizer: {
+        lambda: { userId: "owner", ...(folder && { folder: folder }) },
+      },
     },
   });
 }
@@ -507,6 +521,144 @@ describe("DELETE /folders", () => {
         .map((call) => call.args[0].input.Key)
         .sort(),
     ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
+  });
+});
+
+describe("DELETE /folders with documentIds", () => {
+  const inFolder = {
+    userId: "owner",
+    folder: "Projects/acme/",
+    status: "EMBEDDED",
+    countedBytes: 100,
+  };
+
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock.on(GetCommand, { TableName: "accounts" }).resolves({
+      Item: {
+        pk: "ACCOUNT#owner",
+        sk: "PROFILE",
+        storageBytes: 5000,
+        storageCostUpdatedAt: new Date().toISOString(),
+      },
+    });
+    dynamoMock.on(UpdateCommand).callsFake((input) => ({
+      Attributes: { ...inFolder, pk: input.Key.pk },
+    }));
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    s3Mock.on(DeleteObjectCommand).resolves({});
+  });
+
+  it("deletes only the caller's documents that are and stay in the key's folder", async () => {
+    const rows = [
+      { ...inFolder, pk: "DOC#mine", sourceKey: "raw/mine/a.pdf" },
+      { ...inFolder, pk: "DOC#no-source" },
+      { ...inFolder, pk: "DOC#foreign", userId: "someone-else" },
+      { ...inFolder, pk: "DOC#outside", folder: "Projects/acmex/" },
+      { ...inFolder, pk: "DOC#leaving", movingTo: "Private/" },
+    ];
+    dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: rows } });
+
+    const response = await folders(
+      deleteChosen(
+        [
+          "mine",
+          "mine",
+          "no-source",
+          "foreign",
+          "outside",
+          "leaving",
+          "missing",
+        ],
+        "Projects/acme/",
+      ),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const notFound = { status: 404, error: "Document not found" };
+    expect(JSON.parse(response.body!)).toEqual({
+      deletingDocuments: 2,
+      failed: [
+        { ...notFound, documentId: "foreign" },
+        { ...notFound, documentId: "outside" },
+        { ...notFound, documentId: "leaving" },
+        { ...notFound, documentId: "missing" },
+      ],
+    });
+    expect(
+      dynamoMock
+        .commandCalls(UpdateCommand)
+        .map((call) => call.args[0].input.Key!.pk)
+        .sort(),
+    ).toEqual(["DOC#mine", "DOC#no-source"]);
+    expect(
+      s3Mock
+        .commandCalls(DeleteObjectCommand)
+        .map((call) => call.args[0].input.Key)
+        .sort(),
+    ).toEqual(["raw/mine/a.pdf", "raw/no-source/source"]);
+  });
+
+  it("reports a document being edited and one whose file stays, and refunds only the rest", async () => {
+    const rows = ["done", "edited", "stuck"].map((id) => ({
+      ...inFolder,
+      pk: `DOC#${id}`,
+      sourceKey: `raw/${id}/a.pdf`,
+    }));
+    dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: rows } });
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#edited", sk: "META" } })
+      .resolves({ Item: { ...rows[1], status: "UPDATING" } });
+    dynamoMock
+      .on(UpdateCommand, { Key: { pk: "DOC#edited", sk: "META" } })
+      .rejects(
+        new ConditionalCheckFailedException({
+          message: "lease is live",
+          $metadata: {},
+        }),
+      );
+    s3Mock
+      .on(DeleteObjectCommand, { Key: "raw/stuck/a.pdf" })
+      .rejects(new Error("S3 is down"));
+
+    const response = await folders(deleteChosen(["done", "edited", "stuck"]));
+
+    const unfinished = "Delete did not finish, try again";
+    expect(JSON.parse(response.body!)).toEqual({
+      deletingDocuments: 1,
+      failed: [
+        {
+          documentId: "edited",
+          status: 409,
+          error: "Document is being edited, try again",
+        },
+        { documentId: "stuck", status: 500, error: unfinished },
+      ],
+    });
+    const errors = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.ExpressionAttributeValues![":e"])
+      .map((input) => [input.Key!.pk, input.ExpressionAttributeValues![":e"]]);
+    expect(errors).toEqual([["DOC#stuck", unfinished]]);
+    const writes = dynamoMock.commandCalls(TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    const [storage, ...operations] = writes[0].args[0].input.TransactItems!;
+    expect(storage.Update!.ExpressionAttributeValues![":nextBytes"]).toBe(4900);
+    expect(operations.map((write) => write.Put!.Item!.sk)).toEqual([
+      "STORAGE#delete:done",
+    ]);
+  });
+
+  it("refuses a list that is empty, too long or not ids", async () => {
+    const tooMany = Array.from({ length: 101 }, (_, index) => `doc-${index}`);
+    for (const documentIds of [[], tooMany, [1], "doc-1", null]) {
+      const response = await folders(deleteChosen(documentIds));
+      expect(response.statusCode).toBe(400);
+    }
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 });
 

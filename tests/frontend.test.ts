@@ -552,7 +552,7 @@ describe("frontend", () => {
   });
 
   describe("bulk delete", () => {
-    it("deletes two at a time and restores only the rows that failed", async () => {
+    it("deletes 100 at a time, asks again after no clear answer, and restores only what failed", async () => {
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
       localStorage.setItem(
         "cheapkb_session",
@@ -563,16 +563,19 @@ describe("frontend", () => {
           profile: { email: "", initials: "", name: "", picture: "" },
         }),
       );
-      let listed = ["doc-1", "doc-2", "doc-3", "doc-4", "doc-5"];
+      let listed = Array.from({ length: 102 }, (_, index) => `doc-${index}`);
       let listRequests = 0;
       // Each delete stays open until the test answers it.
-      const open = new Map<string, (response: Response) => void>();
+      const sent: string[][] = [];
+      let answer: (response: Response) => void = () => {};
       globalThis.fetch = vi.fn(
         async (url: string | URL | Request, init?: RequestInit) => {
           const path = String(url).slice(API_URL.length);
           if (init?.method === "DELETE") {
+            expect(path).toBe("/folders");
+            sent.push(JSON.parse(String(init.body)).documentIds);
             return new Promise<Response>((resolve) => {
-              open.set(path.slice("/documents/".length), resolve);
+              answer = resolve;
             });
           }
           if (!path.startsWith("/documents")) return jsonResponse({});
@@ -581,7 +584,7 @@ describe("frontend", () => {
             documents: listed.map((documentId) => ({
               createdAt: "2026-10-01T00:00:00.000Z",
               documentId: documentId,
-              status: documentId > "doc-2" ? "INDEXED" : "FAILED",
+              status: "INDEXED",
               updatedAt: new Date().toISOString(),
             })),
           });
@@ -596,53 +599,45 @@ describe("frontend", () => {
         document.createElement("div"),
       );
       const root = createRoot(container);
-      const answer = (documentId: string, status: number): void => {
-        open.get(documentId)?.(new Response("{}", { status: status }));
-        open.delete(documentId);
-      };
+      const deletingRows = (): number =>
+        container.textContent!.split(",").filter((row) => row === "DELETING")
+          .length;
 
       try {
         await act(async () => root.render(createElement(App)));
         await vi.waitFor(() =>
-          act(async () =>
-            expect(container.textContent).toBe(
-              "FAILED,FAILED,INDEXED,INDEXED,INDEXED",
-            ),
-          ),
+          act(async () => expect(container.textContent).toContain("INDEXED")),
         );
         listRequests = 0;
         let failed: Promise<string[]> = Promise.resolve([]);
         await act(async () => {
           failed = fakeWorkspace.deleteDocuments([...listed]);
         });
-        expect([...open.keys()]).toEqual(["doc-1", "doc-2"]);
-        expect(container.textContent).toBe(
-          "DELETING,DELETING,INDEXED,INDEXED,INDEXED",
-        );
+        expect(deletingRows()).toBe(100);
 
-        // Both fail in one tick, the later one first, as the next two start.
-        await act(async () => {
-          answer("doc-2", 500);
-          answer("doc-1", 500);
-        });
-        expect([...open.keys()]).toEqual(["doc-3", "doc-4"]);
-        expect(container.textContent).toBe(
-          "FAILED,FAILED,DELETING,DELETING,INDEXED",
+        // One is being edited, and one is already gone, which is no failure.
+        await act(async () =>
+          answer(
+            jsonResponse({
+              deletingDocuments: 98,
+              failed: [
+                { documentId: "doc-3", error: "Being edited", status: 409 },
+                { documentId: "doc-4", error: "Not found", status: 404 },
+              ],
+            }),
+          ),
         );
-        expect(
-          readPendingDocuments().map((document) => document.documentId),
-        ).toEqual(["doc-1", "doc-2"]);
-
-        await act(async () => answer("doc-4", 200));
-        expect([...open.keys()]).toEqual(["doc-3", "doc-5"]);
+        expect(deletingRows()).toBe(101);
         expect(listRequests).toBe(0);
 
-        listed = ["doc-1", "doc-2"];
-        await act(async () => {
-          answer("doc-3", 200);
-          answer("doc-5", 200);
-        });
-        expect(await failed).toEqual(["doc-1", "doc-2"]);
+        listed = ["doc-3", "doc-100", "doc-101"];
+        await act(async () => answer(new Response("{}", { status: 503 })));
+        await act(async () => answer(new Response("{}", { status: 503 })));
+        expect(await failed).toEqual(["doc-3", "doc-100", "doc-101"]);
+        expect(sent.map((documentIds) => documentIds.length)).toEqual([
+          100, 2, 2,
+        ]);
+        expect(container.textContent).toBe("INDEXED,INDEXED,INDEXED");
         expect(listRequests).toBe(1);
       } finally {
         await act(async () => root.unmount());

@@ -1,5 +1,5 @@
 use crate::{
-    admin::list::list_markers,
+    admin::{delete, list::list_markers},
     aws::{self, condition_failure, dynamo, item, names, row},
     utils::{
         check_rate_limit, create_dedupe_key, delete_request, doc_id, env, error_response,
@@ -11,12 +11,15 @@ use anyhow::{Result, anyhow, ensure};
 use aws_sdk_dynamodb::types::{ReturnValue, WriteRequest};
 use aws_sdk_s3::operation::head_object::HeadObjectError;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
-use cheapkb_logic::{Row, js, parse_folder};
+use cheapkb_logic::{Row, is_owned_in_scope, js, parse_folder};
 use futures::future::{join_all, try_join, try_join_all};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const BATCH_SIZE: usize = 25;
+const DELETE_UNFINISHED: &str = "Delete did not finish, try again";
+// Keeps a delete within API Gateway's 30 seconds even when AWS is slow.
+const MAX_DELETES: usize = 100;
 const MAX_DOCUMENTS: usize = 1000;
 // SQS sends at most 10 messages per batch.
 const SEND_BATCH: usize = 10;
@@ -28,25 +31,13 @@ struct Move {
 }
 
 /// POST, PATCH and DELETE /folders: creates an empty folder, moves or renames a folder with
-/// everything under it, moves chosen documents into a folder, or deletes a folder. Folders are
-/// path prefixes on documents, like S3 keys. A folder key works only below its own folder.
+/// everything under it, moves chosen documents into a folder, or deletes a folder or chosen
+/// documents. Folders are path prefixes, like S3 keys. A folder key works only below its own.
 pub async fn handler(event: Value) -> Result<Value> {
     let (user_id, scope) = match extract_user_id(&event) {
         Ok(caller) => caller,
         Err(response) => return Ok(response),
     };
-
-    let allowed = check_rate_limit(
-        &user_id,
-        &env("RATE_LIMITS_TABLE_NAME"),
-        "FOLDER",
-        60.0,
-        60.0,
-    )
-    .await?;
-    if allowed.is_none() {
-        return Ok(error_response(429, "Rate limit exceeded. Try again later."));
-    }
 
     let raw_body = event["body"]
         .as_str()
@@ -60,6 +51,31 @@ pub async fn handler(event: Value) -> Result<Value> {
     let method = event["requestContext"]["http"]["method"]
         .as_str()
         .unwrap_or("");
+    // Not rate limited, as a single delete is not.
+    if method == "DELETE"
+        && let Some(document_ids) = body.get("documentIds")
+    {
+        let Some(document_ids) = read_document_ids(document_ids, MAX_DELETES) else {
+            return Ok(error_response(
+                400,
+                &format!("documentIds must list 1 to {MAX_DELETES} document ids"),
+            ));
+        };
+        return delete_documents(&user_id, &scope, &document_ids).await;
+    }
+
+    let allowed = check_rate_limit(
+        &user_id,
+        &env("RATE_LIMITS_TABLE_NAME"),
+        "FOLDER",
+        60.0,
+        60.0,
+    )
+    .await?;
+    if allowed.is_none() {
+        return Ok(error_response(429, "Rate limit exceeded. Try again later."));
+    }
+
     let path = event["queryStringParameters"].get("path");
     let changed = change_folder(&user_id, &scope, method, path, &body).await;
 
@@ -105,7 +121,7 @@ async fn change_folder(
     if method == "PATCH"
         && let Some(document_ids) = body.get("documentIds")
     {
-        let Some(document_ids) = read_document_ids(document_ids) else {
+        let Some(document_ids) = read_document_ids(document_ids, MAX_DOCUMENTS) else {
             return Ok(error_response(
                 400,
                 &format!("documentIds must list 1 to {MAX_DOCUMENTS} document ids"),
@@ -134,6 +150,38 @@ async fn change_folder(
         }
         Err(message) => Ok(error_response(400, &message)),
     }
+}
+
+/// Deletes the chosen documents as a folder delete does. One that cannot be deleted does not stop
+/// the others; it is listed with the status and message that deleting it alone answers.
+async fn delete_documents(user_id: &str, scope: &str, document_ids: &[&str]) -> Result<Value> {
+    let documents = get_documents_by_id(document_ids, &env("TABLE_NAME")).await?;
+    let mut deleting = 0;
+    let mut failed = Vec::new();
+    for batch in document_ids.chunks(BATCH_SIZE) {
+        let started = join_all(
+            batch
+                .iter()
+                .map(|id| start_delete(documents.get(*id), user_id, scope)),
+        )
+        .await;
+        let mut marked = Vec::new();
+        for (id, result) in batch.iter().zip(started) {
+            match result {
+                Ok(document) => marked.push(document),
+                Err((status, error)) => {
+                    failed.push(json!({ "documentId": id, "status": status, "error": error }));
+                }
+            }
+        }
+        deleting += marked.len();
+        refund_marked(user_id, &marked).await;
+    }
+
+    Ok(json_response(
+        202,
+        json!({ "deletingDocuments": deleting, "failed": failed }),
+    ))
 }
 
 /// Marks every document under the folder deleting and deletes its source, as an account reset
@@ -638,6 +686,62 @@ async fn send_moves<'a>(user_id: &str, moves: Vec<&'a Move>) -> Result<Vec<&'a M
     Ok(unsent)
 }
 
+/// Marks one chosen document deleting under a single delete's conditions, then deletes its source,
+/// whose delete marker starts the cleanup. Returns the row the mark replaced.
+async fn start_delete(
+    document: Option<&Row>,
+    user_id: &str,
+    scope: &str,
+) -> Result<Row, (u16, &'static str)> {
+    let Some(document) =
+        document.filter(|document| is_owned_in_scope(Some(document), user_id, scope))
+    else {
+        return Err((404, "Document not found"));
+    };
+    let document_id = doc_id(text(document, "pk"));
+    let unfinished = |error: anyhow::Error| {
+        eprintln!("[folders] delete {document_id}: {error:#}");
+        (500, DELETE_UNFINISHED)
+    };
+    save_source_size(document).await.map_err(unfinished)?;
+    let marked = match delete::mark_deleting(&document_id, None, scope).await {
+        Ok(marked) => marked,
+        Err(error) if condition_failure(&error).is_some() => {
+            let current = get_document(&document_id, &env("TABLE_NAME"), true)
+                .await
+                .map_err(unfinished)?;
+            return Err(if is_owned_in_scope(current.as_ref(), user_id, scope) {
+                (409, "Document is being edited, try again")
+            } else {
+                (404, "Document not found")
+            });
+        }
+        Err(error) => return Err(unfinished(error)),
+    };
+
+    // A row without a source still needs a delete marker under its prefix to be cleaned up.
+    let source_key = match text(document, "sourceKey") {
+        "" => format!("raw/{document_id}/source"),
+        source_key => source_key.to_owned(),
+    };
+    let deleted = aws::s3()
+        .delete_object()
+        .bucket(env("STORAGE_BUCKET_NAME"))
+        .key(source_key)
+        .send()
+        .await;
+    if let Err(error) = deleted {
+        // The row then says to delete again, as after a single delete that stopped here.
+        let noted = delete::mark_deleting(&document_id, Some(DELETE_UNFINISHED), "").await;
+        if let Err(error) = noted {
+            eprintln!("[folders] note on {document_id}: {error:#}");
+        }
+        return Err(unfinished(error.into()));
+    }
+
+    Ok(marked)
+}
+
 /// Whether a folder key reaches the document: where it is and where it is going must both be
 /// inside the key's folder, so a queued move in from outside never hands it over early.
 fn is_in_scope(document: &Row, scope: &str) -> bool {
@@ -662,13 +766,13 @@ fn placed_in(document: &Row) -> &str {
         .unwrap_or(text(document, "folder"))
 }
 
-fn read_document_ids(value: &Value) -> Option<Vec<&str>> {
+fn read_document_ids(value: &Value, max: usize) -> Option<Vec<&str>> {
     let ids: Vec<&str> = value
         .as_array()?
         .iter()
         .map(Value::as_str)
         .collect::<Option<_>>()?;
-    if !(1..=MAX_DOCUMENTS).contains(&ids.len()) {
+    if !(1..=max).contains(&ids.len()) {
         return None;
     }
     let mut seen = HashSet::new();

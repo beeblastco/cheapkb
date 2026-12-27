@@ -40,7 +40,7 @@ pub async fn handler(event: Value) -> Result<Value> {
     // this point outlives the cleanup below. Only this delete sets countedBytes after the
     // mark, for a legacy document, so the refund uses the value the mark returns.
     let counted_bytes = match mark_deleting(document_id, None, &scope).await {
-        Ok(counted_bytes) => counted_bytes,
+        Ok(marked) => marked.get("countedBytes").and_then(Value::as_f64),
         Err(error) if condition_failure(&error).is_some() => {
             return mark_refused_response(document_id, &user_id, &scope).await;
         }
@@ -178,12 +178,12 @@ async fn delete_rows(
 }
 
 /// A failed delete stays DELETING so in-flight pipeline work still cannot write
-/// to it; lastError tells the user to delete again. Returns the counted bytes to refund.
-async fn mark_deleting(
+/// to it; lastError tells the user to delete again. Returns the row the mark replaced.
+pub(super) async fn mark_deleting(
     document_id: &str,
     last_error: Option<&str>,
     scope: &str,
-) -> Result<Option<f64>> {
+) -> Result<Row> {
     let now = now_ms();
     let mut values = json!({
         ":leaseCutoff": js::iso(now - UPDATE_LEASE_TTL_MS),
@@ -213,14 +213,11 @@ async fn mark_deleting(
         ))
         .set_expression_attribute_names(names([("#s", "status")]))
         .set_expression_attribute_values(item(values))
-        .return_values(ReturnValue::AllNew)
+        .return_values(ReturnValue::AllOld)
         .send()
         .await?;
 
-    Ok(result
-        .attributes
-        .map(row)
-        .and_then(|document| document.get("countedBytes")?.as_f64()))
+    Ok(result.attributes.map(row).unwrap_or_default())
 }
 
 /// The first mark fails when the row vanished, left the key's folder or an edit lease is
