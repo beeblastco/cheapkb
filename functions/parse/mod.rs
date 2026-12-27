@@ -1,10 +1,10 @@
 use crate::{
-    aws::{self, condition_failure},
+    aws::{self, condition_failure, dynamo, item, names},
     chunk,
     pipeline::{message_id, receive_count},
     utils::{
         decode_text, delete_s3_prefix, env, env_int, get_document, matches_image_signature, now_ms,
-        record_stage_error, set_document_status, start_stage,
+        record_stage_error, start_stage, text,
     },
 };
 use anyhow::Result;
@@ -32,6 +32,12 @@ struct ParsedDocument<'a> {
     extracted_at: &'a str,
     page_count: usize,
     pages: &'a [Page],
+}
+
+/// One object this parse stored, with its S3 version.
+struct Written {
+    key: String,
+    version_id: Option<String>,
 }
 
 /// Parse stage entry, called by the pipeline router with parse records. A record that is
@@ -107,19 +113,31 @@ async fn delete_leftover_text(document_id: &str) -> Result<()> {
 }
 
 /// Marks the document PARSED, then chunks it here when given the record to run the chunk
-/// stage with, or queues its chunk stage message.
+/// stage with, or queues its chunk stage message. The first of `written` is what gets chunked.
 async fn finish_parsing(
     document_id: &str,
-    parsed_key: &str,
+    written: &[Written],
+    reindexed_at: &str,
     now: &str,
     inline_record: Option<&Value>,
 ) -> Result<()> {
-    set_document_status(document_id, &env("TABLE_NAME"), "PARSED", now, true).await?;
-    let body = js::stringify(&json!({
+    if let Err(error) = mark_parsed(document_id, reindexed_at, now).await {
+        if condition_failure(&error).is_some() {
+            remove_own_text(written).await?;
+        }
+        return Err(error);
+    }
+    let mut message = json!({
         "stage": "chunk",
         "documentId": document_id,
-        "parsedKey": parsed_key,
-    }));
+        "parsedKey": written[0].key,
+        "reindexedAt": reindexed_at,
+    });
+    // A late parse of a replaced file can write the same key, so the chunk stage reads this one.
+    if let Some(version_id) = &written[0].version_id {
+        message["parsedVersion"] = version_id.as_str().into();
+    }
+    let body = js::stringify(&message);
     if let Some(record) = inline_record {
         // Parse retries do not count against the chunk stage, which starts at its first attempt.
         let mut record = record.clone();
@@ -143,6 +161,38 @@ async fn finish_parsing(
     Ok(())
 }
 
+/// Marks the document PARSED unless it was replaced or reindexed since this parse started.
+async fn mark_parsed(document_id: &str, reindexed_at: &str, now: &str) -> Result<()> {
+    let mut values = json!({
+        ":deleting": "DELETING",
+        ":null": null,
+        ":s": "PARSED",
+        ":t": now,
+        ":zero": 0,
+    });
+    if !reindexed_at.is_empty() {
+        values[":reindexedAt"] = reindexed_at.into();
+    }
+    dynamo()
+        .update_item()
+        .table_name(env("TABLE_NAME"))
+        .set_key(item(
+            json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
+        ))
+        .update_expression("SET #s = :s, updatedAt = :t, lastError = :null, retryCount = :zero, failedStep = :null")
+        .condition_expression(if reindexed_at.is_empty() {
+            "attribute_exists(pk) AND #s <> :deleting AND attribute_not_exists(reindexedAt)"
+        } else {
+            "attribute_exists(pk) AND #s <> :deleting AND reindexedAt = :reindexedAt"
+        })
+        .set_expression_attribute_names(names([("#s", "status")]))
+        .set_expression_attribute_values(item(values))
+        .send()
+        .await?;
+
+    Ok(())
+}
+
 /// Extracts pages or image metadata from the raw upload and hands it to chunking.
 /// Uploads are limited to PDF, Word, Markdown, plain text and the image types.
 async fn parse_document(
@@ -153,7 +203,8 @@ async fn parse_document(
 ) -> Result<()> {
     let now = js::iso(now_ms());
     let storage_bucket_name = env("STORAGE_BUCKET_NAME");
-    start_stage(document_id, &env("TABLE_NAME"), "PARSING", &now).await?;
+    let document = start_stage(document_id, &env("TABLE_NAME"), "PARSING", &now, None).await?;
+    let reindexed_at = text(&document, "reindexedAt");
 
     if matches!(
         mime_type,
@@ -182,8 +233,8 @@ async fn parse_document(
             "mimeType": mime_type,
             "pageCount": 1,
         }));
-        put_object(&parsed_key, image.into_bytes(), "application/json").await?;
-        finish_parsing(document_id, &parsed_key, &now, None).await?;
+        let written = put_object(&parsed_key, image.into_bytes(), "application/json").await?;
+        finish_parsing(document_id, &[written], reindexed_at, &now, None).await?;
         println!("[parse] OK: {document_id} - image -> {parsed_key}");
         return Ok(());
     }
@@ -231,7 +282,7 @@ async fn parse_document(
         pages: &pages,
     })?;
     let write_pages = put_object(&parsed_key, parsed, "application/json");
-    if is_docx {
+    let written = if is_docx {
         // The web preview shows a Word file as the Markdown that was indexed.
         let markdown_key = format!("parsed/{document_id}/v1/document.md");
         let write_markdown = put_object(
@@ -239,15 +290,17 @@ async fn parse_document(
             pages[0].text.clone().into_bytes(),
             "text/markdown; charset=utf-8",
         );
-        try_join(write_markdown, write_pages).await?;
+        let (markdown, pages) = try_join(write_markdown, write_pages).await?;
+        vec![pages, markdown]
     } else {
-        write_pages.await?;
-    }
+        vec![write_pages.await?]
+    };
 
     // One token per character overestimates nearly all text, so this keeps to small documents.
     let overlap_tokens = env_int("CHUNK_OVERLAP_TOKENS", 100);
     let is_small = text_length as i64 <= INLINE_CHUNK_LIMIT * (max_tokens - overlap_tokens);
-    finish_parsing(document_id, &parsed_key, &now, record.filter(|_| is_small)).await?;
+    let inline_record = record.filter(|_| is_small);
+    finish_parsing(document_id, &written, reindexed_at, &now, inline_record).await?;
 
     println!(
         "[parse] OK: {document_id} - {} pages -> {parsed_key}",
@@ -257,8 +310,8 @@ async fn parse_document(
     Ok(())
 }
 
-async fn put_object(key: &str, body: Vec<u8>, content_type: &str) -> Result<()> {
-    aws::s3()
+async fn put_object(key: &str, body: Vec<u8>, content_type: &str) -> Result<Written> {
+    let output = aws::s3()
         .put_object()
         .bucket(env("STORAGE_BUCKET_NAME"))
         .key(key)
@@ -266,6 +319,28 @@ async fn put_object(key: &str, body: Vec<u8>, content_type: &str) -> Result<()> 
         .content_type(content_type)
         .send()
         .await?;
+
+    Ok(Written {
+        key: key.to_owned(),
+        version_id: output.version_id,
+    })
+}
+
+/// Deletes the versions this parse wrote, so S3 serves the text under them again.
+async fn remove_own_text(written: &[Written]) -> Result<()> {
+    for object in written {
+        // Without a version id the delete would hide the new file's text too.
+        let Some(version_id) = &object.version_id else {
+            continue;
+        };
+        aws::s3()
+            .delete_object()
+            .bucket(env("STORAGE_BUCKET_NAME"))
+            .key(&object.key)
+            .version_id(version_id)
+            .send()
+            .await?;
+    }
 
     Ok(())
 }

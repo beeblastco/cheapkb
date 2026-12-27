@@ -275,14 +275,14 @@ async function answerS3(request: WireRequest): Promise<WireResponse> {
     return { status: 204, body: "" };
   }
   if (method === "PUT") {
-    await s3.send(
+    const output = await s3.send(
       new PutObjectCommand({
         ...target,
         Body: body.toString(),
         ContentType: request.headers["content-type"],
       }),
     );
-    return { status: 200, body: "" };
+    return { status: 200, headers: objectHeaders(output), body: "" };
   }
   if (method === "HEAD") {
     const output = await s3.send(new HeadObjectCommand(target));

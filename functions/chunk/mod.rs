@@ -48,11 +48,15 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
             continue;
         }
         let reindexed_at = body["reindexedAt"].as_str();
-        let Err(error) = chunk_document(document_id, parsed_key, reindexed_at).await else {
+        let parsed_version = body["parsedVersion"].as_str();
+        let chunked = chunk_document(document_id, parsed_key, parsed_version, reindexed_at).await;
+        let Err(error) = chunked else {
             continue;
         };
         if condition_failure(&error).is_some() {
-            println!("[chunk] Document {document_id} was deleted or already indexed, dropping");
+            println!(
+                "[chunk] Document {document_id} was deleted, replaced or already indexed, dropping"
+            );
             continue;
         }
         let is_content_error = error.is::<ContentError>();
@@ -85,13 +89,16 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
 async fn chunk_document(
     document_id: &str,
     parsed_key: &str,
+    parsed_version: Option<&str>,
     reindexed_at: Option<&str>,
 ) -> Result<()> {
     let table_name = env("TABLE_NAME");
     let now = js::iso(now_ms());
-    let document = start_stage(document_id, &table_name, "CHUNKING", &now).await?;
+    // The message names the reset its text was parsed after. A later one means a replacement
+    // or reindex queued its own message, and this text may be the old file's.
+    let document = start_stage(document_id, &table_name, "CHUNKING", &now, reindexed_at).await?;
     let previous_count = float(&document, "chunkCount") as usize;
-    // A re-parse after a reindex carries no reindexedAt, so META's is used when it has one.
+    // A message queued before parses carried reindexedAt has none, so META's is used.
     let reset_at = document
         .get("reindexedAt")
         .and_then(Value::as_str)
@@ -108,6 +115,7 @@ async fn chunk_document(
         .get_object()
         .bucket(env("STORAGE_BUCKET_NAME"))
         .key(parsed_key)
+        .set_version_id(parsed_version.map(str::to_owned))
         .send()
         .await?;
     let parsed: ParsedDocument =
@@ -158,7 +166,7 @@ async fn chunk_document(
     // A re-chunk that yields fewer chunks must not leave the old tail searchable.
     remove_surplus_chunks(document_id, &chunk_ids, previous_count, reset_at).await?;
     if chunks.is_empty() {
-        return set_document_status(document_id, &table_name, "CHUNKED", &now, true).await;
+        return set_document_status(document_id, &table_name, "CHUNKED", &now).await;
     }
 
     // A few dozen writes run at a time so a 1,000-chunk document fits the Lambda timeout.
