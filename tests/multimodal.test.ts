@@ -68,6 +68,13 @@ function embedMessage(
   });
 }
 
+function refused(name: string, status: number): Error {
+  return Object.assign(new Error("Bedrock refused the request"), {
+    name: name,
+    $metadata: { httpStatusCode: status },
+  });
+}
+
 function throttled(): Error {
   return Object.assign(new Error("Too many tokens"), {
     name: "ThrottlingException",
@@ -378,6 +385,97 @@ describe("multimodal pipeline", () => {
     expect(
       vectorsMock.commandCalls(PutVectorsCommand)[0].args[0].input.vectors,
     ).toHaveLength(2);
+  });
+
+  it("fails a picture Bedrock refuses at once and embeds the rest of its batch", async () => {
+    const body = (text: string) =>
+      ({ transformToByteArray: async () => Buffer.from(text) }) as any;
+    s3Mock.on(GetObjectCommand).callsFake((input) => ({
+      Body: body(input.Key.includes("doc-1") ? "broken" : "picture"),
+    }));
+    const embedded = bedrockEmbeddings([[0.1, 0.2, 0.3]], 1);
+    bedrockMock.send.callsFake(async (command) => {
+      const broken = Buffer.from("broken").toString("base64");
+      if (String(command.input.body).includes(broken)) {
+        throw refused("ValidationException", 400);
+      }
+      return embedded(command);
+    });
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).callsFake((input) => ({
+      Item: {
+        userId: "user-1",
+        sourceKey: `raw/${input.Key.pk}/photo.png`,
+        mimeType: "image/png",
+        chunkCount: 1,
+        embeddedCount: 1,
+      },
+    }));
+    const image = { modality: "image" };
+    const first = sqsEvent("embed-1", embedMessage("doc-1", "image-1", image));
+    const second = sqsEvent("embed-2", embedMessage("doc-2", "image-2", image));
+
+    const result = await embed({
+      Records: [...first.Records, ...second.Records],
+    });
+
+    // The refused message is not returned, since every retry would be refused too.
+    expect(result.batchItemFailures).toEqual([]);
+    const settled = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.ExpressionAttributeValues?.[":s"]);
+    expect(
+      settled.map((input) => [
+        input.Key?.pk,
+        input.ExpressionAttributeValues?.[":s"],
+        input.ExpressionAttributeValues?.[":e"],
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["DOC#doc-2", "EMBEDDED", undefined],
+        [
+          "DOC#doc-1",
+          "FAILED",
+          "Could not read this image. Check that it opens, then upload it again.",
+        ],
+      ]),
+    );
+    expect(settled).toHaveLength(2);
+  });
+
+  it.each([
+    ["a picture on an outage", "image", "InternalServerException", 500],
+    ["a text chunk Bedrock refuses", "text", "ValidationException", 400],
+  ])("returns %s to SQS", async (_, modality, name, status) => {
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: { transformToByteArray: async () => Buffer.from("picture") } as any,
+    });
+    bedrockMock.on(InvokeModelCommand).rejects(refused(name, status));
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        userId: "user-1",
+        sourceKey: "raw/doc-1/photo.png",
+        mimeType: "image/png",
+      },
+    });
+    const body = embedMessage("doc-1", "chunk-1", {
+      modality: modality,
+      text: "hello",
+    });
+
+    const result = await embed(sqsEvent("embed-1", body));
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "embed-1" }]);
+    const recorded = dynamoMock.commandCalls(UpdateCommand)[1].args[0].input;
+    expect(recorded.ExpressionAttributeValues).toMatchObject({
+      ":e": "Embedding failed. Reindex to try again.",
+      ":r": 1,
+    });
+    expect(recorded.ExpressionAttributeValues?.[":s"]).toBeUndefined();
   });
 
   it("repairs document status on retry without embedding an accounted chunk again", async () => {

@@ -14,7 +14,7 @@ use aws_sdk_dynamodb::types::{ReturnValuesOnConditionCheckFailure, TransactWrite
 use aws_sdk_s3vectors::types::{PutInputVector, VectorData};
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use base64::{prelude::BASE64_STANDARD, write::EncoderStringWriter};
-use cheapkb_documents::tokenizer;
+use cheapkb_documents::{ContentError, tokenizer};
 use cheapkb_logic::{Row, fit_filterable_metadata, js, pack_embedding_batches, truncate_utf8};
 use futures::future::{BoxFuture, FutureExt, join, join_all};
 use serde_json::{Value, json};
@@ -135,8 +135,8 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
                 None => documents.push(failure),
             }
         }
-        // A failed error write cannot fail chunks that were already embedded; their own
-        // messages are retried anyway.
+        // A failed error write cannot fail chunks that were already embedded; only the failed
+        // chunks' own messages are retried.
         let table_name = env("TABLE_NAME");
         let writes = documents.iter().map(|failure| {
             record_stage_error(
@@ -147,9 +147,14 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
                 failure.attempt,
             )
         });
-        for write in join_all(writes).await {
-            if let Err(error) = write {
-                eprintln!("[embed] Could not record failure: {error:#}");
+        for (failure, write) in documents.iter().zip(join_all(writes).await) {
+            match write {
+                // An image is its document's only chunk, so nothing is left to retry.
+                Ok(()) if failure.error.is::<ContentError>() => {
+                    failed.retain(|id| *id != failure.message_id);
+                }
+                Ok(()) => {}
+                Err(error) => eprintln!("[embed] Could not record failure: {error:#}"),
             }
         }
     }
@@ -361,6 +366,13 @@ fn embed_items(
     async move {
         match request_embeddings(items).await {
             Ok(embeddings) => embeddings.into_iter().map(Ok).collect(),
+            Err(error) if items.len() == 1 && items[0].is_image && is_invalid(&error) => {
+                let message =
+                    "Could not read this image. Check that it opens, then upload it again.";
+                vec![Err(Arc::new(
+                    error.context(ContentError(message.to_owned())),
+                ))]
+            }
             Err(error) if items.len() == 1 || is_throttled(&error) => {
                 let error = Arc::new(error);
                 items.iter().map(|_| Err(error.clone())).collect()
@@ -908,6 +920,14 @@ fn is_deleting(document: &Row) -> bool {
     text(document, "status") == "DELETING"
 }
 
+/// Whether Bedrock refused the input itself, which it would refuse again on every retry.
+fn is_invalid(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<SdkError<InvokeModelError>>()
+        .and_then(SdkError::as_service_error)
+        .is_some_and(InvokeModelError::is_validation_exception)
+}
+
 fn is_throttled(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<SdkError<InvokeModelError>>()
@@ -959,8 +979,10 @@ fn throttles(body: &Value) -> i32 {
 }
 
 fn work_failure(item: &EmbeddingWork, error: &Arc<anyhow::Error>) -> Failure {
+    let is_content_error = error.is::<ContentError>();
+
     Failure {
-        attempt: item.attempt,
+        attempt: if is_content_error { 3 } else { item.attempt },
         document_id: item.document_id.clone(),
         error: error.clone(),
         message_id: item.message_id.clone(),
