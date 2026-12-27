@@ -9,6 +9,9 @@ use super::object::{Dict, Error, Kind, Obj, Ref, Res};
 use super::parser::Parser;
 use foldhash::{HashMap, HashSet, HashSetExt};
 
+const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STREAMS: usize = 256;
+
 #[derive(Clone, Copy)]
 struct Entry {
     offset: f64,
@@ -80,7 +83,13 @@ impl Xref {
             Obj::Stream(stream) => {
                 stream.dict.id.set(Some(object));
                 if !plain {
-                    self.streams.borrow_mut().insert(object, stream.clone());
+                    let mut streams = self.streams.borrow_mut();
+                    let held: usize = streams.values().map(|stream| stream.held()).sum();
+                    // Streams still in use live on, and the others are decoded again when needed.
+                    if streams.len() >= MAX_STREAMS || held > MAX_STREAM_BYTES {
+                        streams.clear();
+                    }
+                    streams.insert(object, stream.clone());
                 }
             }
             _ => {}

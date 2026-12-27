@@ -12,7 +12,12 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { chromium, type Browser, type Page, type Route } from "playwright-core";
-import type { Document, Tag, UsageSummary } from "../web/src/lib/types.ts";
+import type {
+  Document,
+  FolderSummary,
+  Tag,
+  UsageSummary,
+} from "../web/src/lib/types.ts";
 
 const DIST_DIR = resolve("web/dist");
 const BUDGETS_PATH = "scripts/render-budgets.json";
@@ -33,6 +38,8 @@ const PAGE_SIZE = 50;
 const RUNS = 3;
 const QUIET_MS = 300;
 const SETTLE_TIMEOUT_MS = 20_000;
+// Every loaded row, drawn in full near the view or as a plain title away from it.
+const ROWS = "tbody tr:has(td[data-pin=start])";
 const SEARCH_TEXT = "contract";
 const VIEWPORT = { width: 1440, height: 900 };
 const CORS_HEADERS = {
@@ -271,19 +278,21 @@ async function measure(browser: Browser): Promise<Record<string, RenderCount>> {
 
   const session = await openSession(browser, true);
   const { page } = session;
-  const rows = await page.locator('tr[aria-label^="View "]').count();
+  const rows = await page.locator(ROWS).count();
   if (rows !== PAGE_SIZE) {
     throw new Error(`signed-in boot showed ${rows} rows, not ${PAGE_SIZE}`);
   }
   counts["signed-in-boot"] = await takeCounts(session);
 
-  // One in-flight row moves to its next status; the visibility listener polls at once.
+  // One in-flight row finishes, which also moves the folder counts; the visibility listener
+  // polls at once.
   const polls = session.served["GET /documents"];
   session.documents = session.documents.map((document, index) =>
     index === 0
       ? {
           ...document,
-          status: "PARSING",
+          inFlight: false,
+          status: "EMBEDDED",
           updatedAt: new Date(FIXTURE_NOW).toISOString(),
         }
       : document,
@@ -327,6 +336,25 @@ async function measure(browser: Browser): Promise<Record<string, RenderCount>> {
   counts["document-close"] = await takeCounts(session);
   await assertClean(session);
   await session.page.context().close();
+
+  // With every document loaded, rows away from the view must stay as cheap as titles.
+  const large = await openSession(browser, true);
+  const largeRows = large.page.locator(ROWS);
+  large.documentLoads = Infinity;
+  while ((await largeRows.count()) < DOCUMENT_COUNT) {
+    await largeRows.last().scrollIntoViewIfNeeded();
+    await settle(large);
+  }
+  await takeCounts(large);
+  await large.page
+    .getByRole("checkbox", { name: "Select loaded documents" })
+    .click();
+  counts["select-all-loaded"] = await takeCounts(large);
+  await large.page
+    .getByRole("button", { name: new RegExp(`^Delete ?${DOCUMENT_COUNT}$`) })
+    .waitFor();
+  await assertClean(large);
+  await large.page.context().close();
 
   return counts;
 }
@@ -468,29 +496,18 @@ function apiResponse(
     const next = start + limit < listed.length ? String(start + limit) : null;
     return [
       200,
-      { count: page.length, cursor: next, documents: page, folders: [] },
+      {
+        count: page.length,
+        cursor: next,
+        documents: page,
+        folders: [],
+        // Only a refresh gets the folder counts with its documents.
+        ...(since ? { summaries: folderSummaries(session) } : {}),
+      },
     ];
   }
   if (key === "GET /folders") {
-    const kept = session.documents.filter(
-      (document) => document.status !== "DELETING",
-    );
-    const count = (status: string): number =>
-      kept.filter((document) => document.status === status).length;
-    return [
-      200,
-      {
-        folders: [
-          {
-            count: kept.length,
-            failed: count("FAILED"),
-            files: kept.length,
-            indexed: count("EMBEDDED"),
-            path: "",
-          },
-        ],
-      },
-    ];
+    return [200, { folders: folderSummaries(session) }];
   }
   if (key === "GET /tags") return [200, { tags: TAGS }];
   if (key === "GET /account/usage") return [200, USAGE];
@@ -551,6 +568,25 @@ function fakeIdentity(): { key: string; value: string } {
       },
     }),
   };
+}
+
+// The counts GET /folders gives: every document sits at the top level.
+function folderSummaries(session: Session): FolderSummary[] {
+  const kept = session.documents.filter(
+    (document) => document.status !== "DELETING",
+  );
+  const count = (status: string): number =>
+    kept.filter((document) => document.status === status).length;
+
+  return [
+    {
+      count: kept.length,
+      failed: count("FAILED"),
+      files: kept.length,
+      indexed: count("EMBEDDED"),
+      path: "",
+    },
+  ];
 }
 
 // Runs in the page before any app script: seeds the identity, records CSP violations, and

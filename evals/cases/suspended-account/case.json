@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "6 times a key, session or cap was read without ConsistentRead, so a revoked one still worked.",
+  "prompt": "I need to be able to suspend an account by hand: when I set `suspended` to true on the account's PROFILE row in the accounts table, the API must refuse that user from then on, on every sign-in type. Put it in the authorizer."
+}
