@@ -563,7 +563,7 @@ paths:
     delete:
       operationId: deleteFolder
       summary: Delete a folder with every document under it, or delete chosen documents
-      description: Send path to delete a folder, or a body with documentIds, which wins over path, to delete those documents. Each chosen document follows the rules of DELETE /documents/{id}, and one that cannot be deleted is listed in failed without stopping the others. Sending the same ids again is safe and finishes a request that was cut short. Deleting chosen documents does not count toward the 60 folder changes per hour.
+      description: Send path to delete a folder, or a body with documentIds, which wins over path, to delete those documents. Each chosen document follows the rules of DELETE /documents/{id}, and one that cannot be deleted is listed in failed without stopping the others. A request that was cut short finishes by itself within about 15 minutes, and sending the same ids again is safe and finishes it sooner. Deleting chosen documents does not count toward the 60 folder changes per hour.
       tags: [documents]
       parameters:
         - name: path

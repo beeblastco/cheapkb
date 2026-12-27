@@ -512,7 +512,7 @@ export default $config({
         // 256 MB keeps about 1.7x headroom.
         memory: "256 MB",
         description:
-          "Route pipeline messages to the parse, chunk, embed and move stages",
+          "Route pipeline messages to the parse, chunk, embed, move and delete stages",
         environment: {
           CHEAPKB_FUNCTION: "pipeline",
           ...embedEnv,
@@ -536,6 +536,11 @@ export default $config({
           {
             actions: ["s3:DeleteObject", "s3:DeleteObjectVersion"],
             resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
+          },
+          // The delete stage finishes a delete of chosen documents that was cut short.
+          {
+            actions: ["s3:DeleteObject"],
+            resources: [pulumi.interpolate`${storage.arn}/raw/*`],
           },
           // The move stage lists chunks and swaps the file-name row as PATCH /documents/{id} does.
           {
@@ -980,6 +985,7 @@ export default $config({
           actions: [
             "dynamodb:BatchGetItem",
             "dynamodb:BatchWriteItem",
+            "dynamodb:DeleteItem",
             "dynamodb:GetItem",
             "dynamodb:PutItem",
             "dynamodb:Query",

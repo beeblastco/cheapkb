@@ -1,9 +1,9 @@
-use crate::{chunk, embed, move_document, parse};
+use crate::{admin::folders, chunk, embed, move_document, parse};
 use anyhow::Result;
 use cheapkb_logic::js;
 use serde_json::{Value, json};
 
-const STAGES: [&str; 4] = ["chunk", "embed", "move", "parse"];
+const STAGES: [&str; 5] = ["chunk", "delete", "embed", "move", "parse"];
 
 /// Pipeline queue Lambda entry. One queue feeds every stage so Lambda idle-polls
 /// a single event source, which saves the SQS free tier.
@@ -29,6 +29,7 @@ pub async fn handler(event: Value) -> Result<Value> {
     for (stage, records) in by_stage {
         failures.extend(match stage {
             "chunk" => chunk::handler(&records).await,
+            "delete" => folders::finish_deletes(&records).await,
             "embed" => embed::handler(&records).await,
             "move" => move_document::handler(&records).await,
             _ => parse::handler(&records, is_only_record).await,

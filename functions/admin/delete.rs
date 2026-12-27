@@ -113,7 +113,7 @@ pub async fn handler(event: Value) -> Result<Value> {
 
 /// A move may have finished between the handler's read and the mark, which froze the row, so
 /// the name comes from the row now; the condition keeps a new upload's name row.
-async fn delete_name_row(document_id: &str, document: &Row) -> Result<()> {
+pub(super) async fn delete_name_row(document_id: &str, document: &Row) -> Result<()> {
     let table_name = env("TABLE_NAME");
     let current = get_document(document_id, &table_name, true).await?;
     let dedupe_key = text(current.as_ref().unwrap_or(document), "dedupeKey");

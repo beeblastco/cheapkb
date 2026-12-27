@@ -1,6 +1,7 @@
 use crate::{
     admin::{delete, list::list_markers},
     aws::{self, condition_failure, dynamo, item, names, row},
+    pipeline::message_id,
     utils::{
         check_rate_limit, create_dedupe_key, delete_request, doc_id, env, error_response,
         extract_user_id, get_document, get_documents_by_id, into_row, json_response, now_ms,
@@ -12,12 +13,14 @@ use aws_sdk_dynamodb::types::{ReturnValue, WriteRequest};
 use aws_sdk_s3::operation::head_object::HeadObjectError;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use cheapkb_logic::{Row, is_owned_in_scope, js, parse_folder};
-use futures::future::{join_all, try_join, try_join_all};
+use futures::future::{join, join_all, try_join, try_join_all};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const BATCH_SIZE: usize = 25;
 const DELETE_UNFINISHED: &str = "Delete did not finish, try again";
+// The longest SQS delay, well past the cleanups of a call that did finish.
+const FINISH_DELAY_SECONDS: i32 = 900;
 // Keeps a delete within API Gateway's 30 seconds even when AWS is slow.
 const MAX_DELETES: usize = 100;
 const MAX_DOCUMENTS: usize = 1000;
@@ -83,6 +86,19 @@ pub async fn handler(event: Value) -> Result<Value> {
         eprintln!("[folders] {error:#}");
         error_response(500, "Folder change failed. Try again.")
     }))
+}
+
+/// Pipeline delete stage: 15 minutes after a delete of chosen documents, finishes what it left.
+pub async fn finish_deletes(records: &[Value]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for record in records {
+        if let Err(error) = finish_delete(record["body"].as_str().unwrap_or("")).await {
+            eprintln!("[folders] {} {error:#}", message_id(record));
+            failures.push(message_id(record));
+        }
+    }
+
+    failures
 }
 
 /// Clears a move that was never queued, only while it still names this target.
@@ -155,14 +171,30 @@ async fn change_folder(
 /// Deletes the chosen documents as a folder delete does. One that cannot be deleted does not stop
 /// the others; it is listed with the status and message that deleting it alone answers.
 async fn delete_documents(user_id: &str, scope: &str, document_ids: &[&str]) -> Result<Value> {
-    let documents = get_documents_by_id(document_ids, &env("TABLE_NAME")).await?;
+    let mut documents = get_documents_by_id(document_ids, &env("TABLE_NAME")).await?;
+    documents.retain(|_, document| is_owned_in_scope(Some(document), user_id, scope));
+    let owned: Vec<&String> = documents.keys().collect();
+    if !owned.is_empty() {
+        // Queued before the first mark, so documents a request cut short leaves marked still go.
+        aws::sqs()
+            .send_message()
+            .queue_url(env("PIPELINE_QUEUE_URL"))
+            .message_body(js::stringify(&json!({
+                "stage": "delete",
+                "documentIds": owned,
+                "userId": user_id,
+            })))
+            .delay_seconds(FINISH_DELAY_SECONDS)
+            .send()
+            .await?;
+    }
     let mut deleting = 0;
     let mut failed = Vec::new();
     for batch in document_ids.chunks(BATCH_SIZE) {
         let started = join_all(
             batch
                 .iter()
-                .map(|id| start_delete(documents.get(*id), user_id, scope)),
+                .map(|id| start_delete(id, documents.get(*id), user_id, scope)),
         )
         .await;
         let mut marked = Vec::new();
@@ -253,6 +285,43 @@ async fn delete_markers(user_id: &str, markers: &[String]) -> Result<()> {
             }
         }
         ensure!(requests.is_empty(), "Failed to delete folders");
+    }
+
+    Ok(())
+}
+
+/// Deletes a marked document's source, whose delete marker starts the cleanup. A row without a
+/// source still needs a marker under its prefix.
+async fn delete_source(document_id: &str, document: &Row) -> Result<()> {
+    let source_key = match text(document, "sourceKey") {
+        "" => format!("raw/{document_id}/source"),
+        source_key => source_key.to_owned(),
+    };
+    aws::s3()
+        .delete_object()
+        .bucket(env("STORAGE_BUCKET_NAME"))
+        .key(source_key)
+        .send()
+        .await?;
+
+    Ok(())
+}
+
+/// Deletes the source of each listed document that is still marked deleting. Nothing takes that
+/// mark back, so this only completes a delete that already passed its checks.
+async fn finish_delete(body: &str) -> Result<()> {
+    let message = js::parse(body).map_err(|error| anyhow!(error))?;
+    let document_ids = read_document_ids(&message["documentIds"], MAX_DELETES)
+        .ok_or_else(|| anyhow!("documentIds is not a list of ids"))?;
+    for document_id in document_ids {
+        let document = get_document(document_id, &env("TABLE_NAME"), true).await?;
+        if let Some(document) = document.filter(|document| {
+            document.get("userId") == message.get("userId")
+                && text(document, "status") == "DELETING"
+        }) {
+            println!("[folders] Finishing the delete of {document_id}");
+            delete_source(document_id, &document).await?;
+        }
     }
 
     Ok(())
@@ -587,10 +656,13 @@ async fn record_move(user_id: &str, scope: &str, moved: &Move) -> Result<bool> {
 }
 
 /// Saves an older document's size for the cleanup to refund, as a single delete does. Ingest
-/// sets countedBytes before a document is EMBEDDED, so only an older one lacks it.
+/// sets countedBytes as it charges a file, so one it has not charged is left without a size.
 async fn save_source_size(document: &Row) -> Result<()> {
     let source_key = text(document, "sourceKey");
-    if text(document, "status") != "EMBEDDED"
+    if matches!(
+        text(document, "status"),
+        "DELETING" | "QUEUED" | "UPDATING" | "UPLOADED"
+    ) || text(document, "failedStep") == "UPLOAD"
         || some(document, "countedBytes").is_some()
         || source_key.is_empty()
     {
@@ -689,25 +761,23 @@ async fn send_moves<'a>(user_id: &str, moves: Vec<&'a Move>) -> Result<Vec<&'a M
 /// Marks one chosen document deleting under a single delete's conditions, then deletes its source,
 /// whose delete marker starts the cleanup. Returns the row the mark replaced.
 async fn start_delete(
+    document_id: &str,
     document: Option<&Row>,
     user_id: &str,
     scope: &str,
 ) -> Result<Row, (u16, &'static str)> {
-    let Some(document) =
-        document.filter(|document| is_owned_in_scope(Some(document), user_id, scope))
-    else {
+    let Some(document) = document else {
         return Err((404, "Document not found"));
     };
-    let document_id = doc_id(text(document, "pk"));
     let unfinished = |error: anyhow::Error| {
         eprintln!("[folders] delete {document_id}: {error:#}");
         (500, DELETE_UNFINISHED)
     };
     save_source_size(document).await.map_err(unfinished)?;
-    let marked = match delete::mark_deleting(&document_id, None, scope).await {
+    let marked = match delete::mark_deleting(document_id, None, scope).await {
         Ok(marked) => marked,
         Err(error) if condition_failure(&error).is_some() => {
-            let current = get_document(&document_id, &env("TABLE_NAME"), true)
+            let current = get_document(document_id, &env("TABLE_NAME"), true)
                 .await
                 .map_err(unfinished)?;
             return Err(if is_owned_in_scope(current.as_ref(), user_id, scope) {
@@ -719,24 +789,22 @@ async fn start_delete(
         Err(error) => return Err(unfinished(error)),
     };
 
-    // A row without a source still needs a delete marker under its prefix to be cleaned up.
-    let source_key = match text(document, "sourceKey") {
-        "" => format!("raw/{document_id}/source"),
-        source_key => source_key.to_owned(),
-    };
-    let deleted = aws::s3()
-        .delete_object()
-        .bucket(env("STORAGE_BUCKET_NAME"))
-        .key(source_key)
-        .send()
-        .await;
+    // The name is free at once; otherwise the cleanup frees it. Neither needs the other.
+    let (deleted, freed) = join(
+        delete_source(document_id, document),
+        delete::delete_name_row(document_id, &marked),
+    )
+    .await;
+    if let Err(error) = freed {
+        eprintln!("[folders] name of {document_id}: {error:#}");
+    }
     if let Err(error) = deleted {
         // The row then says to delete again, as after a single delete that stopped here.
-        let noted = delete::mark_deleting(&document_id, Some(DELETE_UNFINISHED), "").await;
+        let noted = delete::mark_deleting(document_id, Some(DELETE_UNFINISHED), "").await;
         if let Err(error) = noted {
             eprintln!("[folders] note on {document_id}: {error:#}");
         }
-        return Err(unfinished(error.into()));
+        return Err(unfinished(error));
     }
 
     Ok(marked)
