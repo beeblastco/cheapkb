@@ -106,6 +106,17 @@ impl Font {
         }
     }
 
+    /// Roughly how many table entries the font holds, counting a small font as a thousand.
+    pub fn entries(&self) -> usize {
+        let unicode = match &self.unicode {
+            ToUnicode::Map(map) => map.len(),
+            ToUnicode::Identity { .. } => 0,
+        };
+        let codes = self.cmap.as_ref().map_or(0, |cmap| cmap.map.len());
+        let glyphs = self.cid_to_gid.as_ref().map_or(0, HashMap::len);
+        1000 + unicode + codes + glyphs + self.widths.len() + self.vertical_widths.len()
+    }
+
     pub fn read(xref: &Xref, base: &Rc<Dict>) -> Res<Self> {
         let mut kind = subtype(xref, base)?;
         let mut dict = base.clone();

@@ -967,7 +967,7 @@ components:
           maxLength: 4000
         image:
           type: string
-          description: JPEG, PNG, WebP, or GIF data URI up to 5 MiB
+          description: JPEG, PNG, WebP, or GIF data URI up to about 4.4 MiB, since a larger one does not fit in the 6 MB request Lambda takes
         topK:
           type: integer
           minimum: 1
@@ -1203,7 +1203,7 @@ components:
         sizeBytes:
           type: integer
           nullable: true
-          description: GET /documents only. Size of the stored file in bytes; null until the upload lands, 0 once an account reset or folder delete refunded it.
+          description: GET /documents only. Size of the stored file in bytes; null until the upload lands.
         chunkCount:
           type: integer
           nullable: true

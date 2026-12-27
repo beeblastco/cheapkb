@@ -36,6 +36,11 @@ const move = rustHandler("move");
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
 const sqsMock = mockClient(SQSClient);
+const SOURCES: Record<string, string> = {
+  "DOC#doc-1": "raw/doc-1/a.pdf",
+  "DOC#doc-2": "raw/doc-2/b.pdf",
+  "DOC#doc-3": "raw/doc-3/c.pdf",
+};
 const DOC_2 = { pk: "DOC#doc-2", sk: "META" };
 const { requestContext } = apiEvent();
 
@@ -352,10 +357,15 @@ describe("DELETE /folders", () => {
   beforeEach(() => {
     dynamoMock.reset();
     s3Mock.reset();
-    dynamoMock.on(GetCommand).resolves({ Item: { storageBytes: 5000 } });
+    dynamoMock.on(GetCommand).resolves({});
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
-    dynamoMock.on(UpdateCommand).resolves({});
-    dynamoMock.on(TransactWriteCommand).resolves({});
+    // Marking returns the row it replaced.
+    dynamoMock.on(UpdateCommand).callsFake((input) => ({
+      Attributes: {
+        pk: input.Key.pk,
+        sourceKey: SOURCES[input.Key.pk],
+      },
+    }));
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(BatchGetCommand).resolves({
       Responses: {
@@ -414,19 +424,65 @@ describe("DELETE /folders", () => {
         input.ExpressionAttributeValues![":b"],
       ]),
     ).toEqual([["DOC#doc-1", 1234]]);
-    // Saved before the transaction, so a request cut short before the mark loses nothing.
-    const sent = dynamoMock.calls().map((call) => call.args[0]);
-    expect(
-      sent.findIndex((command) => command instanceof UpdateCommand),
-    ).toBeLessThan(
-      sent.findIndex((command) => command instanceof TransactWriteCommand),
-    );
+    // Saved before the mark, so a retry after a cut-short request, which sees DELETING, has it.
+    const writes = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.Key!.pk === "DOC#doc-1")
+      .map((input) => input.UpdateExpression);
+    expect(writes[0]).toBe("SET countedBytes = :b");
     expect(
       s3Mock
         .commandCalls(DeleteObjectCommand)
         .map((call) => call.args[0].input.Key)
         .sort(),
     ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
+  });
+
+  it("refunds the documents it marked in one write, but not one another delete marked first", async () => {
+    const account = {
+      pk: "ACCOUNT#owner",
+      sk: "PROFILE",
+      storageBytes: 5000,
+      storageCostUpdatedAt: new Date().toISOString(),
+    };
+    dynamoMock
+      .on(GetCommand, { TableName: "accounts" })
+      .resolves({ Item: account });
+    const bytes: Record<string, number> = { "doc-1": 1234, "doc-2": 50 };
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      const id = input.Key.pk.slice(4);
+      const status = id === "doc-3" ? "DELETING" : "EMBEDDED";
+      return {
+        Attributes: {
+          pk: input.Key.pk,
+          status: status,
+          countedBytes: bytes[id] ?? 700,
+          sourceKey: `raw/${id}/f`,
+        },
+      };
+    });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+
+    const response = await folders(
+      apiEvent({
+        queryStringParameters: { path: "Old" },
+        requestContext: {
+          ...requestContext,
+          http: { ...requestContext.http, method: "DELETE" },
+        },
+      }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const writes = dynamoMock.commandCalls(TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    const [storage, ...operations] = writes[0].args[0].input.TransactItems!;
+    expect(storage.Update!.ExpressionAttributeValues![":nextBytes"]).toBe(3716);
+    expect(operations.map((write) => write.Put!.Item!.sk)).toEqual([
+      "STORAGE#delete:doc-1",
+      "STORAGE#delete:doc-2",
+    ]);
   });
 
   it("still deletes a finished document's missing file, so its delete marker starts the cleanup", async () => {
@@ -451,63 +507,6 @@ describe("DELETE /folders", () => {
         .map((call) => call.args[0].input.Key)
         .sort(),
     ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
-  });
-
-  it("marks and refunds only documents still in the folder and in the key's", async () => {
-    dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [{ pk: "DOC#doc-1" }, { pk: "DOC#doc-2" }],
-    });
-    const inside = {
-      pk: "DOC#doc-1",
-      userId: "owner",
-      folder: "Projects/acme/old/",
-      status: "EMBEDDED",
-      sourceKey: "raw/doc-1/a.pdf",
-      countedBytes: 30,
-    };
-    const other = { ...inside, pk: "DOC#doc-2", sourceKey: "raw/doc-2/b.pdf" };
-    // Document 2 is queued to move out between the listing and the mark.
-    dynamoMock
-      .on(BatchGetCommand)
-      .resolvesOnce({ Responses: { meta: [inside, other] } })
-      .resolves({
-        Responses: { meta: [inside, { ...other, movingTo: "Projects/acme/" }] },
-      });
-    const response = await folders(
-      apiEvent({
-        queryStringParameters: { path: "Projects/acme/old" },
-        requestContext: {
-          ...requestContext,
-          authorizer: {
-            lambda: { userId: "owner", folder: "Projects/acme/" },
-          },
-          http: { ...requestContext.http, method: "DELETE" },
-        },
-      }),
-    );
-
-    expect(JSON.parse(response.body).deletingDocuments).toBe(1);
-    const writes =
-      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
-        .TransactItems!;
-    expect(writes).toHaveLength(3);
-    expect(writes[0].Update!.ExpressionAttributeValues![":nextBytes"]).toBe(
-      4970,
-    );
-    // The write itself checks the place, for a move recorded after the second read.
-    expect(writes[1].Update!.ExpressionAttributeValues).toMatchObject({
-      ":folder": "Projects/acme/old/",
-      ":scope": "Projects/acme/",
-    });
-    expect(writes[1].Update!.ConditionExpression).toContain(
-      "AND begins_with(folder, :scope)",
-    );
-    expect(writes[2].Put!.Item!.sk).toBe("STORAGE#delete:doc-1");
-    expect(
-      s3Mock
-        .commandCalls(DeleteObjectCommand)
-        .map((call) => call.args[0].input.Key),
-    ).toEqual(["raw/doc-1/a.pdf"]);
   });
 });
 

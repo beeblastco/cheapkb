@@ -1,14 +1,14 @@
 use crate::{
-    admin::folders::{list_documents, mark_and_refund},
-    aws::{self, dynamo, item, row},
+    admin::folders::list_documents,
+    aws::{self, condition_failure, dynamo, item, names, row},
     utils::{
         check_rate_limit, delay_ms, delete_request, env, error_response, extract_user_id, float,
-        json_response, text, update_storage_bytes,
+        json_response, now_ms, refund_marked, text, update_storage_bytes,
     },
 };
 use anyhow::{Result, ensure};
-use aws_sdk_dynamodb::types::WriteRequest;
-use cheapkb_logic::Row;
+use aws_sdk_dynamodb::types::{ReturnValue, WriteRequest};
+use cheapkb_logic::{Row, js};
 use futures::future::try_join_all;
 use serde_json::{Value, json};
 
@@ -98,10 +98,32 @@ async fn delete_rows(table_name: &str, user_id: &str, prefix: &str) -> Result<us
     }
 }
 
+/// Returns the row the mark replaced, or an empty one if the document was already gone.
+async fn mark_deleting(document: &Row) -> Result<Row> {
+    let marked = dynamo()
+        .update_item()
+        .table_name(env("TABLE_NAME"))
+        .set_key(item(json!({ "pk": document["pk"], "sk": "META" })))
+        .update_expression("SET #s = :s, updatedAt = :t REMOVE lastError")
+        .condition_expression("attribute_exists(pk)")
+        .set_expression_attribute_names(names([("#s", "status")]))
+        .set_expression_attribute_values(item(json!({ ":s": "DELETING", ":t": js::iso(now_ms()) })))
+        .return_values(ReturnValue::AllOld)
+        .send()
+        .await
+        .map_err(anyhow::Error::from);
+
+    match marked {
+        Ok(output) => Ok(output.attributes.map(row).unwrap_or_default()),
+        Err(error) if condition_failure(&error).is_some() => Ok(Row::new()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Deletes the account's data and returns how many documents and tags that covers.
 async fn reset(user_id: &str) -> Result<(usize, usize)> {
     let accounts_table_name = env("ACCOUNTS_TABLE_NAME");
-    let listed = list_documents(user_id).await?;
+    let documents = list_documents(user_id).await?;
     let account = dynamo()
         .get_item()
         .table_name(&accounts_table_name)
@@ -116,42 +138,35 @@ async fn reset(user_id: &str) -> Result<(usize, usize)> {
         .map(row)
         .map_or(0.0, |account| float(&account, "storageBytes"));
 
-    // Each batch refunds the documents it marks, so the bytes left are drift from earlier failed
-    // deletes, or belong to documents already DELETING, whose own cleanup refunds them.
-    let mut documents = Vec::new();
-    let mut remaining_bytes = stored_bytes;
-    let mut is_unchanged = true;
-    for batch in listed.chunks(BATCH_SIZE) {
-        let marked = mark_and_refund(user_id, batch, "", "").await?;
-        if marked.documents.is_empty() {
-            continue;
-        }
-        is_unchanged &= marked.bytes_before == remaining_bytes;
-        remaining_bytes = marked.bytes_after;
-        documents.extend(marked.documents);
+    // Marking returns each document's current row, so the counted bytes are
+    // read consistently, not from the eventually consistent index.
+    let mut marked = Vec::new();
+    for batch in documents.chunks(BATCH_SIZE) {
+        marked.extend(try_join_all(batch.iter().map(mark_deleting)).await?);
     }
-    let pending_bytes: f64 = documents
+    let counted_bytes: f64 = marked
         .iter()
-        .filter(|document| text(document, "status") == "DELETING")
         .map(|document| float(document, "countedBytes"))
         .sum();
 
-    // The drift goes before any cleanup starts, and only if nothing else moved the total since.
-    if is_unchanged && remaining_bytes > pending_bytes {
+    // Bytes counted on no document are drift from earlier failed deletes. They
+    // go before any cleanup starts, and only if the total hasn't moved since.
+    if stored_bytes > counted_bytes {
         update_storage_bytes(
             user_id,
             &accounts_table_name,
-            pending_bytes - remaining_bytes,
+            counted_bytes - stored_bytes,
             None,
-            None,
-            Some(remaining_bytes),
+            Vec::new(),
+            Some(stored_bytes),
             None,
         )
         .await?;
     }
 
-    // A delete marker on each source runs the cleanup adapter, which removes the document's data.
-    for batch in documents.chunks(BATCH_SIZE) {
+    // A delete marker on each source runs the cleanup adapter, which removes the document's
+    // data. The refund follows the markers, so a file the request never reached stays counted.
+    for (batch, marked) in documents.chunks(BATCH_SIZE).zip(marked.chunks(BATCH_SIZE)) {
         let markers = batch
             .iter()
             .map(|document| text(document, "sourceKey"))
@@ -164,6 +179,7 @@ async fn reset(user_id: &str) -> Result<(usize, usize)> {
                     .send()
             });
         try_join_all(markers).await?;
+        refund_marked(user_id, marked).await;
     }
 
     let deleted_tags = delete_rows(&env("TAGS_TABLE_NAME"), user_id, "TAG#").await?;

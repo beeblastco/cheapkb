@@ -316,8 +316,8 @@ export default $config({
       },
     });
 
-    // Every Lambda runs the one binary functions/Cargo.toml builds; CHEAPKB_FUNCTION in its
-    // environment picks the handler. Rust starts fast on the cheaper arm64 CPUs.
+    // Every Lambda runs the one binary, and CHEAPKB_FUNCTION picks its handler. The "-rust" names
+    // keep the TypeScript functions serving until the Rust ones have taken over, and back.
     const rustFunction = {
       architecture: "arm64",
       handler: "./functions.cheapkb",
@@ -453,7 +453,7 @@ export default $config({
       }),
     });
 
-    const uploadFn = new sst.aws.Function("Upload", {
+    const uploadFn = new sst.aws.Function("UploadRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -485,12 +485,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("upload");
+          a.name = name("upload-rust");
         },
       },
     });
 
-    const ingestFn = new sst.aws.Function("IngestFn", {
+    const ingestFn = new sst.aws.Function("IngestFnRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -499,7 +499,7 @@ export default $config({
       permissions: [{ actions: ["dynamodb:GetItem"], resources: [table.arn] }],
       transform: {
         function: (a) => {
-          a.name = name("ingest");
+          a.name = name("ingest-rust");
         },
       },
     });
@@ -531,6 +531,12 @@ export default $config({
             actions: ["s3:PutObject"],
             resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
           },
+          // The parse stage removes the text of a document deleted while it was parsed.
+          { actions: ["s3:ListBucketVersions"], resources: [storage.arn] },
+          {
+            actions: ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+            resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
+          },
           // The move stage lists chunks and swaps the file-name row as PATCH /documents/{id} does.
           {
             actions: [
@@ -559,15 +565,16 @@ export default $config({
           },
         ],
         transform: {
-          function: (a) => {
-            a.name = name("pipeline");
+          function: (a, options) => {
+            a.name = name("pipeline-rust");
+            options.deleteBeforeReplace = false;
           },
         },
       },
       {
+        // No batch window: with even one second, AWS can hold a message for 20 on a quiet queue.
         batch: {
           size: 10,
-          window: "1 second",
           partialResponses: true,
         },
         transform: {
@@ -578,7 +585,7 @@ export default $config({
         },
       },
     );
-    const queryFn = new sst.aws.Function("Query", {
+    const queryFn = new sst.aws.Function("QueryRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -611,12 +618,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("query");
+          a.name = name("query-rust");
         },
       },
     });
 
-    const adminListFn = new sst.aws.Function("AdminList", {
+    const adminListFn = new sst.aws.Function("AdminListRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -630,12 +637,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-list");
+          a.name = name("admin-list-rust");
         },
       },
     });
 
-    const adminGetFn = new sst.aws.Function("AdminGet", {
+    const adminGetFn = new sst.aws.Function("AdminGetRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -656,15 +663,17 @@ export default $config({
             pulumi.interpolate`${storage.arn}/parsed/*/v1/pages.json`,
           ],
         },
+        // GetObject on a missing key returns 404 only with ListBucket; 403 otherwise.
+        { actions: ["s3:ListBucket"], resources: [storage.arn] },
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-get");
+          a.name = name("admin-get-rust");
         },
       },
     });
 
-    const adminReindexFn = new sst.aws.Function("AdminReindex", {
+    const adminReindexFn = new sst.aws.Function("AdminReindexRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -692,12 +701,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-reindex");
+          a.name = name("admin-reindex-rust");
         },
       },
     });
 
-    const adminDeleteFn = new sst.aws.Function("AdminDelete", {
+    const adminDeleteFn = new sst.aws.Function("AdminDeleteRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -735,12 +744,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-delete");
+          a.name = name("admin-delete-rust");
         },
       },
     });
 
-    const adminUpdateFn = new sst.aws.Function("AdminUpdate", {
+    const adminUpdateFn = new sst.aws.Function("AdminUpdateRust", {
       ...rustFunction,
       timeout: "60 seconds",
       memory: "128 MB",
@@ -783,12 +792,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-update");
+          a.name = name("admin-update-rust");
         },
       },
     });
 
-    const tagsListFn = new sst.aws.Function("TagsList", {
+    const tagsListFn = new sst.aws.Function("TagsListRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -802,12 +811,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-list");
+          a.name = name("tags-list-rust");
         },
       },
     });
 
-    const tagsCreateFn = new sst.aws.Function("TagsCreate", {
+    const tagsCreateFn = new sst.aws.Function("TagsCreateRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -827,12 +836,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-create");
+          a.name = name("tags-create-rust");
         },
       },
     });
 
-    const tagsUpdateFn = new sst.aws.Function("TagsUpdate", {
+    const tagsUpdateFn = new sst.aws.Function("TagsUpdateRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -846,12 +855,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-update");
+          a.name = name("tags-update-rust");
         },
       },
     });
 
-    const tagsDeleteFn = new sst.aws.Function("TagsDelete", {
+    const tagsDeleteFn = new sst.aws.Function("TagsDeleteRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -865,12 +874,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("tags-delete");
+          a.name = name("tags-delete-rust");
         },
       },
     });
 
-    const billingFn = new sst.aws.Function("Billing", {
+    const billingFn = new sst.aws.Function("BillingRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -888,12 +897,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("billing");
+          a.name = name("billing-rust");
         },
       },
     });
 
-    const billingAccountFn = new sst.aws.Function("BillingAccount", {
+    const billingAccountFn = new sst.aws.Function("BillingAccountRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -911,12 +920,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("billing-account");
+          a.name = name("billing-account-rust");
         },
       },
     });
 
-    const accountResetFn = new sst.aws.Function("AccountReset", {
+    const accountResetFn = new sst.aws.Function("AccountResetRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -932,7 +941,6 @@ export default $config({
             "dynamodb:BatchGetItem",
             "dynamodb:BatchWriteItem",
             "dynamodb:Query",
-            "dynamodb:TransactWriteItems",
             "dynamodb:UpdateItem",
           ],
           resources: [table.arn],
@@ -951,21 +959,18 @@ export default $config({
           resources: [tagsTable.arn],
         },
         {
-          // HeadObject reads an older document's size before its file is deleted.
-          actions: ["s3:DeleteObject", "s3:GetObject"],
+          actions: ["s3:DeleteObject"],
           resources: [pulumi.interpolate`${storage.arn}/raw/*`],
         },
-        // Without it, HeadObject on a missing file answers 403 instead of NotFound.
-        { actions: ["s3:ListBucket"], resources: [storage.arn] },
       ],
       transform: {
         function: (a) => {
-          a.name = name("account-reset");
+          a.name = name("account-reset-rust");
         },
       },
     });
 
-    const adminFoldersFn = new sst.aws.Function("AdminFolders", {
+    const adminFoldersFn = new sst.aws.Function("AdminFoldersRust", {
       ...rustFunction,
       timeout: "30 seconds",
       memory: "128 MB",
@@ -979,7 +984,6 @@ export default $config({
             "dynamodb:GetItem",
             "dynamodb:PutItem",
             "dynamodb:Query",
-            "dynamodb:TransactWriteItems",
             "dynamodb:UpdateItem",
           ],
           resources: [table.arn, pulumi.interpolate`${table.arn}/index/*`],
@@ -1001,7 +1005,7 @@ export default $config({
         { actions: ["s3:ListBucket"], resources: [storage.arn] },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
         // Recent uploads name documents the index does not list yet; a folder delete refunds
-        // the account in the transaction that marks its documents.
+        // the account.
         {
           actions: [
             "dynamodb:GetItem",
@@ -1014,12 +1018,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("admin-folders");
+          a.name = name("admin-folders-rust");
         },
       },
     });
 
-    const mcpKeyFn = new sst.aws.Function("McpKey", {
+    const mcpKeyFn = new sst.aws.Function("McpKeyRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -1037,12 +1041,12 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("mcp-key");
+          a.name = name("mcp-key-rust");
         },
       },
     });
 
-    const sessionFn = new sst.aws.Function("Session", {
+    const sessionFn = new sst.aws.Function("SessionRust", {
       ...rustFunction,
       timeout: "10 seconds",
       memory: "128 MB",
@@ -1069,13 +1073,13 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("session");
+          a.name = name("session-rust");
         },
       },
     });
 
     // Runs the handler behind each MCP tool in process, so it needs their permissions.
-    const mcpFn = new sst.aws.Function("Mcp", {
+    const mcpFn = new sst.aws.Function("McpRust", {
       ...rustFunction,
       // Matches AdminUpdate: a large retag outlives the 30 s API wait and must finish its cleanup.
       timeout: "60 seconds",
@@ -1140,11 +1144,13 @@ export default $config({
       ],
       transform: {
         function: (a) => {
-          a.name = name("mcp");
+          a.name = name("mcp-rust");
         },
       },
     });
 
+    // The S3 adapters keep their old names: S3 goes on calling the function it knew for minutes, and
+    // an event that reaches a deleted function is lost, while one that fails here is retried.
     const ingestAdapterFn = new sst.aws.Function("IngestAdapter", {
       ...rustFunction,
       timeout: "60 seconds",
@@ -1298,8 +1304,9 @@ export default $config({
           },
         ],
         transform: {
-          function: (a) => {
-            a.name = name("sweeper");
+          function: (a, options) => {
+            a.name = name("sweeper-rust");
+            options.deleteBeforeReplace = false;
           },
         },
       },
@@ -1308,7 +1315,7 @@ export default $config({
     // Verifies the session or Shoo token once per token per 5 minutes, so the route
     // Lambdas and requests without a token skip verification entirely.
     const authorizer = api.addAuthorizer({
-      name: "shoo",
+      name: "shooRust",
       lambda: {
         function: {
           ...rustFunction,
@@ -1326,7 +1333,7 @@ export default $config({
           ],
           transform: {
             function: (a) => {
-              a.name = name("authorizer");
+              a.name = name("authorizer-rust");
             },
           },
         },

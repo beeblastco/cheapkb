@@ -22,7 +22,16 @@ deploy_watched() {
 prepare() {
   git -C "$REPO" fetch -q origin main "$BRANCH"
   [ -d "$WORK/$1" ] || git -C "$REPO" worktree add -q --detach "$WORK/$1" "origin/$2"
-  git -C "$WORK/$1" checkout -q --detach "origin/$2"
+  git -C "$WORK/$1" checkout -qf --detach "origin/$2"
+  # Code files are shared by content with production, so removing this stage must keep them.
+  extra='$transform(aws.s3.BucketObjectv2, (_, options) => { options.retainOnDelete = true; });'
+  # SST would store source maps under a path the limited key can't write, so they stay in the bundle.
+  extra+=' $transform(sst.aws.Function, (fn) => { if (fn.runtime !== "rust") fn.nodejs = { ...fn.nodejs, sourcemap: true }; });'
+  # SST shortens one long log group name to cheap-, which the limited key can't create.
+  extra+=' $transform(aws.cloudwatch.LogGroup, (group) => { group.name = $util.output(group.name).apply((name) => name?.replace("/cheap-", "/cheapkb-")); });'
+  [ -z "${ROLE_BOUNDARY:-}" ] || extra+=' $transform(aws.iam.Role, (role) => { role.permissionsBoundary = process.env.ROLE_BOUNDARY; });'
+  EXTRA=$extra perl -i -pe 's/^  run: async function \(\) \{$/$& $ENV{EXTRA}/' "$WORK/$1/sst.config.ts"
+  grep -q retainOnDelete "$WORK/$1/sst.config.ts" || die "sst.config.ts changed, so this script must too."
   (cd "$WORK/$1" && bun install --frozen-lockfile --ignore-scripts)
 }
 
@@ -43,10 +52,22 @@ for name in AWS_ACCOUNT_ID AWS_PROFILE AWS_REGION; do
   fi
 done
 unset DOMAIN DEPLOY_ROLE_REPO POSTHOG_KEY
+# The deploy job's settings, since the worktrees have no .env.
+eval "$(sed -nE 's/^  ((BEDROCK|CHUNK|EMBED|MAX|VECTOR)[A-Z_0-9]*): "?([^"]*)"?$/export \1=\3/p' "$REPO/.github/workflows/deploy.yml")"
 export AWS_REGION=${AWS_REGION:-us-east-1}
+export AWS_DEFAULT_REGION=$AWS_REGION
 for tool in git bun aws jq; do
   command -v "$tool" >/dev/null || die "Install $tool first."
 done
+# In a cloud sandbox the proxy signs only this one call, with the key access.sh made.
+if [ "${AWS_ACCESS_KEY_ID:-}" = proxy-injected ]; then
+  sts=(aws sts --region us-west-2 --endpoint-url https://sts.us-west-2.amazonaws.com)
+  AWS_ACCOUNT_ID=$("${sts[@]}" get-caller-identity --query Account --output text) || die "The AWS key is not saved yet, or not in the right way."
+  export AWS_ACCOUNT_ID ROLE_BOUNDARY=arn:aws:iam::$AWS_ACCOUNT_ID:policy/claude-rusttest-boundary
+  keys=$("${sts[@]}" assume-role --role-arn "arn:aws:iam::$AWS_ACCOUNT_ID:role/claude-rusttest" --role-session-name stage --duration-seconds 7200 --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+  read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<<"$keys"
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+fi
 [ -n "${AWS_ACCOUNT_ID:-}" ] || die "Set AWS_ACCOUNT_ID in .env first."
 caller=$(aws sts get-caller-identity --query Account --output text) || die "Sign in to AWS first."
 [ "$caller" = "$AWS_ACCOUNT_ID" ] || die "You are signed in to another AWS account than AWS_ACCOUNT_ID."

@@ -6,7 +6,8 @@ describe("infrastructure hardening", () => {
 
   it("enables partial SQS failures for the pipeline consumer", () => {
     expect(config.match(/partialResponses: true/g)).toHaveLength(1);
-    expect(config).toContain('window: "1 second"');
+    // Any batch window can hold a lone message for 20 seconds.
+    expect(config).not.toMatch(/window: "/);
     expect(config).toContain("size: 10");
   });
 
@@ -42,10 +43,15 @@ describe("infrastructure hardening", () => {
     );
   });
 
-  it("lets every HeadObject caller tell a missing object from a denied one", () => {
-    // HeadObject needs s3:GetObject, and returns 404 instead of 403 for a
-    // missing key only with s3:ListBucket.
-    for (const name of ["AdminDelete", "CleanupAdapter", "IngestAdapter"]) {
+  it("lets every function that checks for an object tell a missing object from a denied one", () => {
+    // HeadObject and GetObject need s3:GetObject, and return 404 instead of 403
+    // for a missing key only with s3:ListBucket.
+    for (const name of [
+      "AdminDeleteRust",
+      "AdminGetRust",
+      "CleanupAdapter",
+      "IngestAdapter",
+    ]) {
       const block = config.slice(
         config.indexOf(`new sst.aws.Function("${name}"`) + 1,
       );
@@ -66,17 +72,17 @@ describe("infrastructure hardening", () => {
     };
     const pipeline = config.slice(
       config.indexOf("pipelineQueue.subscribe("),
-      config.indexOf('new sst.aws.Function("Query"'),
+      config.indexOf('new sst.aws.Function("QueryRust"'),
     );
     expect(pipeline).not.toContain("chunks/*");
     // Retagging touches only META and vectors, so the update function has no storage access.
-    expect(fnBlock('new sst.aws.Function("AdminUpdate"')).not.toContain(
+    expect(fnBlock('new sst.aws.Function("AdminUpdateRust"')).not.toContain(
       "storage.arn",
     );
-    expect(fnBlock('new sst.aws.Function("AdminReindex"')).not.toContain(
+    expect(fnBlock('new sst.aws.Function("AdminReindexRust"')).not.toContain(
       "storage.arn",
     );
-    expect(fnBlock('new sst.aws.Function("Query"')).toContain(
+    expect(fnBlock('new sst.aws.Function("QueryRust"')).toContain(
       "${storage.arn}/chunks/*",
     );
   });
