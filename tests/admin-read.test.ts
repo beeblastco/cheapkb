@@ -293,6 +293,30 @@ describe("document read APIs", () => {
       expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(0);
     });
 
+    it.each([
+      "2026-03-01T02:00:00+02:00",
+      "2026-03-01T00:00:00Z",
+      "2026-03-01",
+    ])("reads since %s as an instant", async (since) => {
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          row("doc-1", "", "2026-03-01T00:00:00.500Z"),
+          row("doc-2", "", "2026-02-28T23:59:59.999Z"),
+        ],
+      });
+
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: { since: since } }),
+      );
+
+      expect(
+        JSON.parse(response.body!).documents.map(
+          (doc: Document) => doc.documentId,
+        ),
+      ).toEqual(["doc-1"]);
+    });
+
     it("keeps documents created at or after since and adds the folder counts from the same read", async () => {
       dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
         Items: [
