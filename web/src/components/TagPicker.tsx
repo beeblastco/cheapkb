@@ -76,11 +76,11 @@ export function TagPicker({
   const shortcutHintId = useId();
   const anchor = useComboboxAnchor();
 
-  // Async reconciliation must read the selection as it is when the request
-  // settles, not as it was when the request started.
-  const valueRef = useRef(value);
+  // A request can settle after the popup closed, so it reads the selection and
+  // the handler of that moment, not those from when it started.
+  const latest = useRef({ onChange: onChange, value: value });
   useLayoutEffect(() => {
-    valueRef.current = value;
+    latest.current = { onChange: onChange, value: value };
   });
 
   const shown = expanded ? value : value.slice(0, VISIBLE_TAGS);
@@ -140,12 +140,14 @@ export function TagPicker({
       .then((saved) => {
         // The server owns canonical casing.
         if (saved.name !== name) {
-          onChange(replaceTag(valueRef.current, name, saved.name));
+          latest.current.onChange(
+            replaceTag(latest.current.value, name, saved.name),
+          );
         }
         return saved;
       })
       .catch(() => {
-        onChange(withoutTag(valueRef.current, name));
+        latest.current.onChange(withoutTag(latest.current.value, name));
       });
   }
 
@@ -164,8 +166,9 @@ export function TagPicker({
     } finally {
       setDeleting(false);
     }
-    setPendingDelete(null);
-    onChange(withoutTag(valueRef.current, tag.name));
+    // Another tag's confirm may have opened meanwhile; it stays.
+    setPendingDelete((current) => (current === tag ? null : current));
+    latest.current.onChange(withoutTag(latest.current.value, tag.name));
   }
 
   /** Keyboard shortcuts on the highlighted tag: Ctrl+K recolors it and
