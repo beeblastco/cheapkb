@@ -118,6 +118,7 @@ describe("upload validation", () => {
           userId: "user-a",
           sourceKey: "raw/doc-existing/file.pdf",
           status: "EMBEDDED",
+          createdAt: "2026-01-02T03:04:05.678Z",
         },
       })
       .resolvesOnce({ Item: { uploadSeq: 4 } });
@@ -134,6 +135,7 @@ describe("upload validation", () => {
     expect(response.statusCode).toBe(200);
     expect(body.documentId).toBe("doc-existing");
     expect(body.reused).toBe(true);
+    expect(body.createdAt).toBe("2026-01-02T03:04:05.678Z");
     expect(body.sourceKey).toBe("raw/doc-existing/file.pdf");
     const [meta, account] =
       dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
