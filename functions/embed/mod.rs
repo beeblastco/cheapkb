@@ -753,6 +753,8 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
     };
     let (embeddings, input_tokens) = invoke_embedding_model(
         embedding_request(items),
+        &embedding_model(),
+        true,
         user_id,
         &accounts_table_name,
         "ingest",
@@ -960,7 +962,7 @@ fn is_invalid(error: &anyhow::Error) -> bool {
 
 /// Whether Bedrock turned the request away before running the model, so nothing is billed. An
 /// internal error or a timeout may come after the model ran, so neither counts.
-fn is_refused(error: &anyhow::Error) -> bool {
+pub fn is_refused(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<SdkError<InvokeModelError>>()
         .and_then(SdkError::as_service_error)

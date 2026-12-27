@@ -1,5 +1,6 @@
 use crate::{
     aws::{self, from_document, to_document},
+    embed::is_refused,
     utils::{
         check_rate_limit, check_usage_limit, embedding_dimension, embedding_model, env,
         error_response, extract_user_id, get_documents_by_id, into_row, invoke_embedding_model,
@@ -8,6 +9,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use aws_sdk_bedrockruntime::{error::SdkError, operation::invoke_model::InvokeModelError};
 use aws_sdk_s3vectors::types::{IndexMode, QueryOutputVector, VectorData};
 use base64::{Engine, prelude::BASE64_STANDARD_NO_PAD};
 use cheapkb_logic::{Row, build_filter, is_owned_in_scope, js, scope_filters};
@@ -17,6 +19,8 @@ use std::{collections::VecDeque, sync::Mutex};
 
 const IMAGE_MIME_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+// Inference profiles that spread requests over regions, as sst.config.ts knows them.
+const PROFILE_PREFIXES: [&str; 4] = ["apac.", "eu.", "global.", "us."];
 // Each holds at most 16 KB of query text and a 4 KB embedding, so all of them stay near 10 MB.
 const MAX_REMEMBERED: usize = 500;
 
@@ -87,7 +91,11 @@ pub async fn handler(event: Value) -> Result<Value> {
         }
         Err(error) => {
             eprintln!("[query] {error:#}");
-            error_response(500, "Query failed")
+            if is_refused(&error) {
+                error_response(503, "Search is busy. Try again in a minute.")
+            } else {
+                error_response(500, "Query failed")
+            }
         }
     })
 }
@@ -112,11 +120,9 @@ async fn embed_query(
         }
     }
 
-    let (mut embeddings, input_tokens) = invoke_embedding_model(
-        embedding_request(request.query, request.image),
+    let (mut embeddings, input_tokens) = invoke_with_spare(
+        &embedding_request(request.query, request.image),
         user_id,
-        &env("ACCOUNTS_TABLE_NAME"),
-        "query",
         modality,
     )
     .await?;
@@ -130,6 +136,48 @@ async fn embed_query(
     }
 
     Ok((embedding, input_tokens))
+}
+
+/// Embeds a query. Indexing shares the cross-region profile's limit, so when that refuses, the
+/// same model in this region answers from a limit of its own, which only searches use.
+async fn invoke_with_spare(
+    body: &str,
+    user_id: &str,
+    modality: &str,
+) -> Result<(Vec<Vec<f32>>, Option<u32>)> {
+    let accounts_table_name = env("ACCOUNTS_TABLE_NAME");
+    let model = embedding_model();
+    let invoke = async |model_id: &str, has_retries: bool| {
+        invoke_embedding_model(
+            body.to_owned(),
+            model_id,
+            has_retries,
+            user_id,
+            &accounts_table_name,
+            "query",
+            modality,
+        )
+        .await
+    };
+    let spare = PROFILE_PREFIXES
+        .iter()
+        .find_map(|prefix| model.strip_prefix(prefix));
+    let Some(spare) = spare else {
+        return invoke(&model, true).await;
+    };
+    for model_id in [&model, spare] {
+        match invoke(model_id, false).await {
+            Err(error) if is_refused(&error) => {
+                println!("[query] Bedrock refused {model_id}");
+            }
+            Err(error) if error.is::<SdkError<InvokeModelError>>() => break,
+            // An answer without a usable vector is billed too, so it is not asked again.
+            answered => return answered,
+        }
+    }
+
+    // Not every region runs the model itself, so the profile gets the last word, with retries.
+    invoke(&model, true).await
 }
 
 /// A match's full text and file. Vectors carry their full chunk text; only legacy vectors, cut
