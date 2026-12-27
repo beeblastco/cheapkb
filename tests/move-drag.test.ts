@@ -44,8 +44,11 @@ describe("dragging a row", () => {
     });
     expect(ended).toEqual([null]);
 
-    await point("pointerup", 50);
-    await act(async () => row().click());
+    // A browser sends the click right after the release, before any timer can run.
+    await act(async () => {
+      firePointer("pointerup", 50);
+      row().click();
+    });
     expect(opened).toBe(0);
 
     await act(async () => {
@@ -57,11 +60,13 @@ describe("dragging a row", () => {
 });
 
 async function point(type: string, x: number): Promise<void> {
-  await act(async () => {
-    row().dispatchEvent(
-      new MouseEvent(type, { bubbles: true, button: 0, clientX: x }),
-    );
-  });
+  await act(async () => firePointer(type, x));
+}
+
+function firePointer(type: string, x: number): void {
+  row().dispatchEvent(
+    new MouseEvent(type, { bubbles: true, button: 0, clientX: x }),
+  );
 }
 
 function row(): HTMLElement {

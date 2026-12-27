@@ -534,6 +534,11 @@ describe("MCP", () => {
     const apiKey = await trustKey({});
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: [] } });
+    dynamoMock
+      .on(QueryCommand, {
+        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      })
+      .resolves({ Items: [{ sk: "FOLDER#projects/acme/" }] });
     dynamoMock.on(BatchWriteCommand).resolves({});
     const client = await connect(apiKey, "2026-07-28");
 
@@ -698,6 +703,28 @@ describe("MCP", () => {
     expect(deleted.isError).toBe(true);
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+
+  it("adds a 4 MB file, which base64 makes a third larger", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
+    );
+    const client = await connect(apiKey, "2026-07-28");
+
+    const added = await client.callTool({
+      name: "add_document",
+      arguments: {
+        filename: "a.pdf",
+        mimeType: "application/pdf",
+        content: Buffer.alloc(4_000_000).toString("base64"),
+      },
+    });
+    await client.close();
+
+    expect(added.isError).toBe(false);
   });
 
   it("refuses empty or non-base64 content before reserving the filename", async () => {

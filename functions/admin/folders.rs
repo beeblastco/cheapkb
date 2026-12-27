@@ -4,11 +4,11 @@ use crate::{
     utils::{
         check_rate_limit, create_dedupe_key, delete_request, doc_id, env, error_response,
         extract_user_id, get_document, get_documents_by_id, has_parsed_text, into_row,
-        json_response, now_ms, some, text,
+        json_response, now_ms, refund_marked, some, text,
     },
 };
 use anyhow::{Result, anyhow, ensure};
-use aws_sdk_dynamodb::types::WriteRequest;
+use aws_sdk_dynamodb::types::{ReturnValue, WriteRequest};
 use aws_sdk_s3::operation::head_object::HeadObjectError;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use cheapkb_logic::{Row, js, parse_folder};
@@ -67,6 +67,63 @@ pub async fn handler(event: Value) -> Result<Value> {
         eprintln!("[folders] {error:#}");
         error_response(500, "Folder change failed. Try again.")
     }))
+}
+
+/// Every document the user owns, read strongly: the index lags a move and a new upload, and a
+/// rename, delete or reset must see where each document is right now. The account's recent uploads
+/// name the documents the index does not list yet.
+pub async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
+    let table_name = env("TABLE_NAME");
+    let account = dynamo()
+        .get_item()
+        .table_name(env("ACCOUNTS_TABLE_NAME"))
+        .set_key(item(
+            json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": "PROFILE" }),
+        ))
+        .projection_expression("recentUploads")
+        .consistent_read(true)
+        .send()
+        .await?
+        .item
+        .map(row)
+        .unwrap_or_default();
+    let mut document_ids: Vec<String> = account
+        .get("recentUploads")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|recent| recent.keys().cloned())
+        .collect();
+    let mut last_key = None;
+    loop {
+        let page = dynamo()
+            .query()
+            .table_name(&table_name)
+            .index_name("GSI2")
+            .key_condition_expression("gsi2pk = :pk")
+            .set_expression_attribute_values(item(json!({ ":pk": format!("USER#{user_id}") })))
+            .set_exclusive_start_key(last_key)
+            .send()
+            .await?;
+        document_ids.extend(
+            page.items
+                .into_iter()
+                .flatten()
+                .map(row)
+                .map(|document| doc_id(text(&document, "pk"))),
+        );
+        last_key = page.last_evaluated_key;
+        if last_key.is_none() {
+            break;
+        }
+    }
+    let ids: Vec<&str> = document_ids.iter().map(String::as_str).collect();
+    let mut rows = get_documents_by_id(&ids, &table_name).await?;
+
+    Ok(ids
+        .iter()
+        .filter_map(|id| rows.remove(*id))
+        .filter(|document| text(document, "userId") == user_id)
+        .collect())
 }
 
 /// Clears a move that was never queued, only while it still names this target.
@@ -137,8 +194,8 @@ async fn change_folder(
 }
 
 /// Marks every document under the folder deleting and deletes its source, as an account reset
-/// does; the cleanup adapter then removes its data and subtracts its bytes. A document moving
-/// into the folder counts as in it, one moving out does not. A folder key cannot delete its own.
+/// does; the cleanup adapter then removes its data. A document moving into the folder counts as
+/// in it, one moving out does not. A folder key cannot delete its own.
 async fn delete_folder(user_id: &str, scope: &str, folder: &str) -> Result<Value> {
     if !folder.starts_with(scope) || folder == scope {
         return Ok(outside_scope(scope));
@@ -156,13 +213,12 @@ async fn delete_folder(user_id: &str, scope: &str, folder: &str) -> Result<Value
                 .map(|document| mark_deleting(document, scope, folder)),
         )
         .await?;
-        deleting += marked.iter().filter(|marked| **marked).count();
+        let marked: Vec<Row> = marked.into_iter().flatten().collect();
+        deleting += marked.len();
         // A missing file still gets a delete, whose delete marker starts the cleanup.
-        let markers = batch
+        let markers = marked
             .iter()
-            .zip(&marked)
-            .filter(|(_, marked)| **marked)
-            .map(|(document, _)| text(document, "sourceKey"))
+            .map(|document| text(document, "sourceKey"))
             .filter(|source_key| !source_key.is_empty())
             .map(|source_key| {
                 aws::s3()
@@ -172,6 +228,8 @@ async fn delete_folder(user_id: &str, scope: &str, folder: &str) -> Result<Value
                     .send()
             });
         try_join_all(markers).await?;
+        // After the delete markers, so a file the request never reached stays counted.
+        refund_marked(user_id, &marked).await;
     }
     delete_markers(user_id, &list_markers(user_id, folder).await?).await?;
 
@@ -209,66 +267,9 @@ async fn delete_markers(user_id: &str, markers: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Every document the user owns, read strongly: the index lags a move and a new upload, and a
-/// rename or delete must see where each document is right now. The account's recent uploads
-/// name the documents the index does not list yet.
-async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
-    let table_name = env("TABLE_NAME");
-    let account = dynamo()
-        .get_item()
-        .table_name(env("ACCOUNTS_TABLE_NAME"))
-        .set_key(item(
-            json!({ "pk": format!("ACCOUNT#{user_id}"), "sk": "PROFILE" }),
-        ))
-        .projection_expression("recentUploads")
-        .consistent_read(true)
-        .send()
-        .await?
-        .item
-        .map(row)
-        .unwrap_or_default();
-    let mut document_ids: Vec<String> = account
-        .get("recentUploads")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|recent| recent.keys().cloned())
-        .collect();
-    let mut last_key = None;
-    loop {
-        let page = dynamo()
-            .query()
-            .table_name(&table_name)
-            .index_name("GSI2")
-            .key_condition_expression("gsi2pk = :pk")
-            .set_expression_attribute_values(item(json!({ ":pk": format!("USER#{user_id}") })))
-            .set_exclusive_start_key(last_key)
-            .send()
-            .await?;
-        document_ids.extend(
-            page.items
-                .into_iter()
-                .flatten()
-                .map(row)
-                .map(|document| doc_id(text(&document, "pk"))),
-        );
-        last_key = page.last_evaluated_key;
-        if last_key.is_none() {
-            break;
-        }
-    }
-    let ids: Vec<&str> = document_ids.iter().map(String::as_str).collect();
-    let mut rows = get_documents_by_id(&ids, &table_name).await?;
-
-    Ok(ids
-        .iter()
-        .filter_map(|id| rows.remove(*id))
-        .filter(|document| text(document, "userId") == user_id)
-        .collect())
-}
-
-/// Returns false when the document is gone or no longer in or moving into the folder,
-/// since the index the list came from lags a move, or has left the key's folder.
-async fn mark_deleting(document: &Row, scope: &str, folder: &str) -> Result<bool> {
+/// Returns the row the mark replaced, or None when the document is gone or, since it may have
+/// moved after it was listed, no longer in or moving into the folder or has left the key's.
+async fn mark_deleting(document: &Row, scope: &str, folder: &str) -> Result<Option<Row>> {
     let mut values = json!({
         ":folder": folder,
         ":s": "DELETING",
@@ -288,13 +289,14 @@ async fn mark_deleting(document: &Row, scope: &str, folder: &str) -> Result<bool
         .condition_expression(format!("attribute_exists(pk) AND ((attribute_not_exists(movingTo) AND begins_with(folder, :folder)) OR begins_with(movingTo, :folder)){in_scope}"))
         .set_expression_attribute_names(names([("#s", "status")]))
         .set_expression_attribute_values(item(values))
+        .return_values(ReturnValue::AllOld)
         .send()
         .await
         .map_err(anyhow::Error::from);
 
     match marked {
-        Ok(_) => Ok(true),
-        Err(error) if condition_failure(&error).is_some() => Ok(false),
+        Ok(output) => Ok(output.attributes.map(row)),
+        Err(error) if condition_failure(&error).is_some() => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -351,6 +353,16 @@ async fn move_folder(user_id: &str, scope: &str, from: &str, to: &str) -> Result
 
     let (documents, markers) =
         try_join(list_documents(user_id), list_markers(user_id, from)).await?;
+    // Files or markers at the target mean the rename already finished, so a retry still succeeds.
+    let is_known = !markers.is_empty()
+        || documents.iter().any(|document| {
+            text(document, "status") != "DELETING"
+                && is_in_scope(document, scope)
+                && (placed_in(document).starts_with(from) || placed_in(document).starts_with(to))
+        });
+    if !is_known && list_markers(user_id, to).await?.is_empty() {
+        return Ok(error_response(404, "Folder not found"));
+    }
     let renamed = |path: &str| format!("{to}{}", &path[from.len()..]);
     let moves: Vec<Move> = documents
         .into_iter()
@@ -422,11 +434,11 @@ async fn queue_moves(user_id: &str, moves: &[Move], scope: &str, folder: &str) -
         .collect();
     // Two chosen files with the same name and type cannot both land in one folder.
     let mut seen = HashSet::new();
-    let mut taken: Vec<&str> = moves
+    let mut taken: Vec<(&String, &str)> = moves
         .iter()
         .zip(&keys)
         .filter(|(_, key)| !seen.insert(*key))
-        .map(|(moved, _)| text(&moved.document, "filename"))
+        .map(|(moved, key)| (key, text(&moved.document, "filename")))
         .collect();
     for (batch, keys) in moves.chunks(BATCH_SIZE).zip(keys.chunks(BATCH_SIZE)) {
         let mappings = try_join_all(keys.iter().map(|key| {
@@ -441,14 +453,21 @@ async fn queue_moves(user_id: &str, moves: &[Move], scope: &str, folder: &str) -
                 .send()
         }))
         .await?;
-        for (moved, mapping) in batch.iter().zip(mappings) {
+        for ((moved, key), mapping) in batch.iter().zip(keys).zip(mappings) {
             if mapping.item.map(row).is_some_and(|mapping| {
                 text(&mapping, "documentId") != doc_id(text(&moved.document, "pk"))
             }) {
-                taken.push(text(&moved.document, "filename"));
+                taken.push((key, text(&moved.document, "filename")));
             }
         }
     }
+    // A name is reported once, however many chosen files share it.
+    let mut reported = HashSet::new();
+    let taken: Vec<&str> = taken
+        .into_iter()
+        .filter(|(key, _)| reported.insert(*key))
+        .map(|(_, name)| name)
+        .collect();
     if !taken.is_empty() {
         let place = match folder.strip_suffix('/') {
             Some(path) => format!("\"{path}\""),

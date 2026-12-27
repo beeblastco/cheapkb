@@ -68,10 +68,10 @@ function embedMessage(
   });
 }
 
-function throttled(): Error {
+function throttled(name = "ThrottlingException", status = 429): Error {
   return Object.assign(new Error("Too many tokens"), {
-    name: "ThrottlingException",
-    $metadata: { httpStatusCode: 429 },
+    name: name,
+    $metadata: { httpStatusCode: status },
   });
 }
 
@@ -378,6 +378,97 @@ describe("multimodal pipeline", () => {
     expect(
       vectorsMock.commandCalls(PutVectorsCommand)[0].args[0].input.vectors,
     ).toHaveLength(2);
+  });
+
+  it("fails a picture Bedrock refuses at once and embeds the rest of its batch", async () => {
+    const body = (text: string) =>
+      ({ transformToByteArray: async () => Buffer.from(text) }) as any;
+    s3Mock.on(GetObjectCommand).callsFake((input) => ({
+      Body: body(input.Key.includes("doc-1") ? "broken" : "picture"),
+    }));
+    const embedded = bedrockEmbeddings([[0.1, 0.2, 0.3]], 1);
+    bedrockMock.send.callsFake(async (command) => {
+      const broken = Buffer.from("broken").toString("base64");
+      if (String(command.input.body).includes(broken)) {
+        throw throttled("ValidationException", 400);
+      }
+      return embedded(command);
+    });
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).callsFake((input) => ({
+      Item: {
+        userId: "user-1",
+        sourceKey: `raw/${input.Key.pk}/photo.png`,
+        mimeType: "image/png",
+        chunkCount: 1,
+        embeddedCount: 1,
+      },
+    }));
+    const image = { modality: "image" };
+    const first = sqsEvent("embed-1", embedMessage("doc-1", "image-1", image));
+    const second = sqsEvent("embed-2", embedMessage("doc-2", "image-2", image));
+
+    const result = await embed({
+      Records: [...first.Records, ...second.Records],
+    });
+
+    // The refused message is not returned, since every retry would be refused too.
+    expect(result.batchItemFailures).toEqual([]);
+    const settled = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.ExpressionAttributeValues?.[":s"]);
+    expect(
+      settled.map((input) => [
+        input.Key?.pk,
+        input.ExpressionAttributeValues?.[":s"],
+        input.ExpressionAttributeValues?.[":e"],
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["DOC#doc-2", "EMBEDDED", undefined],
+        [
+          "DOC#doc-1",
+          "FAILED",
+          "Could not read this image. Check that it opens, then upload it again.",
+        ],
+      ]),
+    );
+    expect(settled).toHaveLength(2);
+  });
+
+  it.each([
+    ["a picture on an outage", "image", "InternalServerException", 500],
+    ["a text chunk Bedrock refuses", "text", "ValidationException", 400],
+  ])("returns %s to SQS", async (_, modality, name, status) => {
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: { transformToByteArray: async () => Buffer.from("picture") } as any,
+    });
+    bedrockMock.on(InvokeModelCommand).rejects(throttled(name, status));
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        userId: "user-1",
+        sourceKey: "raw/doc-1/photo.png",
+        mimeType: "image/png",
+      },
+    });
+    const body = embedMessage("doc-1", "chunk-1", {
+      modality: modality,
+      text: "hello",
+    });
+
+    const result = await embed(sqsEvent("embed-1", body));
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "embed-1" }]);
+    const recorded = dynamoMock.commandCalls(UpdateCommand)[1].args[0].input;
+    expect(recorded.ExpressionAttributeValues).toMatchObject({
+      ":e": "Embedding failed. Reindex to try again.",
+      ":r": 1,
+    });
+    expect(recorded.ExpressionAttributeValues?.[":s"]).toBeUndefined();
   });
 
   it("repairs document status on retry without embedding an accounted chunk again", async () => {
@@ -857,59 +948,85 @@ describe("multimodal pipeline", () => {
     expect(sizes).toEqual([2, 2]);
   });
 
-  it("sends throttled chunks again with a delay instead of halving the request", async () => {
-    bedrockMock.on(InvokeModelCommand).rejects(throttled());
-    dynamoMock.on(UpdateCommand).resolves({});
-    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
-    sqsMock.on(SendMessageBatchCommand).resolves({
-      Successful: [
-        { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
-        { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
-      ],
-    });
-    const sweptBody = embedMessage("doc-1", "chunk_doc-1_1", {
-      modality: "text",
-      text: "world",
-      sweeps: 1,
-      throttles: 1,
-    });
-    const first = sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0"));
-    const second = sqsEvent("embed-b", sweptBody);
-
-    const result = await embed({
-      Records: [...first.Records, ...second.Records],
-    });
-
-    expect(result.batchItemFailures).toEqual([]);
-    expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(1);
-    const updates = dynamoMock
-      .commandCalls(UpdateCommand)
-      .map((call) => call.args[0].input);
-    expect(updates.map((update) => update.UpdateExpression)).toEqual([
-      "SET embedClaimedAt = :now",
-      "SET embedClaimedAt = :now",
-      "REMOVE embedClaimedAt",
-      "REMOVE embedClaimedAt",
-    ]);
-    // Only this delivery's own claim is released.
-    expect(updates[2].ConditionExpression).toBe("embedClaimedAt = :mine");
-    expect(updates[2].ExpressionAttributeValues?.[":mine"]).toBe(
-      updates[0].ExpressionAttributeValues?.[":now"],
-    );
-    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
-    const entries = sent.args[0].input.Entries ?? [];
-    expect(entries.map((entry) => JSON.parse(entry.MessageBody!))).toEqual([
-      {
-        ...JSON.parse(embedMessage("doc-1", "chunk_doc-1_0")),
+  it.each([
+    ["ModelNotReadyException", 429],
+    ["ServiceUnavailableException", 503],
+    ["ThrottlingException", 429],
+  ])(
+    "sends chunks again with a delay instead of halving on %s",
+    async (name, status) => {
+      bedrockMock.on(InvokeModelCommand).rejects(throttled(name, status));
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+      sqsMock.on(SendMessageBatchCommand).resolves({
+        Successful: [
+          { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
+          { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
+        ],
+      });
+      const sweptBody = embedMessage("doc-1", "chunk_doc-1_1", {
+        modality: "text",
+        text: "world",
+        sweeps: 1,
         throttles: 1,
-      },
-      { ...JSON.parse(sweptBody), throttles: 2 },
-    ]);
-    // The second wait is up to 120 seconds, and both chunks come back together.
-    expect(entries[0].DelaySeconds).toBeGreaterThanOrEqual(60);
-    expect(entries[0].DelaySeconds).toBeLessThanOrEqual(120);
-    expect(entries[1].DelaySeconds).toBe(entries[0].DelaySeconds);
-  });
+      });
+      const first = sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0"));
+      const second = sqsEvent("embed-b", sweptBody);
+
+      const result = await embed({
+        Records: [...first.Records, ...second.Records],
+      });
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(1);
+      const updates = dynamoMock
+        .commandCalls(UpdateCommand)
+        .map((call) => call.args[0].input);
+      expect(updates.map((update) => update.UpdateExpression)).toEqual([
+        "SET embedClaimedAt = :now",
+        "SET embedClaimedAt = :now",
+        "REMOVE embedClaimedAt",
+        "REMOVE embedClaimedAt",
+      ]);
+      // Only this delivery's own claim is released.
+      expect(updates[2].ConditionExpression).toBe("embedClaimedAt = :mine");
+      expect(updates[2].ExpressionAttributeValues?.[":mine"]).toBe(
+        updates[0].ExpressionAttributeValues?.[":now"],
+      );
+      const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+      const entries = sent.args[0].input.Entries ?? [];
+      expect(entries.map((entry) => JSON.parse(entry.MessageBody!))).toEqual([
+        {
+          ...JSON.parse(embedMessage("doc-1", "chunk_doc-1_0")),
+          throttles: 1,
+        },
+        { ...JSON.parse(sweptBody), throttles: 2 },
+      ]);
+      // The second wait is up to 120 seconds, and both chunks come back together.
+      expect(entries[0].DelaySeconds).toBeGreaterThanOrEqual(60);
+      expect(entries[0].DelaySeconds).toBeLessThanOrEqual(120);
+      expect(entries[1].DelaySeconds).toBe(entries[0].DelaySeconds);
+    },
+  );
+
+  it.each([
+    ["InternalServerException", 500],
+    ["ModelTimeoutException", 408],
+  ])(
+    "leaves chunks to SQS on %s, which may be billed",
+    async (name, status) => {
+      bedrockMock.on(InvokeModelCommand).rejects(throttled(name, status));
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+
+      const result = await embed(
+        sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0")),
+      );
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: "embed-a" }]);
+      expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
+    },
+  );
 
   it("returns a throttled chunk to SQS when its claim is lost or SQS refuses it", async () => {
     bedrockMock.on(InvokeModelCommand).rejects(throttled());

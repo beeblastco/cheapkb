@@ -116,11 +116,11 @@ async fn dispatch(upload: &Upload<'_>, document: &Row, object_size: f64) -> Resu
         &accounts_table_name,
         object_size - float(document, "countedBytes"),
         Some(&format!("ingest:{}", upload.event_id)),
-        Some(count_bytes(
+        vec![count_bytes(
             upload.document_id,
             "#s = :queued",
             json!({ ":counted": js::number(object_size), ":queued": "QUEUED" }),
-        )?),
+        )?],
         None,
         upload.late.then(|| max_storage_bytes() as f64),
     )
@@ -379,7 +379,7 @@ async fn recount_storage(upload: &Upload<'_>, document: &Row, capped: bool) -> R
             &env("ACCOUNTS_TABLE_NAME"),
             object_size - counted_bytes,
             Some(&format!("recount:{}:{object_size}", upload.event_id)),
-            Some(count_bytes(upload.document_id, condition, values)?),
+            vec![count_bytes(upload.document_id, condition, values)?],
             None,
             capped.then(|| max_storage_bytes() as f64),
         )

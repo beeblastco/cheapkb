@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use std::rc::Rc;
 
-use super::filter::Stream;
+use super::filter::{MAX_UNPACKED, Stream};
 use super::lexer::{Lexer, Source, is_white};
 use super::object::{Dict, Error, Kind, Obj, Ref, Res};
 use super::parser::Parser;
@@ -412,9 +412,13 @@ fn joined(parts: &[Obj]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let streams = parts.iter().filter_map(Obj::stream);
     for stream in streams.filter(|stream: &&Rc<Stream>| !stream.is_image()) {
-        if let Ok(part) = stream.bytes() {
-            bytes.extend(part);
+        let part = stream.decode();
+        if part.failure.is_none() {
+            bytes.extend(&part.data[part.start.min(part.end)..part.end]);
             bytes.push(b'\n');
+        }
+        if bytes.len() > MAX_UNPACKED {
+            break;
         }
     }
     bytes
