@@ -26,7 +26,10 @@ use cheapkb_logic::{
     Row, Storage, current_cycle, fit_filterable_metadata, js, next_storage, skew_tolerant_now,
     storage_cost_nano_usd, take_token,
 };
-use futures::future::{join_all, try_join};
+use futures::{
+    future::{join_all, try_join},
+    stream::{self, StreamExt},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -44,6 +47,8 @@ pub const MAX_TITLE_LENGTH: usize = 200;
 pub const MCP_PERMISSIONS: [&str; 4] = ["read", "write", "delete", "admin"];
 // GetVectors caps at 100 keys per call; PutVectors and DeleteVectors allow 500.
 const VECTOR_GET_BATCH: usize = 100;
+// Batches an edit holds in memory at once, about 2.5 MB each, however long the document.
+const VECTOR_REWRITE_CONCURRENCY: usize = 10;
 const VECTOR_DELETE_BATCH: usize = 500;
 const CHUNK_DELETE_BACKOFF_MS: u64 = 100;
 // Files that land together all write one account row. The waits add up to 3.9 seconds at
@@ -1036,7 +1041,12 @@ pub async fn rewrite_document_vectors(
 
     // Every batch settles before a failure is returned, so no stale put lands after
     // the caller releases its update lease.
-    join_all(batches).await.into_iter().sum()
+    stream::iter(batches)
+        .buffered(VECTOR_REWRITE_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .sum()
 }
 
 /// Sets a pipeline document's status and resets its failure fields, unless it is gone or

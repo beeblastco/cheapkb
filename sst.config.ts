@@ -783,7 +783,9 @@ export default $config({
     const adminUpdateFn = new sst.aws.Function("AdminUpdateRust", {
       ...rustFunction,
       timeout: "60 seconds",
-      memory: "128 MB",
+      // An edit re-reads and re-writes every vector, which is mostly CPU work, and CPU grows with
+      // memory: a long document takes a quarter of the time for the same price.
+      memory: "512 MB",
       description:
         "Update document title, tags and folder in metadata and vectors",
       environment: { ...baseEnv, CHEAPKB_FUNCTION: "admin-update" },
