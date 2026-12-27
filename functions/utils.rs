@@ -763,9 +763,9 @@ pub async fn record_stage_error(
     eprintln!("[pipeline] {step} failed for {document_id}: {error:#}");
     // Raw SDK messages can name buckets and ARNs, so only content errors are shown.
     let last_error = match error.downcast_ref::<ContentError>() {
-        _ if step == "EMBEDDING" => "Embedding failed. Reindex to try again.".to_owned(),
         // Parser messages can repeat the file, so a long one would not fit the item.
         Some(ContentError(message)) => slice(message, 500),
+        None if step == "EMBEDDING" => "Embedding failed. Reindex to try again.".to_owned(),
         None => "Processing failed. Reindex to try again.".to_owned(),
     };
 
