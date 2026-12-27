@@ -876,52 +876,62 @@ pub async fn record_usage(
     let event_key = json!({ "pk": pk, "sk": format!("USAGEEVENT#{operation_id}") });
     let mut event = event_key.clone();
     event["ttl"] = ttl.into();
-    let written = dynamo()
-        .transact_write_items()
-        .transact_items(
-            TransactWriteItem::builder()
-                .update(
-                    Update::builder()
-                        .table_name(table_name)
-                        .set_key(key)
-                        .update_expression(expression)
-                        .set_expression_attribute_names(attribute_names)
-                        .set_expression_attribute_values(values)
-                        .build()?,
-                )
-                .build(),
-        )
-        .transact_items(
-            TransactWriteItem::builder()
-                .put(
-                    Put::builder()
-                        .table_name(table_name)
-                        .set_item(item(event))
-                        .condition_expression("attribute_not_exists(pk)")
-                        .build()?,
-                )
-                .build(),
-        )
-        .send()
-        .await
-        .map_err(anyhow::Error::from);
-    if let Err(error) = written {
-        if cancellation_reasons(&error).is_none() {
+    let transact_items = vec![
+        TransactWriteItem::builder()
+            .update(
+                Update::builder()
+                    .table_name(table_name)
+                    .set_key(key)
+                    .update_expression(expression)
+                    .set_expression_attribute_names(attribute_names)
+                    .set_expression_attribute_values(values)
+                    .build()?,
+            )
+            .build(),
+        TransactWriteItem::builder()
+            .put(
+                Put::builder()
+                    .table_name(table_name)
+                    .set_item(item(event))
+                    .condition_expression("attribute_not_exists(pk)")
+                    .build()?,
+            )
+            .build(),
+    ];
+    // Files that land together share the day's row. The marker keeps a repeat from counting twice.
+    let mut attempt = 0;
+    loop {
+        let written = dynamo()
+            .transact_write_items()
+            .set_transact_items(Some(transact_items.clone()))
+            .send()
+            .await
+            .map_err(anyhow::Error::from);
+        let Err(error) = written else {
+            return Ok(());
+        };
+        let Some(reasons) = cancellation_reasons(&error) else {
             return Err(error);
-        }
+        };
         let existing = dynamo()
             .get_item()
             .table_name(table_name)
-            .set_key(item(event_key))
+            .set_key(item(event_key.clone()))
             .consistent_read(true)
             .send()
             .await?;
-        if existing.item.is_none() {
+        if existing.item.is_some() {
+            return Ok(());
+        }
+        let is_conflict = reasons
+            .iter()
+            .any(|reason| reason.code() == Some("TransactionConflict"));
+        attempt += 1;
+        if !is_conflict || attempt == CONFLICT_ATTEMPTS {
             return Err(error);
         }
+        wait_after_conflict(attempt - 1).await;
     }
-
-    Ok(())
 }
 
 /// Refunds a batch a bulk delete just marked with one write of the account row, under the operation

@@ -16,6 +16,8 @@ CheapKB tracks these costs:
 
 Search filters by owner before ranking, so a user with few documents gets up to `topK` results and pays the per-result charge on each.
 
+A text search a customer repeats soon after may reuse its embedding. It then uses no input tokens and pays only the query service charge.
+
 The progress bar uses their combined cost in the current billing cycle:
 
 ```text
