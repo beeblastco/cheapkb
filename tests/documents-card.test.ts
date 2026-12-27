@@ -9,6 +9,7 @@ import {
 import { createRoot } from "../web/node_modules/react-dom/client.js";
 
 import { DocumentsCard } from "../web/src/components/DocumentsCard";
+import type { Document } from "../web/src/lib/client";
 
 const TAG_VOCABULARY = {
   colorOf: () => "gray" as const,
@@ -20,6 +21,7 @@ const TAG_VOCABULARY = {
 };
 
 describe("documents card", () => {
+  let documents: Document[];
   let folders: string[];
   let notices: string[];
   let root: ReturnType<typeof createRoot>;
@@ -50,7 +52,9 @@ describe("documents card", () => {
       onUsageChange: () => {},
       onView: () => {},
       pages: {},
-      setDocuments: () => {},
+      setDocuments: (update) => {
+        documents = typeof update === "function" ? update(documents) : update;
+      },
       setFolders: setList,
       summaries: [],
       tagVocabulary: TAG_VOCABULARY,
@@ -60,6 +64,7 @@ describe("documents card", () => {
   }
 
   beforeEach(async () => {
+    documents = [];
     notices = [];
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("matchMedia", () => ({
@@ -110,6 +115,34 @@ describe("documents card", () => {
 
     expect((await drop([entry("two.txt")])).defaultPrevented).toBe(true);
     expect(document.body.textContent).not.toContain("two");
+  });
+
+  it("gives a file uploaded again its first upload's time, so a refresh covers it", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/upload")
+        ? Response.json({
+            createdAt: "2026-01-02T03:04:05.678Z",
+            documentId: "doc-1",
+            maxUploadBytes: 100,
+            reused: true,
+            uploadFields: {},
+            uploadUrl: "https://storage.example.com",
+          })
+        : new Response(null, { status: 204 }),
+    );
+    await drop([entry("one.txt")]);
+    await click("Sync");
+    await act(async () => {
+      await vi.waitFor(() => expect(documents).toHaveLength(1));
+    });
+
+    expect(documents).toMatchObject([
+      {
+        createdAt: "2026-01-02T03:04:05.678Z",
+        documentId: "doc-1",
+        status: "QUEUED",
+      },
+    ]);
   });
 
   it("keeps a folder created while a refused delete was running", async () => {

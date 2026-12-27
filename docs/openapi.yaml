@@ -927,10 +927,22 @@ components:
     UploadResponse:
       type: object
       required:
-        [documentId, uploadUrl, uploadFields, maxUploadBytes, sourceKey, reused]
+        [
+          documentId,
+          createdAt,
+          uploadUrl,
+          uploadFields,
+          maxUploadBytes,
+          sourceKey,
+          reused,
+        ]
       properties:
         documentId:
           type: string
+        createdAt:
+          type: string
+          format: date-time
+          description: When the document was first uploaded. A replacement keeps it.
         uploadUrl:
           type: string
           format: uri

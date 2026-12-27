@@ -539,6 +539,13 @@ async fn reserve_upload(user_id: &str, scope: &str, body: &Row, folder: String) 
         return Ok(refusal);
     }
 
+    // A replacement keeps its first upload's time, which is where lists keep showing it.
+    let created_at = upload
+        .document
+        .as_ref()
+        .and_then(|document| some(document, "createdAt"))
+        .cloned()
+        .unwrap_or_else(|| json!(js::iso(upload.now_ms)));
     let form = sign_form(&upload, max_upload_bytes)?;
     record_usage(user_id, &env("ACCOUNTS_TABLE_NAME"), "upload", 1.0, None).await?;
 
@@ -546,6 +553,7 @@ async fn reserve_upload(user_id: &str, scope: &str, body: &Row, folder: String) 
         200,
         json!({
             "documentId": upload.document_id,
+            "createdAt": created_at,
             "uploadUrl": upload_url()?,
             "uploadFields": form,
             "sourceKey": upload.source_key,
