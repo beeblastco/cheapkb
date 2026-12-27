@@ -23,6 +23,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { mockClient } from "aws-sdk-client-mock";
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The query handler behind the search tool reads these on each call.
@@ -35,23 +36,12 @@ vi.hoisted(() => {
   process.env.VECTOR_BUCKET_NAME = "vectors";
   process.env.VECTOR_INDEX_NAME = "index";
 });
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 49 }),
-  checkUsageLimit: vi.fn().mockResolvedValue({ allowed: true }),
-  recordQueryUsage: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock("@aws-sdk/s3-presigned-post", () => ({
-  createPresignedPost: vi.fn().mockResolvedValue({
-    url: "https://storage.example.com",
-    fields: { key: "raw/doc/notes.md" },
-  }),
-}));
 
-import { handler as mcp } from "../functions/mcp/index";
-import { handler as mcpKey } from "../functions/mcp/key";
-import { hashMcpKey } from "../functions/utils";
 import { apiEvent, bedrockEmbeddings } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
+
+const mcp = rustHandler("mcp");
+const mcpKey = rustHandler("mcp-key");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -69,6 +59,7 @@ describe("MCP", () => {
     dynamoMock.reset();
     s3Mock.reset();
     vi.unstubAllGlobals();
+    stubLimits("checkRateLimit", "checkUsageLimit", "recordUsage");
   });
 
   it("issues a named key whose hash, not the key, is stored for the caller", async () => {
@@ -235,11 +226,9 @@ describe("MCP", () => {
       contentSha256:
         "360aa5ebfa18efd19f60eb2432c11d53e21586ff3a392ca246980970de15f0c4",
     });
-    expect(storage).toHaveBeenCalledWith(
-      "https://storage.example.com",
-      expect.objectContaining({ method: "POST" }),
-    );
-    const form = storage.mock.calls[0][1].body as FormData;
+    const [[url, init]] = storage.mock.calls;
+    expect(url).toBe("https://storage.s3.us-east-1.amazonaws.com/");
+    const form = await new Request(url, init).formData();
     expect(await (form.get("file") as Blob).text()).toBe("# Notes");
   });
 
@@ -750,4 +739,9 @@ async function trustKey(fields: Record<string, unknown>): Promise<string> {
     .resolves({ Item: { ...item, ...fields } });
 
   return apiKey;
+}
+
+/** The hash a key's row is stored under. */
+function hashMcpKey(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex");
 }

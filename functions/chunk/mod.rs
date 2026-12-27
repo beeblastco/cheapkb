@@ -1,0 +1,371 @@
+use crate::{
+    aws::{self, condition_failure, dynamo, item, names, row},
+    pipeline::{message_id, receive_count},
+    utils::{
+        capture_event, delete_document_chunk_records, env, env_int, float, into_row, now_ms,
+        record_stage_error, set_document_status, start_stage, text, truthy,
+    },
+};
+use anyhow::{Result, ensure};
+use aws_sdk_dynamodb::types::ReturnValue;
+use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
+use cheapkb_documents::{ContentError, Page, chunk::split_into_chunks, tokenizer};
+use cheapkb_logic::{Row, js};
+use futures::{StreamExt, TryStreamExt, stream};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const CHUNK_WRITE_CONCURRENCY: usize = 32;
+// SQS sends at most 10 messages per batch.
+const SEND_BATCH: usize = 10;
+const SEND_CONCURRENCY: usize = 10;
+// DeleteVectors accepts up to 500 keys per call.
+const VECTOR_DELETE_BATCH: usize = 500;
+
+#[derive(Deserialize)]
+struct ParsedDocument {
+    #[serde(default)]
+    modality: String,
+    #[serde(default)]
+    pages: Vec<Page>,
+}
+
+/// Chunk stage entry, called by the pipeline router with chunk records.
+pub async fn handler(records: &[Value]) -> Vec<String> {
+    let mut failures = Vec::new();
+
+    for record in records {
+        let Ok(body) = js::parse(record["body"].as_str().unwrap_or("")) else {
+            eprintln!("[chunk] Invalid JSON in record: {}", message_id(record));
+            failures.push(message_id(record));
+            continue;
+        };
+        let document_id = body["documentId"].as_str().unwrap_or("");
+        let parsed_key = body["parsedKey"].as_str().unwrap_or("");
+        if document_id.is_empty() || parsed_key.is_empty() {
+            eprintln!("[chunk] Missing required fields: {}", message_id(record));
+            failures.push(message_id(record));
+            continue;
+        }
+        let reindexed_at = body["reindexedAt"].as_str();
+        let Err(error) = chunk_document(document_id, parsed_key, reindexed_at).await else {
+            continue;
+        };
+        if condition_failure(&error).is_some() {
+            println!("[chunk] Document {document_id} was deleted or already indexed, dropping");
+            continue;
+        }
+        let is_content_error = error.is::<ContentError>();
+        // A message the sweeper re-queued starts a new receive count, but it is
+        // still a redelivery.
+        let attempt = if is_content_error {
+            3
+        } else {
+            receive_count(record).max(if truthy(body.get("sweeps")) { 2 } else { 1 })
+        };
+        // A failed error write retries only this record, so the records already
+        // chunked in this batch are not replayed.
+        let recorded =
+            record_stage_error(document_id, &env("TABLE_NAME"), "CHUNKING", &error, attempt).await;
+        match recorded {
+            Ok(()) if is_content_error => continue,
+            Ok(()) => {}
+            Err(error) => {
+                eprintln!("[chunk] Could not record failure for {document_id}: {error:#}");
+            }
+        }
+        failures.push(message_id(record));
+    }
+
+    failures
+}
+
+/// Splits a parsed document into chunk rows and queues one inline embed message
+/// per chunk. The parsed file stays the source of truth, so no chunk object is written.
+async fn chunk_document(
+    document_id: &str,
+    parsed_key: &str,
+    reindexed_at: Option<&str>,
+) -> Result<()> {
+    let table_name = env("TABLE_NAME");
+    let now = js::iso(now_ms());
+    let document = start_stage(document_id, &table_name, "CHUNKING", &now).await?;
+    let previous_count = float(&document, "chunkCount") as usize;
+    // A re-parse after a reindex carries no reindexedAt, so META's is used when it has one.
+    let reset_at = document
+        .get("reindexedAt")
+        .and_then(Value::as_str)
+        .or(reindexed_at)
+        .unwrap_or("");
+    // The embed stage counts only chunks created after the reindex, so a clock that trails
+    // the reindex Lambda's, or the same millisecond, still yields a later stamp.
+    let created_at = match js::parse_date(reset_at) {
+        Some(reset_ms) if now.as_str() <= reset_at => js::iso(reset_ms + 1),
+        _ => now.clone(),
+    };
+
+    let object = aws::s3()
+        .get_object()
+        .bucket(env("STORAGE_BUCKET_NAME"))
+        .key(parsed_key)
+        .send()
+        .await?;
+    let parsed: ParsedDocument =
+        serde_json::from_slice(&object.body.collect().await?.into_bytes())?;
+    if parsed.modality == "image" {
+        let chunk_id = format!("image_{document_id}_0");
+        let record = json!({
+            "pk": format!("DOC#{document_id}"),
+            "sk": format!("CHUNK#{chunk_id}"),
+            "chunkId": chunk_id,
+            "pageStart": 1,
+            "pageEnd": 1,
+            "status": "QUEUED",
+            "createdAt": created_at,
+        });
+        let message = json!({
+            "stage": "embed",
+            "documentId": document_id,
+            "chunkId": chunk_id,
+            "createdAt": created_at,
+            "modality": "image",
+            "pageStart": 1,
+            "pageEnd": 1,
+        });
+        let queued = put_chunk_record(record, reset_at).await?;
+        let messages = if queued { vec![message] } else { Vec::new() };
+        finish_chunking(document_id, 1, &messages, &now).await?;
+        println!("[chunk] OK: {document_id} - image -> {chunk_id}");
+        return Ok(());
+    }
+
+    let chunks = split_into_chunks(
+        &parsed.pages,
+        env_int("CHUNK_MAX_TOKENS", 700) as usize,
+        env_int("CHUNK_OVERLAP_TOKENS", 100) as usize,
+        env_int("MAX_CHUNKS_PER_DOCUMENT", 1000) as usize,
+    )?;
+    // A re-chunk that yields fewer chunks must not leave the old tail searchable.
+    remove_surplus_chunks(document_id, chunks.len(), previous_count).await?;
+    if chunks.is_empty() {
+        return set_document_status(document_id, &table_name, "CHUNKED", &now, true).await;
+    }
+
+    // A few dozen writes run at a time so a 1,000-chunk document fits the Lambda timeout.
+    let written: Vec<Option<Value>> = stream::iter(chunks.iter().enumerate())
+        .map(async |(index, chunk)| {
+            let chunk_id = format!("chunk_{document_id}_{index}");
+            let token_count = tokenizer::count(&chunk.text);
+            let record = json!({
+                "pk": format!("DOC#{document_id}"),
+                "sk": format!("CHUNK#{chunk_id}"),
+                "chunkId": chunk_id,
+                "pageStart": chunk.page_start,
+                "pageEnd": chunk.page_end,
+                "tokenCount": token_count,
+                "status": "QUEUED",
+                "createdAt": created_at,
+            });
+            let queued = put_chunk_record(record, reset_at).await?;
+
+            anyhow::Ok(queued.then(|| {
+                json!({
+                    "stage": "embed",
+                    "documentId": document_id,
+                    "chunkId": chunk_id,
+                    "createdAt": created_at,
+                    "modality": "text",
+                    "text": chunk.text,
+                    "tokenCount": token_count,
+                    "pageStart": chunk.page_start,
+                    "pageEnd": chunk.page_end,
+                })
+            }))
+        })
+        .buffered(CHUNK_WRITE_CONCURRENCY)
+        .try_collect()
+        .await?;
+    let messages: Vec<Value> = written.into_iter().flatten().collect();
+
+    finish_chunking(document_id, chunks.len(), &messages, &now).await?;
+
+    println!(
+        "[chunk] OK: {document_id} - {} chunks, {} queued",
+        chunks.len(),
+        messages.len()
+    );
+
+    Ok(())
+}
+
+/// Marks the document CHUNKED and queues one embed message per new chunk.
+async fn finish_chunking(
+    document_id: &str,
+    chunk_count: usize,
+    messages: &[Value],
+    now: &str,
+) -> Result<()> {
+    dynamo()
+        .update_item()
+        .table_name(env("TABLE_NAME"))
+        .set_key(item(
+            json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
+        ))
+        .update_expression("SET #s = :s, chunkCount = :c, updatedAt = :t, lastError = :null, retryCount = :zero, failedStep = :null")
+        .condition_expression("attribute_exists(pk) AND #s <> :deleting")
+        .set_expression_attribute_names(names([("#s", "status")]))
+        .set_expression_attribute_values(item(json!({
+            ":deleting": "DELETING",
+            ":s": "CHUNKED",
+            ":c": chunk_count,
+            ":t": now,
+            ":null": null,
+            ":zero": 0,
+        })))
+        .send()
+        .await?;
+    if messages.is_empty() {
+        mark_embedded_if_done(document_id, chunk_count).await?;
+    }
+
+    stream::iter(messages.chunks(SEND_BATCH))
+        .map(async |group| {
+            let entries = group
+                .iter()
+                .enumerate()
+                .map(|(index, message)| {
+                    SendMessageBatchRequestEntry::builder()
+                        .id(index.to_string())
+                        .message_body(js::stringify(message))
+                        .build()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let response = aws::sqs()
+                .send_message_batch()
+                .queue_url(env("PIPELINE_QUEUE_URL"))
+                .set_entries(Some(entries))
+                .send()
+                .await?;
+            ensure!(response.failed.is_empty(), "Failed to queue some chunks");
+
+            anyhow::Ok(())
+        })
+        .buffered(SEND_CONCURRENCY)
+        .try_collect::<()>()
+        .await
+}
+
+/// Finishes a document whose chunks were all embedded by an earlier delivery,
+/// since no embed step will run for it.
+async fn mark_embedded_if_done(document_id: &str, chunk_count: usize) -> Result<()> {
+    let updated = dynamo()
+        .update_item()
+        .table_name(env("TABLE_NAME"))
+        .set_key(item(
+            json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
+        ))
+        .return_values(ReturnValue::AllOld)
+        .update_expression("SET #s = :s, updatedAt = :t")
+        .condition_expression(
+            "attribute_exists(pk) AND embeddedCount >= :count AND #s <> :deleting",
+        )
+        .set_expression_attribute_names(names([("#s", "status")]))
+        .set_expression_attribute_values(item(json!({
+            ":count": chunk_count,
+            ":deleting": "DELETING",
+            ":s": "EMBEDDED",
+            ":t": js::iso(now_ms()),
+        })))
+        .send()
+        .await
+        .map_err(anyhow::Error::from);
+    let previous = match updated {
+        Ok(output) => output.attributes.map(row).unwrap_or_default(),
+        Err(error) if condition_failure(&error).is_some() => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if text(&previous, "status") != "EMBEDDED" {
+        capture_indexed(&previous, document_id, chunk_count).await;
+    }
+
+    Ok(())
+}
+
+/// Writes a chunk record, returning false when it is already embedded and counted, so
+/// it is not billed twice. A chunk embedded before the last reindex is started over. SQS
+/// can deliver a message twice as a first receive, so every delivery checks.
+async fn put_chunk_record(record: Value, reindexed_at: &str) -> Result<bool> {
+    let mut values = json!({ ":embedded": "EMBEDDED" });
+    if !reindexed_at.is_empty() {
+        values[":reindexedAt"] = reindexed_at.into();
+    }
+    let written = dynamo()
+        .put_item()
+        .table_name(env("TABLE_NAME"))
+        .set_item(item(record))
+        .condition_expression(if reindexed_at.is_empty() {
+            "attribute_not_exists(pk) OR #s <> :embedded"
+        } else {
+            "attribute_not_exists(pk) OR #s <> :embedded OR createdAt < :reindexedAt"
+        })
+        .set_expression_attribute_names(names([("#s", "status")]))
+        .set_expression_attribute_values(item(values))
+        .send()
+        .await
+        .map_err(anyhow::Error::from);
+
+    match written {
+        Ok(_) => Ok(true),
+        Err(error) if condition_failure(&error).is_some() => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Deletes the vectors and chunk rows past the new chunk count. Chunk ids are
+/// positional, so the surplus is every index from chunk_count to previous_count.
+async fn remove_surplus_chunks(
+    document_id: &str,
+    chunk_count: usize,
+    previous_count: usize,
+) -> Result<()> {
+    if previous_count <= chunk_count {
+        return Ok(());
+    }
+    let chunk_ids: Vec<String> = (chunk_count..previous_count)
+        .map(|index| format!("chunk_{document_id}_{index}"))
+        .collect();
+    for keys in chunk_ids.chunks(VECTOR_DELETE_BATCH) {
+        aws::vectors()
+            .delete_vectors()
+            .vector_bucket_name(env("VECTOR_BUCKET_NAME"))
+            .index_name(env("VECTOR_INDEX_NAME"))
+            .set_keys(Some(keys.to_vec()))
+            .send()
+            .await?;
+    }
+    let records: Vec<Row> = chunk_ids
+        .iter()
+        .map(|chunk_id| {
+            into_row(json!({
+                "pk": format!("DOC#{document_id}"),
+                "sk": format!("CHUNK#{chunk_id}"),
+            }))
+        })
+        .collect();
+    delete_document_chunk_records(&records, &env("TABLE_NAME")).await?;
+    println!(
+        "[chunk] Removed {} surplus chunks of {document_id}",
+        chunk_ids.len()
+    );
+
+    Ok(())
+}
+
+/// Tells PostHog that a document became searchable. The embed stage shares it.
+pub async fn capture_indexed(document: &Row, document_id: &str, chunk_count: usize) {
+    let mut properties = json!({ "chunk_count": chunk_count, "document_id": document_id });
+    if let Some(mime_type) = document.get("mimeType") {
+        properties["mime_type"] = mime_type.clone();
+    }
+    capture_event(text(document, "userId"), "document_indexed", properties).await;
+}

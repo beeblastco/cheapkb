@@ -10,11 +10,13 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { handler as listTags } from "../functions/tags/list";
-import { handler as createTag } from "../functions/tags/create";
-import { handler as updateTag } from "../functions/tags/update";
-import { handler as deleteTag } from "../functions/tags/delete";
 import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const listTags = rustHandler("tags-list");
+const createTag = rustHandler("tags-create");
+const updateTag = rustHandler("tags-update");
+const deleteTag = rustHandler("tags-delete");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 

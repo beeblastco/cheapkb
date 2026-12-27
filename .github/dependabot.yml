@@ -15,12 +15,24 @@ updates:
     ignore:
       # SST ships its own @pulumi/aws; bump it together with sst.
       - dependency-name: "@pulumi/aws"
-      # Matches the nodejs22.x Lambda runtime; bump with the runtime.
+      # Matches the Node.js 22 that CI and the scripts run on.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # 0.3 replaced the PKCE storage our sign-in backup in web/src/lib/client.ts reads; lift once that flow is ported.
       - dependency-name: "@shoojs/auth"
         versions: [">=0.3.0"]
+  - package-ecosystem: cargo
+    directory: /functions
+    schedule:
+      interval: weekly
+    # Skip releases younger than 3 days, so a hijacked publish is caught before it lands here.
+    cooldown:
+      default-days: 3
+    groups:
+      aws-sdk:
+        patterns: ["aws-*"]
+      minor-and-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:

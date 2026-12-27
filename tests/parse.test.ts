@@ -20,9 +20,12 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { strToU8, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { handler as parse } from "../functions/parse/index";
-import { handler as pipeline } from "../functions/pipeline/index";
 import { sqsEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const parse = rustHandler("parse");
+const pipeline = rustHandler("pipeline");
+const PIPELINE_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/1/pipeline";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -364,8 +367,8 @@ describe("chunking inside the parse invocation", () => {
         .commandCalls(SendMessageCommand)
         .map((call) => call.args[0].input),
     ).toEqual([
-      { QueueUrl: undefined, MessageBody: chunkMessage },
-      { QueueUrl: undefined, MessageBody: chunkMessage },
+      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
+      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
     ]);
     expect(embedChunkIds()).toEqual([]);
   });
@@ -385,7 +388,11 @@ describe("chunking inside the parse invocation", () => {
         .commandCalls(SendMessageCommand)
         .map((call) => call.args[0].input),
     ).toEqual([
-      { QueueUrl: undefined, MessageBody: chunkMessage, DelaySeconds: 900 },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        DelaySeconds: 900,
+      },
     ]);
     const errors = dynamoMock
       .commandCalls(UpdateCommand)

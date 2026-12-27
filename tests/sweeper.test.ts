@@ -12,14 +12,15 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("sweeper");
 
 vi.hoisted(() => {
   process.env.PIPELINE_DLQ_URL = "pipeline-dlq";
   process.env.ADAPTER_DLQ_URL = "adapter-dlq";
   process.env.PIPELINE_QUEUE_URL = "pipeline";
 });
-
-import { handler } from "../functions/sweeper/index";
 
 const sqsMock = mockClient(SQSClient);
 const lambdaMock = mockClient(LambdaClient);

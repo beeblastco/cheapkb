@@ -17,7 +17,7 @@ import type {
   FolderSummary,
   Tag,
   UsageSummary,
-} from "../functions/types.ts";
+} from "../web/src/lib/types.ts";
 
 const DIST_DIR = resolve("web/dist");
 const BUDGETS_PATH = "scripts/render-budgets.json";

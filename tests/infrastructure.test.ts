@@ -21,9 +21,10 @@ describe("infrastructure hardening", () => {
   // Arm costs 20% less per GB-second, and SST defaults to x86, so a function that
   // leaves the architecture out silently pays more.
   it("runs every Lambda on arm64", () => {
-    const runtimes = config.match(/runtime: "nodejs22\.x"/g)?.length;
-    expect(runtimes).toBeGreaterThan(0);
-    expect(config.match(/architecture: "arm64"/g)).toHaveLength(runtimes!);
+    const functions = config.match(/CHEAPKB_FUNCTION: "/g)!;
+    expect(functions).toHaveLength(24);
+    expect(config.match(/\.\.\.rustFunction,/g)).toHaveLength(24);
+    expect(config).toMatch(/const rustFunction = \{\s+architecture: "arm64",/);
   });
 
   it("scopes vector permissions to the stage index", () => {
@@ -46,8 +47,8 @@ describe("infrastructure hardening", () => {
     // HeadObject and GetObject need s3:GetObject, and return 404 instead of 403
     // for a missing key only with s3:ListBucket.
     for (const name of [
-      "AdminDelete",
-      "AdminGet",
+      "AdminDeleteRust",
+      "AdminGetRust",
       "CleanupAdapter",
       "IngestAdapter",
     ]) {
@@ -71,17 +72,17 @@ describe("infrastructure hardening", () => {
     };
     const pipeline = config.slice(
       config.indexOf("pipelineQueue.subscribe("),
-      config.indexOf('new sst.aws.Function("Query"'),
+      config.indexOf('new sst.aws.Function("QueryRust"'),
     );
     expect(pipeline).not.toContain("chunks/*");
     // Retagging touches only META and vectors, so the update function has no storage access.
-    expect(fnBlock('new sst.aws.Function("AdminUpdate"')).not.toContain(
+    expect(fnBlock('new sst.aws.Function("AdminUpdateRust"')).not.toContain(
       "storage.arn",
     );
-    expect(fnBlock('new sst.aws.Function("AdminReindex"')).not.toContain(
+    expect(fnBlock('new sst.aws.Function("AdminReindexRust"')).not.toContain(
       "storage.arn",
     );
-    expect(fnBlock('new sst.aws.Function("Query"')).toContain(
+    expect(fnBlock('new sst.aws.Function("QueryRust"')).toContain(
       "${storage.arn}/chunks/*",
     );
   });
@@ -127,8 +128,10 @@ describe("infrastructure hardening", () => {
   });
 
   it("gives the ingest adapter the timeout its late-upload margin assumes", () => {
-    const adapter = fs.readFileSync("functions/s3/ingest-adapter.ts", "utf8");
-    const margin = /const INVOCATION_MS = (\d+) \* 1000;/.exec(adapter)?.[1];
+    const adapter = fs.readFileSync("functions/s3/ingest_adapter.rs", "utf8");
+    const margin = /const INVOCATION_MS: i64 = (\d+) \* 1000;/.exec(
+      adapter,
+    )?.[1];
     const ingest = config.slice(
       config.indexOf('new sst.aws.Function("IngestAdapter"'),
     );

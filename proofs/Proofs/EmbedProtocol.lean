@@ -1,7 +1,7 @@
 /-!
 The chunk and embed stages share one counter: META's `embeddedCount`, which the embed
 stage bumps in the same transaction that marks a chunk row EMBEDDED, and which
-`markEmbedded` compares with `chunkCount` to finish the document.
+`mark_embedded` compares with `chunkCount` to finish the document.
 
 Here every chunk row carries its generation (`createdAt`), every queued embed message
 names the generation it was made for, and messages are never consumed: SQS may deliver
@@ -36,14 +36,16 @@ structure St where
   /-- A replacement is between its first row delete and its META write. -/
   replacing : Bool := false
 
-/-- Which of the two guards the protocol has. Before this change the embed stage counted
-chunks of any generation (`freshOnly := false`), and a chunk message that reported a first
-receive overwrote rows unconditionally (`keepEmbedded := false`). -/
+/-- Which guards the protocol has. Without `freshOnly` the embed stage counts chunks of any
+generation, without `keepEmbedded` a chunk message that reports a first receive overwrites
+rows unconditionally, and without `stampAtWrite` a replacement stamps reindexedAt with the
+time its event started, so a row written during its cleanup can be later than the stamp. -/
 structure Variant where
   freshOnly : Bool
   keepEmbedded : Bool
+  stampAtWrite : Bool
 
-def fixed : Variant := ⟨true, true⟩
+def fixed : Variant := ⟨true, true, true⟩
 
 def St.put (s : St) (i : Nat) (r : Option Row) : St :=
   { s with rows := fun j => if j = i then r else s.rows j }
@@ -75,10 +77,10 @@ inductive Step (v : Variant) : St → St → Prop
   | replaceStart (s : St) : Step v s { s with replacing := true }
   /-- It deletes any row; older chunk runs can still write rows meanwhile. -/
   | replaceDeleteRow (s : St) (i : Nat) (h : s.replacing = true) : Step v s (s.put i none)
-  /-- Its META write: REMOVE embeddedCount and chunkCount, SET reindexedAt = now, which is
-  later than every row written so far. -/
+  /-- Its META write: REMOVE embeddedCount and chunkCount, SET reindexedAt to the time of
+  the write, which is later than every row written so far. -/
   | replaceFinish (s : St) (t n : Nat) (h : s.replacing = true)
-      (ht : ∀ i r, s.rows i = some r → r.gen < t) (hle : s.resetAt ≤ t) :
+      (ht : v.stampAtWrite = true → ∀ i r, s.rows i = some r → r.gen < t) (hle : s.resetAt ≤ t) :
       Step v s { s with count := 0, resetAt := t, chunkCount := n, replacing := false }
 
 inductive Reachable (v : Variant) : St → Prop
@@ -113,9 +115,6 @@ theorem countP_update (n i : Nat) (hi : i < n) (f g : Nat → Bool)
     · subst h
       rw [countP_congr i g f fun j hj => (hsame j (by omega)).symm, hf, hg]; simp
     · rw [ih (by omega), hsame n (Ne.symm h)]; omega
-
-theorem put_rows (s : St) (i j : Nat) (x : Option Row) :
-    (s.put i x).rows j = if j = i then x else s.rows j := rfl
 
 theorem inv_step (s t : St) (hi : Inv s) (h : Step fixed s t) : Inv t := by
   obtain ⟨hc, ho⟩ := hi
@@ -191,7 +190,8 @@ theorem inv_step (s t : St) (hi : Inv s) (h : Step fixed s t) : Inv t := by
     split at this
     · cases this
     · exact ho j r hj this
-  | replaceFinish t n hrep ht hle =>
+  | replaceFinish t n hrep hstamp hle =>
+    have ht := hstamp rfl
     have hz : ∀ j, cnt t (s.rows j) = false := by
       intro j; unfold cnt; split
       · rfl
@@ -224,20 +224,20 @@ theorem done_means_all_embedded (s : St) (h : Reachable fixed s) (hrep : s.repla
     simp at hle ⊢; omega
   exact List.countP_eq_length.1 hall i (by simpa using hi)
 
-/-- Before this change, a chunk message from before a reindex could still be counted: the
+/-- Without the guard, a chunk message from before a reindex is still counted: the
 reindex resets embeddedCount, the old message marks its old row, and the re-chunked rows
 are counted again, so the document finishes with a chunk still unembedded. -/
 theorem drifts_without_freshOnly :
-    ∃ s, Reachable ⟨false, true⟩ s ∧ s.count ≠ (List.range s.chunkCount).countP (counted s) := by
+    ∃ s, Reachable ⟨false, true, true⟩ s ∧ s.count ≠ (List.range s.chunkCount).countP (counted s) := by
   let s0 : St := {}
   let s1 : St := { s0 with count := 0, resetAt := 0, chunkCount := 1 }
   let s2 : St := { (s1.put 0 (some ⟨1, false⟩)) with msgs := s1.msgs ++ [⟨0, 1⟩] }
   let s3 : St := { s2 with count := 0, resetAt := 2, chunkCount := 1 }
   let s4 : St := { (s3.put 0 (some ⟨1, true⟩)) with count := s3.count + 1 }
   refine ⟨s4, ?_, ?_⟩
-  · have r1 : Reachable ⟨false, true⟩ s1 := .step _ _ .init (.reindex s0 0 1 (fun _ _ h => nomatch h) (Nat.le_refl _))
-    have r2 : Reachable ⟨false, true⟩ s2 := .step _ _ r1 (.chunkRow s1 0 1 0 (by decide) (Nat.le_refl _) (fun _ => rfl))
-    have r3 : Reachable ⟨false, true⟩ s3 := .step _ _ r2 (.reindex s2 2 1 (by
+  · have r1 : Reachable ⟨false, true, true⟩ s1 := .step _ _ .init (.reindex s0 0 1 (fun _ _ h => nomatch h) (Nat.le_refl _))
+    have r2 : Reachable ⟨false, true, true⟩ s2 := .step _ _ r1 (.chunkRow s1 0 1 0 (by decide) (Nat.le_refl _) (fun _ => rfl))
+    have r3 : Reachable ⟨false, true, true⟩ s3 := .step _ _ r2 (.reindex s2 2 1 (by
       intro i r hr
       have : (if i = 0 then some (⟨1, false⟩ : Row) else none) = some r := hr
       split at this
@@ -250,35 +250,56 @@ theorem drifts_without_freshOnly :
 /-- SQS can deliver the same chunk message twice, both reporting a first receive. Without
 the guard the second delivery overwrites an EMBEDDED row that was already counted. -/
 theorem drifts_without_keepEmbedded :
-    ∃ s, Reachable ⟨true, false⟩ s ∧ s.count ≠ (List.range s.chunkCount).countP (counted s) := by
+    ∃ s, Reachable ⟨true, false, true⟩ s ∧ s.count ≠ (List.range s.chunkCount).countP (counted s) := by
   let s0 : St := {}
   let s1 : St := { s0 with count := 0, resetAt := 0, chunkCount := 1 }
   let s2 : St := { (s1.put 0 (some ⟨1, false⟩)) with msgs := s1.msgs ++ [⟨0, 1⟩] }
   let s3 : St := { (s2.put 0 (some ⟨1, true⟩)) with count := s2.count + 1 }
   let s4 : St := { (s3.put 0 (some ⟨3, false⟩)) with msgs := s3.msgs ++ [⟨0, 3⟩] }
   refine ⟨s4, ?_, ?_⟩
-  · have r1 : Reachable ⟨true, false⟩ s1 :=
+  · have r1 : Reachable ⟨true, false, true⟩ s1 :=
       .step _ _ .init (.reindex s0 0 1 (fun _ _ h => nomatch h) (Nat.le_refl _))
-    have r2 : Reachable ⟨true, false⟩ s2 :=
+    have r2 : Reachable ⟨true, false, true⟩ s2 :=
       .step _ _ r1 (.chunkRow s1 0 1 0 (by decide) (Nat.le_refl _) (fun h => nomatch h))
-    have r3 : Reachable ⟨true, false⟩ s3 :=
+    have r3 : Reachable ⟨true, false, true⟩ s3 :=
       .step _ _ r2 (.mark s2 ⟨0, 1⟩ ⟨1, false⟩ (by simp [s2]) (by simp [s2, St.put]) rfl rfl
         (fun _ => by decide))
     exact .step _ _ r3 (.chunkRow s3 0 3 0 (by decide) (Nat.le_refl _) (fun h => nomatch h))
   · decide
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Without a stamp taken at the write, an old chunk run that writes and embeds a row during a
+replacement's cleanup leaves that row current: the counter restarts at 0 while an EMBEDDED
+row of the old file still counts, so search keeps the old text. -/
+theorem drifts_without_stampAtWrite :
+    ∃ s, Reachable ⟨true, true, false⟩ s ∧ s.replacing = false ∧
+      s.count ≠ (List.range s.chunkCount).countP (counted s) := by
+  let s0 : St := {}
+  let s1 : St := { s0 with count := 0, resetAt := 0, chunkCount := 1 }
+  let s2 : St := { s1 with replacing := true }
+  let s3 : St := { (s2.put 0 (some ⟨3, false⟩)) with msgs := s2.msgs ++ [⟨0, 3⟩] }
+  let s4 : St := { (s3.put 0 (some ⟨3, true⟩)) with count := s3.count + 1 }
+  let s5 : St := { s4 with count := 0, resetAt := 2, chunkCount := 1, replacing := false }
+  refine ⟨s5, ?_, rfl, ?_⟩
+  · have r1 : Reachable ⟨true, true, false⟩ s1 :=
+      .step _ _ .init (.reindex s0 0 1 (fun _ _ h => nomatch h) (Nat.le_refl _))
+    have r2 : Reachable ⟨true, true, false⟩ s2 := .step _ _ r1 (.replaceStart s1)
+    have r3 : Reachable ⟨true, true, false⟩ s3 :=
+      .step _ _ r2 (.chunkRow s2 0 3 0 (by decide) (Nat.le_refl _) (fun _ => rfl))
+    have r4 : Reachable ⟨true, true, false⟩ s4 :=
+      .step _ _ r3 (.mark s3 ⟨0, 3⟩ ⟨3, false⟩ (by simp [s3]) (by simp [s3, St.put]) rfl rfl
+        (fun _ => by decide))
+    exact .step _ _ r4 (.replaceFinish s4 2 1 rfl (fun h => nomatch h) (by decide))
+  · decide
+
+/-- Source the model above stands for; the proof tests fail when any of it changes.
+Its DynamoDB conditions are anchored in Conditions.lean. -/
 def anchors : List (String × String) :=
-  [("functions/embed/index.ts", "\"attribute_exists(pk) AND createdAt = :createdAt AND (attribute_not_exists(#s) OR #s <> :embedded)\","),
-   ("functions/embed/index.ts", "\"attribute_exists(pk) AND #s <> :deleting AND (attribute_not_exists(reindexedAt) OR reindexedAt < :createdAt)\","),
-   ("functions/chunk/index.ts", "? \"attribute_not_exists(pk) OR #s <> :embedded OR createdAt < :reindexedAt\""),
-   ("functions/chunk/index.ts", ": \"attribute_not_exists(pk) OR #s <> :embedded\","),
-   ("functions/chunk/index.ts", "resetAt && now <= resetAt"),
-   ("functions/admin/reindex.ts", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
-   ("functions/embed/index.ts", "\"attribute_exists(pk) AND embeddedCount >= :expected AND #s <> :s AND #s <> :deleting\","),
-   ("functions/embed/index.ts", ".reduce((oldest, next) => (next < oldest ? next : oldest)),"),
-   ("functions/embed/index.ts", "if (doc.reindexedAt && chunk.createdAt <= doc.reindexedAt) {"),
-   ("functions/chunk/index.ts", "\"attribute_exists(pk) AND embeddedCount >= :count AND #s <> :deleting\","),
-   ("functions/s3/ingest-adapter.ts", "updatedAt = :now, reindexedAt = :now REMOVE chunkCount, embeddedCount,")]
+  [("functions/chunk/mod.rs", "Some(reset_ms) if now.as_str() <= reset_at => js::iso(reset_ms + 1),"),
+   ("functions/admin/reindex.rs", "embeddedCount = :zero, failedStep = :null, updatedAt = :t, reindexedAt = :t"),
+   ("functions/embed/mod.rs", "let oldest = group.iter().map(|chunk| &chunk.created_at).min();"),
+   ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {"),
+   ("functions/embed/mod.rs", "if !reindexed_at.is_empty() && chunk.created_at.as_str() <= reindexed_at {"),
+   ("functions/s3/ingest_adapter.rs", "updatedAt = :now, reindexedAt = :reindexedAt REMOVE chunkCount, embeddedCount,"),
+   ("functions/s3/ingest_adapter.rs", "\":reindexedAt\": js::iso(now_ms()),")]
 
 end Proofs.EmbedProtocol
