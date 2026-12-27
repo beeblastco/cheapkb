@@ -887,6 +887,47 @@ describe("move stage", () => {
     });
   });
 
+  it("moves a batch of documents at once, and fails only the one that failed", async () => {
+    const waiting: Array<() => void> = [];
+    dynamoMock.on(GetCommand).resolves({});
+    for (const id of ["doc-1", "doc-2", "doc-3"]) {
+      dynamoMock
+        .on(GetCommand, {
+          Key: { pk: `DOC#${id}`, sk: "META" },
+          ConsistentRead: true,
+        })
+        .callsFake(async () => {
+          // Answers only once all three have asked.
+          await new Promise<void>((resolve) => {
+            waiting.push(resolve);
+            if (waiting.length === 3) waiting.forEach((answer) => answer());
+          });
+          if (id === "doc-2") throw new Error("Read failed");
+          return {
+            Item: {
+              pk: `DOC#${id}`,
+              sk: "META",
+              chunkCount: 1000,
+              userId: "owner",
+              filename: `${id}.md`,
+              mimeType: "text/markdown",
+              status: "EMBEDDED",
+              movingTo: "B/",
+            },
+          };
+        });
+    }
+
+    const result = await move({
+      Records: ["doc-1", "doc-2", "doc-3"].flatMap(
+        (id) => sqsEvent(id, moveMessage(id, "B/")).Records,
+      ),
+    });
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "doc-2" }]);
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(2);
+  });
+
   it("skips a document with no move left, and asks a busy one again later", async () => {
     dynamoMock
       .on(GetCommand)
