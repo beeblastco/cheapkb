@@ -1,7 +1,8 @@
 /-!
 `check_rate_limit` in functions/utils.rs: a token bucket per user and operation. A request
 reads (tokens, lastRefill), refills by the hours since lastRefill, spends one token, and
-writes back only if the row is unchanged since its read. Requests race freely.
+writes back only if the row is unchanged since its read. If it changed, the request subtracts
+one token from whatever the row holds by then. Requests race freely.
 
 TS refills `hours × refillPerHour` tokens, a fraction. Measured in millisecond ticks and in
 units of 1/3,600,000 token, that is `ms × refillPerHour` units and a request costs
@@ -47,6 +48,10 @@ inductive Step (v : Variant) (max refill unit : Nat) : St → St → Prop
   | spend (s : St) (p : Nat) (b : Bucket) (now : Nat) (hp : s.procs p = some (b, now))
       (hm : rowMatches v s.bucket b = true) (hok : unit ≤ refilled max refill b now) :
       Step v max refill unit s (spent max refill unit (s.set p none) b now)
+  /-- It subtracts a token from the row as it is now, whatever it read. -/
+  | subtract (s : St) (p : Nat) (hok : unit ≤ s.bucket.tokens) :
+      Step v max refill unit s
+        { s.set p none with bucket := ⟨s.bucket.tokens - unit, s.bucket.last⟩, allowed := s.allowed + 1 }
   /-- A refused, denied or failed request returns. -/
   | done (s : St) (p : Nat) : Step v max refill unit s (s.set p none)
 
@@ -87,6 +92,14 @@ theorem inv_step (max refill unit t0 : Nat) (s t : St) (hi : Inv max refill unit
     · simp only [spent, St.set] at hq; split at hq
       · cases hq
       · exact h4 q b' n hq
+  | subtract p hok =>
+    refine ⟨?_, ?_, h3, fun q b n hq => ?_⟩
+    · show (s.allowed + 1) * unit + (s.bucket.tokens - unit) ≤ max + (s.bucket.last - t0) * refill
+      rw [Nat.succ_mul]; omega
+    · show s.bucket.tokens - unit ≤ max; omega
+    · simp only [St.set] at hq; split at hq
+      · cases hq
+      · exact h4 q b n hq
   | done p =>
     refine ⟨h1, h2, h3, fun q b n hq => ?_⟩
     simp only [St.set] at hq; split at hq
@@ -151,6 +164,8 @@ def anchors : List (String × String) :=
   [("functions/logic/rate_limit.rs", "let refilled = max.min(tokens + hours * refill_per_hour);"),
    ("functions/logic/rate_limit.rs", "(refilled >= 1.0).then_some(refilled - 1.0)"),
    ("functions/utils.rs", "let now = skew_tolerant_now(js::parse_date(text(&bucket, \"lastRefill\")), now_ms());"),
-   ("functions/utils.rs", "let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {")]
+   ("functions/utils.rs", "let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {"),
+   ("functions/utils.rs", "\"SET tokens = :t, lastRefill = :lr\""),
+   ("functions/utils.rs", "\"SET tokens = tokens - :one\"")]
 
 end Proofs.RateLimit
