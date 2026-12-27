@@ -12,14 +12,22 @@ import {
   PutVectorsCommand,
   S3VectorsClient,
 } from "@aws-sdk/client-s3vectors";
-import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import {
+  SendMessageBatchCommand,
+  SendMessageCommand,
+  SQSClient,
+} from "@aws-sdk/client-sqs";
 import {
   DynamoDBDocumentClient,
   GetCommand,
   TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from "@aws-sdk/client-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
 import { bedrockEmbeddings, sqsEvent } from "./helpers/events";
@@ -36,6 +44,14 @@ const vectorsMock = mockClient(S3VectorsClient);
 
 const CHUNKED_AT = "2026-01-01T00:00:00.000Z";
 
+function cancelled(...codes: string[]): Error {
+  return new TransactionCanceledException({
+    message: "Transaction cancelled",
+    $metadata: { httpStatusCode: 400 },
+    CancellationReasons: codes.map((code) => ({ Code: code })),
+  });
+}
+
 function embedMessage(
   documentId: string,
   chunkId: string,
@@ -49,6 +65,13 @@ function embedMessage(
     pageStart: 1,
     pageEnd: 1,
     ...fields,
+  });
+}
+
+function throttled(): Error {
+  return Object.assign(new Error("Too many tokens"), {
+    name: "ThrottlingException",
+    $metadata: { httpStatusCode: 429 },
   });
 }
 
@@ -555,6 +578,56 @@ describe("multimodal pipeline", () => {
     expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(1);
   });
 
+  it.each(["cannot be committed", "cannot be read again to settle its status"])(
+    "fails only the document that %s, not the rest of its batch",
+    async (problem) => {
+      bedrockMock.send.callsFake(
+        bedrockEmbeddings(
+          [
+            [0.1, 0.2, 0.3],
+            [0.4, 0.5, 0.6],
+          ],
+          2,
+        ),
+      );
+      vectorsMock.on(PutVectorsCommand).resolves({});
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(TransactWriteCommand).callsFake((input) => {
+        const { pk } = input.TransactItems[0].Update.Key;
+        if (problem === "cannot be committed" && pk === "DOC#doc-1") {
+          throw new Error("dynamo unavailable");
+        }
+        return {};
+      });
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (
+          problem !== "cannot be committed" &&
+          input.ConsistentRead &&
+          input.Key.pk === "DOC#doc-1"
+        ) {
+          throw new Error("dynamo unavailable");
+        }
+        return { Item: { userId: "user-1", chunkCount: 1, embeddedCount: 1 } };
+      });
+      const first = sqsEvent("embed-1", embedMessage("doc-1", "chunk-1"));
+      const second = sqsEvent("embed-2", embedMessage("doc-2", "chunk-2"));
+
+      const result = await embed({
+        Records: [...first.Records, ...second.Records],
+      });
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: "embed-1" }]);
+      const settled = dynamoMock
+        .commandCalls(UpdateCommand)
+        .map((call) => call.args[0].input)
+        .filter(
+          (input) => input.ExpressionAttributeValues?.[":s"] === "EMBEDDED",
+        )
+        .map((input) => input.Key?.pk);
+      expect(settled).toEqual(["DOC#doc-2"]);
+    },
+  );
+
   it("removes a vector written after its document was deleted", async () => {
     bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 2));
     vectorsMock.on(PutVectorsCommand).resolves({});
@@ -569,11 +642,16 @@ describe("multimodal pipeline", () => {
     });
     let metadataReads = 0;
     dynamoMock.on(GetCommand).callsFake((input) => {
-      if (input.Key?.sk !== "META") return {};
+      // The chunk row still exists, so only the document says it is going.
+      if (input.Key?.sk !== "META") return { Item: { ...input.Key } };
       metadataReads += 1;
-      console.log("READ", metadataReads);
       // The delete lands between loading the chunk and marking it embedded.
-      return metadataReads === 1 ? { Item: { userId: "user-1" } } : {};
+      return {
+        Item: {
+          userId: "user-1",
+          status: metadataReads === 1 ? "EMBEDDING" : "DELETING",
+        },
+      };
     });
 
     const result = await embed(
@@ -711,6 +789,270 @@ describe("multimodal pipeline", () => {
     expect(transactions).toEqual([3, 2, 2]);
     // The already embedded chunk is skipped, and the live document keeps its vectors.
     expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(0);
+  });
+
+  it("sends the same transaction again when only other writes cancelled it", async () => {
+    bedrockMock.send.callsFake(
+      bedrockEmbeddings(
+        [
+          [0.1, 0.2, 0.3],
+          [0.4, 0.5, 0.6],
+        ],
+        2,
+      ),
+    );
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock
+      .on(GetCommand)
+      .resolves({ Item: { userId: "user-1", status: "EMBEDDING" } });
+    // Two other batches of the document hold its META row, one after the other.
+    dynamoMock
+      .on(TransactWriteCommand)
+      .rejectsOnce(cancelled("None", "None", "TransactionConflict"))
+      .rejectsOnce(cancelled("None", "None", "TransactionConflict"))
+      .resolves({});
+    const first = sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0"));
+    const second = sqsEvent("embed-b", embedMessage("doc-1", "chunk_doc-1_1"));
+
+    const result = await embed({
+      Records: [...first.Records, ...second.Records],
+    });
+
+    expect(result.batchItemFailures).toEqual([]);
+    const sent = dynamoMock
+      .commandCalls(TransactWriteCommand)
+      .map((call) => call.args[0].input.TransactItems);
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toHaveLength(3);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[2]).toEqual(sent[0]);
+  });
+
+  it("does not repeat a transaction that a condition also cancelled", async () => {
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 2));
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock
+      .on(TransactWriteCommand)
+      .rejects(cancelled("ConditionalCheckFailed", "TransactionConflict"));
+    // Another delivery already marked the chunk, so nothing is left to count.
+    dynamoMock
+      .on(GetCommand)
+      .callsFake((input) =>
+        input.Key?.sk === "META"
+          ? { Item: { userId: "user-1", status: "EMBEDDING" } }
+          : { Item: { createdAt: CHUNKED_AT, status: "EMBEDDED" } },
+      );
+
+    const result = await embed(
+      sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0")),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    const sizes = dynamoMock
+      .commandCalls(TransactWriteCommand)
+      .map((call) => call.args[0].input.TransactItems?.length);
+    // The group, then its one chunk on its own.
+    expect(sizes).toEqual([2, 2]);
+  });
+
+  it("sends throttled chunks again with a delay instead of halving the request", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    sqsMock.on(SendMessageBatchCommand).resolves({
+      Successful: [
+        { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
+        { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
+      ],
+    });
+    const sweptBody = embedMessage("doc-1", "chunk_doc-1_1", {
+      modality: "text",
+      text: "world",
+      sweeps: 1,
+      throttles: 1,
+    });
+    const first = sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0"));
+    const second = sqsEvent("embed-b", sweptBody);
+
+    const result = await embed({
+      Records: [...first.Records, ...second.Records],
+    });
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(1);
+    const updates = dynamoMock
+      .commandCalls(UpdateCommand)
+      .map((call) => call.args[0].input);
+    expect(updates.map((update) => update.UpdateExpression)).toEqual([
+      "SET embedClaimedAt = :now",
+      "SET embedClaimedAt = :now",
+      "REMOVE embedClaimedAt",
+      "REMOVE embedClaimedAt",
+    ]);
+    // Only this delivery's own claim is released.
+    expect(updates[2].ConditionExpression).toBe("embedClaimedAt = :mine");
+    expect(updates[2].ExpressionAttributeValues?.[":mine"]).toBe(
+      updates[0].ExpressionAttributeValues?.[":now"],
+    );
+    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+    const entries = sent.args[0].input.Entries ?? [];
+    expect(entries.map((entry) => JSON.parse(entry.MessageBody!))).toEqual([
+      {
+        ...JSON.parse(embedMessage("doc-1", "chunk_doc-1_0")),
+        throttles: 1,
+      },
+      { ...JSON.parse(sweptBody), throttles: 2 },
+    ]);
+    // The second wait is up to 120 seconds, and both chunks come back together.
+    expect(entries[0].DelaySeconds).toBeGreaterThanOrEqual(60);
+    expect(entries[0].DelaySeconds).toBeLessThanOrEqual(120);
+    expect(entries[1].DelaySeconds).toBe(entries[0].DelaySeconds);
+  });
+
+  it("returns a throttled chunk to SQS when its claim is lost or SQS refuses it", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      if (
+        input.UpdateExpression === "REMOVE embedClaimedAt" &&
+        input.Key.sk === "CHUNK#chunk_doc-1_0"
+      ) {
+        throw new ConditionalCheckFailedException({
+          message: "The conditional request failed",
+          $metadata: { httpStatusCode: 400 },
+        });
+      }
+      return {};
+    });
+    sqsMock.on(SendMessageBatchCommand).resolves({
+      Failed: [{ Id: "0", Code: "InternalError", SenderFault: false }],
+    });
+    const first = sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0"));
+    const second = sqsEvent("embed-b", embedMessage("doc-1", "chunk_doc-1_1"));
+
+    const result = await embed({
+      Records: [...first.Records, ...second.Records],
+    });
+
+    expect(result.batchItemFailures).toEqual([
+      { itemIdentifier: "embed-a" },
+      { itemIdentifier: "embed-b" },
+    ]);
+    // A chunk another delivery claimed is never queued a second time.
+    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+    expect(
+      sent.args[0].input.Entries?.map(
+        (entry) => JSON.parse(entry.MessageBody!).chunkId,
+      ),
+    ).toEqual(["chunk_doc-1_1"]);
+  });
+
+  it("embeds a throttled chunk once when a crash leaves both its messages queued", async () => {
+    const row: Record<string, unknown> = {
+      createdAt: CHUNKED_AT,
+      status: "QUEUED",
+    };
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      if (input.UpdateExpression === "REMOVE embedClaimedAt") {
+        delete row.embedClaimedAt;
+      } else if (input.UpdateExpression !== "SET embedClaimedAt = :now") {
+        return {};
+      } else if (row.embedClaimedAt || row.status === "EMBEDDED") {
+        throw new ConditionalCheckFailedException({
+          $metadata: {},
+          message: "The conditional request failed",
+          Item: marshall(row),
+        });
+      } else {
+        row.embedClaimedAt = input.ExpressionAttributeValues[":now"];
+      }
+      return {};
+    });
+    dynamoMock.on(TransactWriteCommand).callsFake(() => {
+      row.status = "EMBEDDED";
+      return {};
+    });
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    sqsMock.on(SendMessageBatchCommand).resolves({
+      Successful: [{ Id: "0", MessageId: "new-a", MD5OfMessageBody: "" }],
+    });
+    const body = embedMessage("doc-1", "chunk_doc-1_0");
+
+    // The first delivery crashes after its resend, so SQS never hears that it finished.
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    await embed(sqsEvent("embed-a", body));
+    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+    const resent = sent.args[0].input.Entries![0].MessageBody!;
+    bedrockMock.reset();
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 1));
+    const results = [
+      await embed(sqsEvent("new-a", resent)),
+      await embed(sqsEvent("embed-a", body, 2)),
+    ];
+
+    expect(results.map((result) => result.batchItemFailures)).toEqual([[], []]);
+    expect(row.status).toBe("EMBEDDED");
+    expect(bedrockMock.send.callCount).toBe(1);
+  });
+
+  it("fails chunks that Bedrock still throttles after five resends", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    const body = (chunkId: string) =>
+      embedMessage("doc-1", chunkId, {
+        modality: "text",
+        text: "hello",
+        throttles: 5,
+      });
+    const first = sqsEvent("embed-a", body("chunk_doc-1_0"), 3);
+    const second = sqsEvent("embed-b", body("chunk_doc-1_1"), 3);
+
+    const result = await embed({
+      Records: [...first.Records, ...second.Records],
+    });
+
+    expect(result.batchItemFailures).toEqual([
+      { itemIdentifier: "embed-a" },
+      { itemIdentifier: "embed-b" },
+    ]);
+    expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(1);
+    expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
+    const failed = dynamoMock.commandCalls(UpdateCommand).at(-1);
+    expect(failed?.args[0].input.ExpressionAttributeValues).toMatchObject({
+      ":f": "EMBEDDING",
+      ":s": "FAILED",
+    });
+  });
+
+  it("embeds a chunk whose claim was written but never answered", async () => {
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 1));
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    // The SDK sends the claim again by itself, and the repeat finds the first one's row.
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      if (input.UpdateExpression !== "SET embedClaimedAt = :now") return {};
+      throw new ConditionalCheckFailedException({
+        $metadata: {},
+        message: "The conditional request failed",
+        Item: marshall({
+          createdAt: CHUNKED_AT,
+          status: "QUEUED",
+          embedClaimedAt: input.ExpressionAttributeValues[":now"],
+        }),
+      });
+    });
+
+    const result = await embed(
+      sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0")),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(1);
   });
 
   it("leaves the vector to a newer chunking that owns the row", async () => {

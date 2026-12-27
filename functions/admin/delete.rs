@@ -1,5 +1,6 @@
 use crate::{
-    aws::{self, condition_failure, dynamo, item, names, row},
+    admin::folders::save_source_size,
+    aws::{condition_failure, dynamo, item, names, row},
     utils::{
         delete_content_claims, delete_document_chunk_records, delete_document_s3_data,
         delete_document_vectors, delete_s3_prefix, env, error_response, extract_user_id,
@@ -8,7 +9,6 @@ use crate::{
 };
 use anyhow::Result;
 use aws_sdk_dynamodb::types::ReturnValue;
-use aws_sdk_s3::{error::SdkError, operation::head_object::HeadObjectError};
 use cheapkb_logic::{Row, is_owned_in_scope, js};
 use serde_json::{Value, json};
 
@@ -36,9 +36,18 @@ pub async fn handler(event: Value) -> Result<Value> {
         return Ok(error_response(404, "Document not found"));
     };
 
+    // Saved before the mark, so a retry still refunds it. The mark refunds nothing for a file
+    // that landed but was never charged. A failure leaves the document as it was.
+    if let Err(error) = save_source_size(&document).await {
+        eprintln!("[delete] source size: {error:#}");
+        return Ok(json_response(
+            500,
+            json!({ "documentId": document_id, "deleted": false, "warnings": ["source size"] }),
+        ));
+    }
+
     // Pipeline stages refuse to write to a DELETING document, so nothing they write after
-    // this point outlives the cleanup below. Only this delete sets countedBytes after the
-    // mark, for a legacy document, so the refund uses the value the mark returns.
+    // this point outlives the cleanup below, and the size the mark returns is final.
     let counted_bytes = match mark_deleting(document_id, None, &scope).await {
         Ok(counted_bytes) => counted_bytes,
         Err(error) if condition_failure(&error).is_some() => {
@@ -47,20 +56,8 @@ pub async fn handler(event: Value) -> Result<Value> {
         Err(error) => return Err(error),
     };
 
-    // Older documents have no countedBytes, so the size is read and saved before
-    // the source is deleted; a retry then refunds it. Other errors stop the delete.
     let source_key = text(&document, "sourceKey");
-    let refund = match counted_bytes {
-        Some(counted_bytes) => counted_bytes,
-        None if source_key.is_empty() => 0.0,
-        None => match save_source_size(document_id, source_key).await {
-            Ok(size) => size,
-            Err(error) => {
-                eprintln!("[delete] source size: {error:#}");
-                return unfinished_response(document_id, &["source size"]).await;
-            }
-        },
-    };
+    let refund = counted_bytes.unwrap_or(0.0);
 
     // The three share nothing, so one that fails leaves the others to finish.
     let storage_bucket_name = env("STORAGE_BUCKET_NAME");
@@ -234,34 +231,6 @@ async fn mark_refused_response(document_id: &str, user_id: &str, scope: &str) ->
     Ok(error_response(409, "Document is being edited, try again"))
 }
 
-/// Reads the source's size and stores it on the row. A source that is already gone counts as 0.
-async fn save_source_size(document_id: &str, source_key: &str) -> Result<f64> {
-    let head = aws::s3()
-        .head_object()
-        .bucket(env("STORAGE_BUCKET_NAME"))
-        .key(source_key)
-        .send()
-        .await;
-    let size = match head {
-        Ok(head) => head.content_length().unwrap_or(0),
-        Err(error) if is_missing(&error) => return Ok(0.0),
-        Err(error) => return Err(error.into()),
-    };
-    dynamo()
-        .update_item()
-        .table_name(env("TABLE_NAME"))
-        .set_key(item(
-            json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
-        ))
-        .update_expression("SET countedBytes = :b")
-        .condition_expression("attribute_exists(pk)")
-        .set_expression_attribute_values(item(json!({ ":b": size })))
-        .send()
-        .await?;
-
-    Ok(size as f64)
-}
-
 async fn unfinished_response(document_id: &str, warnings: &[&str]) -> Result<Value> {
     mark_deleting(document_id, Some("Delete did not finish, try again"), "").await?;
 
@@ -269,10 +238,4 @@ async fn unfinished_response(document_id: &str, warnings: &[&str]) -> Result<Val
         500,
         json!({ "documentId": document_id, "deleted": false, "warnings": warnings }),
     ))
-}
-
-fn is_missing(error: &SdkError<HeadObjectError>) -> bool {
-    error
-        .as_service_error()
-        .is_some_and(HeadObjectError::is_not_found)
 }

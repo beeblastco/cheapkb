@@ -293,6 +293,30 @@ describe("document read APIs", () => {
       expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(0);
     });
 
+    it.each([
+      "2026-03-01T02:00:00+02:00",
+      "2026-03-01T00:00:00Z",
+      "2026-03-01",
+    ])("reads since %s as an instant", async (since) => {
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          row("doc-1", "", "2026-03-01T00:00:00.500Z"),
+          row("doc-2", "", "2026-02-28T23:59:59.999Z"),
+        ],
+      });
+
+      const response = await listDocuments(
+        apiEvent({ queryStringParameters: { since: since } }),
+      );
+
+      expect(
+        JSON.parse(response.body!).documents.map(
+          (doc: Document) => doc.documentId,
+        ),
+      ).toEqual(["doc-1"]);
+    });
+
     it("keeps documents created at or after since and adds the folder counts from the same read", async () => {
       dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
         Items: [
@@ -325,31 +349,74 @@ describe("document read APIs", () => {
       ).toHaveLength(1);
     });
 
-    it("drops a page's documents a folder key's table rows place outside its folder", async () => {
-      dynamoMock.on(QueryCommand).resolves({
-        Items: [
-          row("doc-1", "team/", "2026-03-02T00:00:00.000Z"),
-          row("doc-2", "team/", "2026-03-01T00:00:00.000Z"),
-        ],
-      });
+    // The index still lists doc-2 and doc-3 in team/, but their rows have moved out.
+    it.each([
+      ["fills the page past them", "2", ["doc-1", "doc-4"], "doc-4"],
+      ["points the cursor at the last one shown", "1", ["doc-1"], "doc-1"],
+      ["ends without a cursor on a short page", "3", ["doc-1", "doc-4"], null],
+    ])(
+      "drops documents that moved out of a folder key's folder and %s",
+      async (_name, limit, shown, cursorId) => {
+        const at = "2026-03-01T00:00:00.000Z";
+        dynamoMock.on(QueryCommand).resolves({
+          Items: ["doc-1", "doc-2", "doc-3", "doc-4"].map((id) =>
+            row(id, "team/", at),
+          ),
+        });
+        dynamoMock.on(BatchGetCommand).resolves({
+          Responses: {
+            meta: [
+              row("doc-1", "team/", at),
+              row("doc-2", "private/", at),
+              row("doc-3", "private/", at),
+              row("doc-4", "team/", at),
+            ],
+          },
+        });
+
+        const response = await listDocuments(
+          folderKeyEvent("team/", { folder: "team/", limit: limit }),
+        );
+        const { cursor, documents } = JSON.parse(response.body!);
+
+        expect(documents.map((doc: Document) => doc.documentId)).toEqual(shown);
+        expect(
+          cursor && JSON.parse(Buffer.from(cursor, "base64url").toString()),
+        ).toEqual(cursorId && { at: at, id: cursorId });
+      },
+    );
+
+    it("reads on past an index page whose documents all moved out of a folder key's folder", async () => {
+      const moved = Array.from({ length: 30 }, (_, at) => `moved-${at}`);
+      const at = "2026-03-01T00:00:00.000Z";
+      dynamoMock
+        .on(QueryCommand)
+        .resolvesOnce({
+          Items: moved.map((id) => row(id, "team/", at)),
+          LastEvaluatedKey: { pk: "DOC#moved-29" },
+        })
+        .resolves({ Items: [row("doc-1", "team/", at)] });
       dynamoMock.on(BatchGetCommand).resolves({
         Responses: {
           meta: [
-            { ...row("doc-1", "team/", "2026-03-02T00:00:00.000Z") },
-            { ...row("doc-2", "private/", "2026-03-01T00:00:00.000Z") },
+            ...moved.map((id) => row(id, "private/", at)),
+            row("doc-1", "team/", at),
           ],
         },
       });
 
       const response = await listDocuments(
-        folderKeyEvent("team/", { folder: "team/", limit: "2" }),
+        folderKeyEvent("team/", { folder: "team/", limit: "1" }),
       );
+      const { cursor, documents } = JSON.parse(response.body!);
 
-      expect(
-        JSON.parse(response.body!).documents.map(
-          (doc: Document) => doc.documentId,
-        ),
-      ).toEqual(["doc-1"]);
+      expect(documents.map((doc: Document) => doc.documentId)).toEqual([
+        "doc-1",
+      ]);
+      expect(JSON.parse(Buffer.from(cursor, "base64url").toString())).toEqual({
+        at: at,
+        id: "doc-1",
+      });
     });
   });
 
@@ -717,6 +784,20 @@ describe("document read APIs", () => {
         offsetChars: 3,
         nextOffsetChars: null,
       });
+
+      // An emoji counts as 2 characters, so a limit of 1 still returns it whole.
+      const smallest = await getText({
+        text: "formatted",
+        offset: "1",
+        limit: "1",
+      });
+
+      expect(smallest.body).toMatchObject({
+        text: "😀",
+        offsetChars: 1,
+        returnedChars: 2,
+        nextOffsetChars: 3,
+      });
     });
 
     it.each([
@@ -730,6 +811,24 @@ describe("document read APIs", () => {
       async (status, failedStep, expected) => {
         mockTextDocument(status, "application/pdf", TEXT_PAGES, {
           failedStep: failedStep,
+        });
+
+        const { response } = await getText({ text: "formatted" });
+
+        expect(response.statusCode).toBe(expected);
+      },
+    );
+
+    it.each([
+      ["EMBEDDED", undefined, 200],
+      ["FAILED", "EMBEDDING", 200],
+      ["FAILED", "PARSING", 409],
+    ])(
+      "answers for the status %s (%s) an edit is holding, with %i",
+      async (previousStatus, failedStep, expected) => {
+        mockTextDocument("UPDATING", "application/pdf", TEXT_PAGES, {
+          failedStep: failedStep,
+          previousStatus: previousStatus,
         });
 
         const { response } = await getText({ text: "formatted" });

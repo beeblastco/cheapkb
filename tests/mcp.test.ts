@@ -232,6 +232,37 @@ describe("MCP", () => {
     expect(await (form.get("file") as Blob).text()).toBe("# Notes");
   });
 
+  it("names the document to delete when the file cannot be sent to storage", async () => {
+    const apiKey = await trustDefaultKey();
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("socket hang up");
+    });
+    const client = await connect(apiKey, "2026-07-28");
+
+    const added = await client.callTool({
+      name: "add_document",
+      arguments: {
+        filename: "notes.md",
+        mimeType: "text/markdown",
+        content: "# Notes",
+      },
+    });
+    await client.close();
+
+    expect(added.isError).toBe(true);
+    const [{ text }] = added.content as Array<{ text: string }>;
+    const { documentId, error } = JSON.parse(text);
+    expect(error).toBe(
+      "The file may not have reached storage. Delete this document before adding it again.",
+    );
+    expect(
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems![1].Put!.Item!.pk,
+    ).toBe(`DOC#${documentId}`);
+  });
+
   it("searches by an image alone, scoped to the key's user", async () => {
     const apiKey = await trustKey({});
     dynamoMock.on(PutCommand).resolves({});
@@ -343,6 +374,10 @@ describe("MCP", () => {
       name: "list_documents",
       arguments: {},
     });
+    const paged = await client.callTool({
+      name: "list_documents",
+      arguments: { limit: 100 },
+    });
     await client.close();
 
     // Tags, usage, account and keys span the whole account, so the folder key does not list them.
@@ -379,12 +414,120 @@ describe("MCP", () => {
     expect(read.isError).toBe(true);
     expect(added.isError).toBe(true);
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
-    const { documents } = JSON.parse(
-      (listed.content as Array<{ text: string }>)[0].text,
-    ) as { documents: Array<{ documentId: string; movingTo: unknown }> };
-    expect(documents).toMatchObject([
-      { documentId: "doc_in", movingTo: "Projects/acme/y/" },
+    for (const listing of [listed, paged]) {
+      const { documents } = JSON.parse(
+        (listing.content as Array<{ text: string }>)[0].text,
+      ) as { documents: Array<{ documentId: string; movingTo: unknown }> };
+      expect(documents).toMatchObject([
+        { documentId: "doc_in", movingTo: "Projects/acme/y/" },
+      ]);
+    }
+  });
+
+  it("leaves a document's chunk rows unread unless the agent asks for them", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock
+      .on(GetCommand, { Key: { pk: "DOC#doc_1", sk: "META" } })
+      .resolves({
+        Item: {
+          pk: "DOC#doc_1",
+          userId: "owner",
+          status: "EMBEDDED",
+          chunkCount: 2,
+        },
+      });
+    dynamoMock.on(QueryCommand).resolves({
+      Items: [
+        { sk: "CHUNK#chunk_1", status: "EMBEDDED" },
+        { sk: "CHUNK#chunk_2", status: "EMBEDDED" },
+      ],
+    });
+    dynamoMock.resetHistory();
+    const client = await connect(apiKey, "2026-07-28");
+
+    const checked = await client.callTool({
+      name: "get_document",
+      arguments: { documentId: "doc_1" },
+    });
+    const readsWhenChecked = dynamoMock.commandCalls(QueryCommand).length;
+    const detailed = await client.callTool({
+      name: "get_document",
+      arguments: { documentId: "doc_1", includeChunks: true },
+    });
+    const invalid = await client.callTool({
+      name: "get_document",
+      arguments: { documentId: "doc_1", includeChunks: "true" },
+    });
+    await client.close();
+
+    const answer = JSON.parse(checked.content[0].text);
+    expect(answer).toMatchObject({
+      document: { documentId: "doc_1", status: "EMBEDDED" },
+      chunkCount: 2,
+      chunksOmitted: "Set includeChunks to true to list the chunks",
+    });
+    expect(answer).not.toHaveProperty("chunks");
+    expect(readsWhenChecked).toBe(0);
+    const details = JSON.parse(detailed.content[0].text);
+    expect(details).not.toHaveProperty("chunksOmitted");
+    expect(details).toMatchObject({
+      chunks: [{ chunkId: "chunk_1" }, { chunkId: "chunk_2" }],
+      chunkCount: 2,
+    });
+    expect(invalid.isError).toBe(true);
+  });
+
+  it("pages list_documents by limit and cursor, and refuses a cursor that would start over", async () => {
+    const apiKey = await trustKey({});
+    dynamoMock.on(QueryCommand).resolves({
+      Items: [
+        {
+          pk: "DOC#doc_1",
+          userId: "owner",
+          gsi2sk: "2026-03-01T00:00:00.000Z",
+        },
+      ],
+      LastEvaluatedKey: { pk: "DOC#doc_1" },
+    });
+    dynamoMock.resetHistory();
+    const client = await connect(apiKey, "2026-07-28");
+    const list = (
+      args: Record<string, unknown>,
+    ): ReturnType<Client["callTool"]> =>
+      client.callTool({ name: "list_documents", arguments: args });
+
+    const first = await list({ limit: 1 });
+    const { count, cursor } = JSON.parse(first.content[0].text);
+    await list({ limit: 1, cursor: cursor });
+    const pages = dynamoMock.commandCalls(QueryCommand);
+    const refused = [
+      await list({ cursor: cursor }),
+      await list({ limit: 1, cursor: "not-a-cursor" }),
+      await list({ limit: 0 }),
+      await list({ limit: 1001 }),
+      await list({ limit: 1.5 }),
+      await list({ limit: "1" }),
+    ];
+    await client.close();
+
+    expect(count).toBe(1);
+    expect(cursor).toEqual(expect.any(String));
+    expect(pages.map((page) => page.args[0].input)).toMatchObject([
+      { Limit: 1 },
+      {
+        Limit: 1,
+        ExclusiveStartKey: {
+          gsi2pk: "USER#owner",
+          gsi2sk: "2026-03-01T00:00:00.000Z",
+          pk: "DOC#doc_1",
+          sk: "META",
+        },
+      },
     ]);
+    expect(refused.map((result) => result.isError)).toEqual(
+      refused.map(() => true),
+    );
+    expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(2);
   });
 
   it("routes each folder tool to its folder action", async () => {
