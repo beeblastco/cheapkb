@@ -21,12 +21,10 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: { Meta: { name: "table" }, Storage: { name: "storage" } },
-}));
-
-import { handler } from "../functions/admin/delete";
 import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("admin-delete");
 
 const s3Mock = mockClient(S3Client);
 const vectorsMock = mockClient(S3VectorsClient);
@@ -49,12 +47,25 @@ describe("document deletion", () => {
           dedupeKey: "dedupe-1",
           contentSha256: "hash-1",
           sourceKey: "raw/doc-1/file.pdf",
+          status: "EMBEDDED",
         },
       };
     });
   });
 
   it("keeps a failed delete DELETING so the pipeline still cannot write to it", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        pk: "DOC#doc-1",
+        userId: "owner",
+        sourceKey: "raw/doc-1/file.pdf",
+        status: "EMBEDDED",
+        countedBytes: 400,
+      },
+    });
+    dynamoMock
+      .on(UpdateCommand)
+      .resolves({ Attributes: { countedBytes: 400 } });
     dynamoMock.on(QueryCommand).resolves({
       Items: [{ pk: "DOC#doc-1", sk: "CHUNK#1", chunkId: "chunk-1" }],
     });
@@ -81,9 +92,9 @@ describe("document deletion", () => {
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(DeleteCommand).resolves({});
-    s3Mock.on(ListObjectVersionsCommand).resolves({
-      Versions: [{ Key: "raw/doc-1/file.pdf", VersionId: "version-1" }],
-    });
+    s3Mock.on(ListObjectVersionsCommand).callsFake((input) => ({
+      Versions: [{ Key: input.Prefix, VersionId: "version-1" }],
+    }));
     s3Mock.on(DeleteObjectsCommand).resolves({});
     s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 10 });
 
@@ -92,11 +103,16 @@ describe("document deletion", () => {
     );
 
     expect(response.statusCode).toBe(200);
-    for (const call of s3Mock.commandCalls(DeleteObjectsCommand)) {
-      expect(call.args[0].input.Delete?.Objects?.[0].VersionId).toBe(
-        "version-1",
-      );
-    }
+    expect(
+      s3Mock
+        .commandCalls(DeleteObjectsCommand)
+        .flatMap((call) => call.args[0].input.Delete?.Objects)
+        .sort((a, b) => a!.Key!.localeCompare(b!.Key!)),
+    ).toEqual([
+      { Key: "chunks/doc-1/", VersionId: "version-1" },
+      { Key: "parsed/doc-1/", VersionId: "version-1" },
+      { Key: "raw/doc-1/file.pdf", VersionId: "version-1" },
+    ]);
     // The name mapping, the claim on the file's hash, then the document itself.
     expect(
       dynamoMock
@@ -162,6 +178,46 @@ describe("document deletion", () => {
     expect(saved?.args[0].input.ExpressionAttributeValues?.[":b"]).toBe(10);
   });
 
+  // Ingest charges a file before its parse message goes out, so any later stage proves a charge.
+  it.each([
+    ["one that failed while parsing", "FAILED", "PARSING", undefined, 10],
+    ["one that failed while chunking", "FAILED", "CHUNKING", undefined, 10],
+    ["one stuck in parsing", "PARSING", undefined, undefined, 10],
+    ["a queued reindex", "QUEUED", undefined, 3, 10],
+    ["one a cut-off delete marked", "DELETING", "DELETE", 3, 10],
+    ["a refused upload", "FAILED", "UPLOAD", undefined, undefined],
+    ["a file not charged yet", "QUEUED", undefined, undefined, undefined],
+    ["a marked file never charged", "DELETING", "DELETE", undefined, undefined],
+  ])(
+    "saves the size of an older document only if it was charged: %s",
+    async (_name, status, failedStep, chunkCount, expected) => {
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          sourceKey: "raw/doc-1/file.pdf",
+          status: status,
+          failedStep: failedStep,
+          chunkCount: chunkCount,
+        },
+      });
+      s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 10 });
+
+      await handler(apiEvent({ pathParameters: { id: "doc-1" } }));
+
+      const saved = dynamoMock
+        .commandCalls(UpdateCommand)
+        .find(
+          (call) =>
+            call.args[0].input.UpdateExpression === "SET countedBytes = :b",
+        );
+      expect(saved?.args[0].input.ExpressionAttributeValues?.[":b"]).toBe(
+        expected,
+      );
+    },
+  );
+
   it("stops before deleting when the source size cannot be read", async () => {
     s3Mock
       .on(HeadObjectCommand)
@@ -172,6 +228,8 @@ describe("document deletion", () => {
     );
 
     expect(response.statusCode).toBe(500);
+    // Marking it would make the retry refund nothing.
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(0);
     expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
@@ -222,7 +280,54 @@ describe("document deletion", () => {
     ).toBe(0);
   });
 
+  it("refunds nothing for a file that landed but was never charged", async () => {
+    const now = new Date().toISOString();
+    dynamoMock.on(GetCommand).callsFake((input) => {
+      if (input.Key?.sk === "PROFILE") {
+        return {
+          Item: {
+            storageBytes: 1000,
+            storageCostCycleStart: now,
+            storageCostNano: 0,
+            storageCostUpdatedAt: now,
+            createdAt: now,
+          },
+        };
+      }
+      if (input.Key?.pk === "ACCOUNT#owner") return {};
+      return {
+        Item: {
+          pk: "DOC#doc-1",
+          userId: "owner",
+          dedupeKey: "dedupe-1",
+          sourceKey: "raw/doc-1/file.pdf",
+          status: "UPLOADED",
+        },
+      };
+    });
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
+    dynamoMock.on(DeleteCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 600 });
+    s3Mock.on(ListObjectVersionsCommand).resolves({});
+
+    const response = await handler(
+      apiEvent({ pathParameters: { id: "doc-1" } }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
   it("refuses while an edit holds the document's lease", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        pk: "DOC#doc-1",
+        userId: "owner",
+        sourceKey: "raw/doc-1/file.pdf",
+        status: "UPDATING",
+      },
+    });
     dynamoMock.on(UpdateCommand).rejects(
       new ConditionalCheckFailedException({
         message: "lease is live",

@@ -1,12 +1,16 @@
 import Proofs.Batching
 import Proofs.Billing
 import Proofs.Chunker
+import Proofs.Conditions
 import Proofs.EmbedProtocol
+import Proofs.Folders
+import Proofs.InFlight
 import Proofs.Lifecycle
 import Proofs.Metadata
 import Proofs.QueryFilter
 import Proofs.RateLimit
 import Proofs.StorageAccounting
+import Proofs.SurplusVectors
 import Proofs.TagCap
 import Proofs.Tags
 import Proofs.Truncate

@@ -1,10 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreBinaries": ["taskset"],
   "workspaces": {
     ".": {
-      "entry": ["functions/*/*.ts", "scripts/*.ts", "tests/**/*.test.ts"],
-      "project": ["functions/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"],
-      "ignoreDependencies": ["react", "react-dom"]
+      "entry": ["scripts/*.ts", "bench/*.ts", "tests/**/*.test.ts"],
+      "project": ["scripts/**/*.ts", "bench/**/*.ts", "tests/**/*.ts"],
+      "ignoreDependencies": ["pdfjs-dist", "react", "react-dom"]
     },
     "web": {
       "project": ["src/**/*.{ts,tsx,css}"],

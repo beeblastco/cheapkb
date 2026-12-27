@@ -21,9 +21,11 @@ API: https://api.cheapkb.beeblast.co/v1
 
 ## Quickstart
 
-Prerequisites: [Bun](https://bun.sh), Node.js 22.18 or later (the `scripts/*.ts` checks run TypeScript directly), AWS credentials, and Cohere Embed v4 access through Amazon Bedrock. The Lean proofs need [elan](https://github.com/leanprover/elan).
+Prerequisites: [Bun](https://bun.sh), Node.js 22.18 or later (the `scripts/*.ts` checks run TypeScript directly), [Rust](https://rustup.rs), [cargo-lambda](https://www.cargo-lambda.info), AWS credentials, and Cohere Embed v4 access through Amazon Bedrock. The Lean proofs need [elan](https://github.com/leanprover/elan).
 
 ```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y   # skip if you have Rust
+pip install cargo-lambda                                                  # or: brew install cargo-lambda/tap/cargo-lambda
 bun install
 bun install --cwd web
 cp .env.example .env
@@ -79,7 +81,7 @@ New keys get read, write and delete unless you pick otherwise, and keys made bef
 ## Verify changes
 
 ```bash
-bun run check   # oxlint, knip, prettier, tsc, vitest
+bun run check          # oxlint, knip, prettier, tsc, cargo fmt, clippy and test, vitest
 bun run web:build      # the CI build: placeholder API URL and PostHog key
 bun run bundle:check   # initial and total JS against scripts/bundle-budgets.json
 bun run perf:check     # boots the build in headless Chromium, renders against scripts/render-budgets.json

@@ -5,7 +5,6 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { mockClient } from "aws-sdk-client-mock";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,27 +15,11 @@ vi.hoisted(() => {
   process.env.MAX_IMAGE_UPLOAD_BYTES = "5242880";
   process.env.MAX_STORAGE_BYTES = "1073741824";
 });
-vi.mock("sst", () => ({
-  Resource: { Meta: { name: "table" }, Storage: { name: "storage" } },
-}));
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  extractUserId: vi.fn().mockReturnValue({ userId: "user-1", folder: "" }),
-  checkUsageLimit: vi.fn().mockResolvedValue({
-    allowed: true,
-    summary: { storageBytes: 0 },
-  }),
-  recordUsage: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock("@aws-sdk/s3-presigned-post", () => ({
-  createPresignedPost: vi.fn().mockResolvedValue({
-    url: "https://upload.example.com",
-    fields: { key: "raw/doc/file.pdf" },
-  }),
-}));
 
-import { handler } from "../functions/admin/upload";
 import { jsonApiEvent } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
+
+const handler = rustHandler("upload");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 // SHA-256 of "hello", in the hex the API takes and the base64 S3 checks.
@@ -49,12 +32,12 @@ describe("upload validation", () => {
     dynamoMock.on(GetCommand).resolves({});
     dynamoMock.on(TransactWriteCommand).resolves({});
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
-    vi.clearAllMocks();
+    stubLimits("checkUsageLimit", "recordUsage");
   });
 
   it("rejects uploads once the consistent account read reaches the storage cap", async () => {
     dynamoMock
-      .on(GetCommand, { Key: { pk: "ACCOUNT#user-1", sk: "PROFILE" } })
+      .on(GetCommand, { Key: { pk: "ACCOUNT#owner", sk: "PROFILE" } })
       .resolves({ Item: { storageBytes: 1024 * 1024 * 1024 } });
 
     const response = await handler(
@@ -62,7 +45,7 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(429);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("rejects unsupported content types before creating storage", async () => {
@@ -71,7 +54,7 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(400);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
     expect(
       dynamoMock
         .calls()
@@ -102,14 +85,11 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(200);
-    expect(createPresignedPost).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        Conditions: expect.arrayContaining([
-          ["content-length-range", 1, 52428800],
-        ]),
-      }),
-    );
+    expect(signedForm(response).policy.conditions).toContainEqual([
+      "content-length-range",
+      1,
+      52428800,
+    ]);
   });
 
   it("accepts images within the configured five MB limit", async () => {
@@ -118,14 +98,11 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(200);
-    expect(createPresignedPost).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        Conditions: expect.arrayContaining([
-          ["content-length-range", 1, 5242880],
-        ]),
-      }),
-    );
+    expect(signedForm(response).policy.conditions).toContainEqual([
+      "content-length-range",
+      1,
+      5242880,
+    ]);
   });
 
   it("reuses a completed document with the same filename and mime type", async () => {
@@ -173,6 +150,39 @@ describe("upload validation", () => {
     });
   });
 
+  it("takes over a name whose upload form expired unused, once a slow POST has landed too", async () => {
+    const uploadAgain = async (minutesAgo: number) => {
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (input.Key.sk.startsWith("DOCUMENT#")) {
+          return { Item: { documentId: "doc-existing" } };
+        }
+        if (input.Key.sk !== "META") return {};
+        return {
+          Item: {
+            pk: "DOC#doc-existing",
+            sk: "META",
+            userId: "owner",
+            sourceKey: "raw/doc-existing/file.pdf",
+            status: "UPLOADED",
+            updatedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+          },
+        };
+      });
+      return handler(
+        jsonApiEvent({ filename: "file.pdf", mimeType: "application/pdf" }),
+      );
+    };
+
+    expect((await uploadAgain(29)).statusCode).toBe(409);
+    const response = await uploadAgain(31);
+
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body!)).toMatchObject({
+      documentId: "doc-existing",
+      reused: true,
+    });
+  });
+
   it.each([
     "UPLOADED",
     "QUEUED",
@@ -199,8 +209,93 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(409);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
+
+  it.each([
+    ["a first upload", {}, "", 1],
+    ["a first upload whose form expired", {}, undefined, 16],
+    ["a first upload with other tags", { tags: ["Beta"] }, undefined, 1],
+    ["a first upload of other bytes", { contentSha256: SHA }, undefined, 1],
+    ["a replacement", { replacementToken: "token-1" }, "token-1", 1],
+    [
+      "a replacement that left this name",
+      { replacementToken: "token-1", dedupeKey: "other" },
+      undefined,
+      1,
+    ],
+  ])(
+    "signs the open form again for a retry of the same file: %s",
+    async (_name, stored, token, minutesAgo) => {
+      const sha = "a".repeat(64);
+      const issuedAt = Date.now() - minutesAgo * 60_000;
+      const isReplacement = "replacementToken" in stored;
+      const pending = {
+        replacementExpiresAt: new Date(issuedAt + 15 * 60_000).toISOString(),
+        pendingContentSha256: sha,
+        pendingTitle: "file.pdf",
+        pendingTags: ["Alpha"],
+        pendingAuthors: null,
+        pendingYear: 2020,
+      };
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (input.Key.sk.startsWith("DOCUMENT#")) {
+          return { Item: { documentId: "doc-existing" } };
+        }
+        if (input.Key.sk !== "META") return {};
+        return {
+          Item: {
+            pk: "DOC#doc-existing",
+            sk: "META",
+            userId: "owner",
+            sourceKey: "raw/doc-existing/file.pdf",
+            status: isReplacement ? "EMBEDDED" : "UPLOADED",
+            updatedAt: new Date(issuedAt).toISOString(),
+            title: isReplacement ? "Old title" : "file.pdf",
+            tags: ["Alpha"],
+            year: 2020,
+            contentSha256: isReplacement ? SHA : sha,
+            ...(isReplacement ? pending : {}),
+            ...stored,
+          },
+        };
+      });
+      // The pending form still holds the document, so a second reservation is refused.
+      dynamoMock
+        .on(TransactWriteCommand)
+        .rejects(cancelled(["ConditionalCheckFailed", "None", "None"]));
+
+      const response = await handler(
+        jsonApiEvent({
+          filename: "file.pdf",
+          mimeType: "application/pdf",
+          tags: ["Alpha "],
+          year: 2020,
+          contentSha256: sha,
+        }),
+      );
+
+      if (token === undefined) {
+        expect(response.statusCode).toBe(409);
+        return;
+      }
+      expect(response.statusCode).toBe(200);
+      // Clients delete a document they created when its upload fails, and this one is shared.
+      expect(JSON.parse(response.body!)).toMatchObject({
+        documentId: "doc-existing",
+        sourceKey: "raw/doc-existing/file.pdf",
+        reused: true,
+      });
+      const { fields, policy } = signedForm(response);
+      expect(fields["x-amz-meta-upload-token"] ?? "").toBe(token);
+      expect(fields["x-amz-checksum-algorithm"]).toBe("SHA256");
+      // It ends with the first form's window, which the processing cap counts.
+      const expiresAt = Date.parse(policy.expiration);
+      expect(expiresAt).toBeLessThanOrEqual(issuedAt + 15 * 60_000);
+      expect(expiresAt).toBeGreaterThan(issuedAt + 14.9 * 60_000);
+      expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+    },
+  );
 
   it("creates different documents for a different filename or mime type", async () => {
     const first = await handler(
@@ -250,10 +345,59 @@ describe("upload validation", () => {
         .TransactItems![0].Put!.Item!;
     // Existing mappings were keyed on this exact sanitized name.
     const expected = createHash("sha256")
-      .update("user-1\0my_report__1_.pdf\0application/pdf")
+      .update("owner\0my_report__1_.pdf\0application/pdf")
       .digest("hex");
     expect(mapping.sk).toBe(`DOCUMENT#${expected}`);
   });
+
+  it.each([
+    ["A/", "B/", 409],
+    ["A/", "A/sub/", 200],
+    ["", "B/", 200],
+  ])(
+    "answers a key for folder %o replacing a file on its way to %s with %i",
+    async (scope, movingTo, expected) => {
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (String(input.Key.sk).startsWith("DOCUMENT#")) {
+          return { Item: { documentId: "doc-1" } };
+        }
+        if (input.Key.pk !== "DOC#doc-1") return {};
+        return {
+          Item: {
+            pk: "DOC#doc-1",
+            sk: "META",
+            userId: "owner",
+            status: "EMBEDDED",
+            folder: "A/",
+            movingTo: movingTo,
+            sourceKey: "raw/doc-1/x.pdf",
+          },
+        };
+      });
+      const event = jsonApiEvent({
+        filename: "x.pdf",
+        mimeType: "application/pdf",
+        folder: "A",
+      });
+
+      const response = await handler({
+        ...event,
+        requestContext: {
+          ...event.requestContext,
+          authorizer: { lambda: { folder: scope, userId: "owner" } },
+        },
+      } as typeof event);
+
+      expect(response.statusCode).toBe(expected);
+      const [call] = dynamoMock.commandCalls(TransactWriteCommand);
+      const condition =
+        call?.args[0].input.TransactItems![0].Update!.ConditionExpression;
+      // A move recorded after the read is refused too, but only for a key limited to a folder.
+      expect(condition?.includes("begins_with(movingTo, :scope)")).toBe(
+        expected === 409 ? undefined : scope === "A/",
+      );
+    },
+  );
 
   it("keys a document in a folder by its full path, case and all", async () => {
     await handler(
@@ -268,7 +412,7 @@ describe("upload validation", () => {
       dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
         .TransactItems!;
     const expected = createHash("sha256")
-      .update("user-1\0Projects/acme/report.pdf\0application/pdf")
+      .update("owner\0Projects/acme/report.pdf\0application/pdf")
       .digest("hex");
     expect(mapping.Put!.Item!.sk).toBe(`DOCUMENT#${expected}`);
     expect(meta.Put!.Item!.folder).toBe("Projects/acme/");
@@ -308,7 +452,7 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(429);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("does not count abandoned upload forms or tag edits as processing", async () => {
@@ -357,6 +501,21 @@ describe("upload validation", () => {
     });
   });
 
+  it("stores the filename as the title when the given one is blank", async () => {
+    await handler(
+      jsonApiEvent({
+        filename: "paper.pdf",
+        mimeType: "application/pdf",
+        title: "  ",
+      }),
+    );
+
+    expect(
+      dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
+        .TransactItems![1].Put!.Item!.title,
+    ).toBe("paper.pdf");
+  });
+
   it("rejects title, tags and authors over the shared metadata budget", async () => {
     const response = await handler(
       jsonApiEvent({
@@ -368,7 +527,7 @@ describe("upload validation", () => {
 
     expect(response.statusCode).toBe(400);
     expect(JSON.parse(response.body!).error).toContain("1200 bytes");
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("counts a filename used as the title against the metadata budget", async () => {
@@ -381,7 +540,7 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(400);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("rejects a new document at the per-account document cap", async () => {
@@ -397,14 +556,14 @@ describe("upload validation", () => {
     );
 
     expect(response.statusCode).toBe(429);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("commits a new document with the account uploadSeq it counted under", async () => {
     dynamoMock
       .on(GetCommand)
       .callsFake((input) =>
-        input.Key?.pk === "ACCOUNT#user-1" ? { Item: { uploadSeq: 7 } } : {},
+        input.Key?.pk === "ACCOUNT#owner" ? { Item: { uploadSeq: 7 } } : {},
       );
 
     const response = await handler(
@@ -415,7 +574,7 @@ describe("upload validation", () => {
     const account =
       dynamoMock.commandCalls(TransactWriteCommand)[0].args[0].input
         .TransactItems![2].Update!;
-    expect(account.Key).toEqual({ pk: "ACCOUNT#user-1", sk: "PROFILE" });
+    expect(account.Key).toEqual({ pk: "ACCOUNT#owner", sk: "PROFILE" });
     expect(account.ConditionExpression).toBe(
       "attribute_not_exists(uploadSeq) OR uploadSeq = :seen",
     );
@@ -426,7 +585,7 @@ describe("upload validation", () => {
   });
 
   it("stores normalized tags and signs a form that expires with its in-flight window", async () => {
-    await handler(
+    const response = await handler(
       jsonApiEvent({
         filename: "paper.pdf",
         mimeType: "application/pdf",
@@ -439,7 +598,8 @@ describe("upload validation", () => {
         .TransactItems![1].Put!.Item!;
     // Edits store tags through the same normalization, so both keep one set.
     expect(meta.tags).toEqual(["Alpha", "Beta"]);
-    const expires = vi.mocked(createPresignedPost).mock.calls[0][1].Expires!;
+    const { policy } = signedForm(response);
+    const expires = (Date.parse(policy.expiration) - Date.now()) / 1000;
     // The caps stop counting an UPLOADED document 15 minutes after its updatedAt.
     expect(expires).toBeLessThan(900);
     expect(expires).toBeGreaterThan(890);
@@ -471,7 +631,7 @@ describe("upload validation", () => {
     dynamoMock
       .on(GetCommand)
       .callsFake((input) =>
-        input.Key?.pk === "ACCOUNT#user-1"
+        input.Key?.pk === "ACCOUNT#owner"
           ? { Item: { uploadSeq: 3, recentUploads: recentUploads } }
           : {},
       );
@@ -496,7 +656,7 @@ describe("upload validation", () => {
     dynamoMock
       .on(GetCommand)
       .callsFake((input) =>
-        input.Key?.pk === "ACCOUNT#user-1"
+        input.Key?.pk === "ACCOUNT#owner"
           ? { Item: { uploadSeq: 9, recentUploads: { "doc-8": Date.now() } } }
           : {},
       );
@@ -511,7 +671,7 @@ describe("upload validation", () => {
   it("records the commit and drops recent commits past the window", async () => {
     const nowMs = Date.now();
     dynamoMock.on(GetCommand).callsFake((input) =>
-      input.Key?.pk === "ACCOUNT#user-1"
+      input.Key?.pk === "ACCOUNT#owner"
         ? {
             Item: {
               uploadSeq: 3,
@@ -577,7 +737,7 @@ describe("upload validation", () => {
     expect(response.statusCode).toBe(429);
     expect(JSON.parse(response.body!).code).toBe("PROCESSING_LIMIT");
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(3);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("keeps the 409 when the same file is already being uploaded", async () => {
@@ -596,14 +756,14 @@ describe("upload validation", () => {
 
   it("refuses bytes another document already holds, under any name", async () => {
     dynamoMock
-      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .on(GetCommand, { Key: { pk: "USER#owner", sk: `CONTENT#${SHA}` } })
       .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
     dynamoMock
       .on(GetCommand, { Key: { pk: "DOC#doc-a", sk: "META" } })
       .resolves({
         Item: {
           pk: "DOC#doc-a",
-          userId: "user-1",
+          userId: "owner",
           status: "EMBEDDED",
           title: "Photo",
           folder: "Projects/acme/",
@@ -627,19 +787,19 @@ describe("upload validation", () => {
       folder: "Projects/acme/",
     });
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
-    expect(createPresignedPost).not.toHaveBeenCalled();
+    expect(signedForm(response)).toBeUndefined();
   });
 
   it("lets the bytes of an upload form that expired unused be uploaded again", async () => {
     dynamoMock
-      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .on(GetCommand, { Key: { pk: "USER#owner", sk: `CONTENT#${SHA}` } })
       .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
     dynamoMock
       .on(GetCommand, { Key: { pk: "DOC#doc-a", sk: "META" } })
       .resolves({
         Item: {
           pk: "DOC#doc-a",
-          userId: "user-1",
+          userId: "owner",
           status: "UPLOADED",
           updatedAt: "2026-01-01T00:00:00.000Z",
           contentSha256: SHA,
@@ -659,7 +819,7 @@ describe("upload validation", () => {
 
   it("takes over a claim whose document moved on, and has S3 verify the hash", async () => {
     dynamoMock
-      .on(GetCommand, { Key: { pk: "USER#user-1", sk: `CONTENT#${SHA}` } })
+      .on(GetCommand, { Key: { pk: "USER#owner", sk: `CONTENT#${SHA}` } })
       .resolves({ Item: { documentId: "doc-a", claimedAt: "2026-01-01" } });
     // doc-a was replaced with other bytes, and its replacement with these expired long ago.
     dynamoMock
@@ -667,7 +827,7 @@ describe("upload validation", () => {
       .resolves({
         Item: {
           pk: "DOC#doc-a",
-          userId: "user-1",
+          userId: "owner",
           status: "EMBEDDED",
           contentSha256: "b".repeat(64),
           pendingContentSha256: SHA,
@@ -689,22 +849,20 @@ describe("upload validation", () => {
         .TransactItems!;
     expect(items[1].Put!.Item!.contentSha256).toBe(SHA);
     expect(items[2].Put).toMatchObject({
-      Item: { pk: "USER#user-1", sk: `CONTENT#${SHA}` },
+      Item: { pk: "USER#owner", sk: `CONTENT#${SHA}` },
       ConditionExpression: "attribute_not_exists(pk) OR claimedAt = :seen",
       ExpressionAttributeValues: { ":seen": "2026-01-01" },
     });
-    expect(createPresignedPost).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        Conditions: expect.arrayContaining([
-          ["eq", "$x-amz-checksum-sha256", SHA_BASE64],
-        ]),
-        Fields: expect.objectContaining({
-          "x-amz-checksum-algorithm": "SHA256",
-          "x-amz-checksum-sha256": SHA_BASE64,
-        }),
-      }),
-    );
+    const { fields, policy } = signedForm(response);
+    expect(policy.conditions).toContainEqual([
+      "eq",
+      "$x-amz-checksum-sha256",
+      SHA_BASE64,
+    ]);
+    expect(fields).toMatchObject({
+      "x-amz-checksum-algorithm": "SHA256",
+      "x-amz-checksum-sha256": SHA_BASE64,
+    });
   });
 
   it("refuses a second upload of the same bytes that loses the claim", async () => {
@@ -731,4 +889,13 @@ function cancelled(codes: string[]): TransactionCanceledException {
     $metadata: {},
     CancellationReasons: codes.map((code) => ({ Code: code })),
   });
+}
+
+/** The upload form a response carries, with its signed policy decoded. */
+function signedForm(response: { body: string }): any {
+  const { uploadFields } = JSON.parse(response.body);
+  if (!uploadFields) return undefined;
+  const policy = Buffer.from(uploadFields.Policy, "base64").toString();
+
+  return { fields: uploadFields, policy: JSON.parse(policy) };
 }

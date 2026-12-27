@@ -1,5 +1,5 @@
 /-!
-`splitIntoChunks` in functions/chunk/index.ts slides a token window over the pages:
+`split_into_chunks` in functions/documents/chunk.rs slides a token window over the pages:
 it pushes each token, flushes a window once the buffer holds `maxTokens`, keeps the
 last `overlapTokens` as the next window's start, and flushes the remainder at the end.
 Pages after the first are joined by separator tokens that belong to the previous page.
@@ -409,7 +409,7 @@ theorem chunks_le_cap (maxT overlap maxChunks : Nat) (sepToks : List Nat) (decod
   · cases h
   · cases h; omega
 
-/-- The parse guard in functions/parse/index.ts: reject text longer than
+/-- The parse guard in functions/parse/mod.rs: reject text longer than
 maxChunks × maxTokens × 16 characters before chunking it. Its length counts every page,
 blank ones and whitespace included, which `hdensity` below must then cover. -/
 def parseGuardRejects (maxChunks maxT textLength : Nat) : Bool :=
@@ -433,14 +433,15 @@ theorem parseGuard_sound (maxT overlap maxChunks : Nat) (hlt : overlap < maxT) (
     _ ≤ 16 * ((windows maxT overlap sepToks pages).length * maxT) := Nat.mul_le_mul_left 16 hb
     _ = _ := by rw [Nat.mul_comm]
 
-/-- Source the model above stands for; tests/proofs.test.ts fails when any of it changes. -/
+/-- Source the model above stands for; the proof tests fail when any of it changes. -/
 def anchors : List (String × String) :=
-  [("functions/chunk/index.ts", "if (out.length > maxChunks) {"),
-   ("functions/chunk/index.ts", "const keepFrom = Math.max(0, buffer.length - overlapTokens);"),
-   ("functions/chunk/index.ts", "if (buffer.length >= maxTokens) flush();"),
-   ("functions/parse/index.ts", "const MAX_CHARS_PER_TOKEN = 16;"),
-   ("functions/parse/index.ts", "if (textLength > maxChunks * maxTokens * MAX_CHARS_PER_TOKEN) {"),
-   (".github/workflows/deploy.yml", "CHUNK_MAX_TOKENS: \"700\""),
-   (".github/workflows/deploy.yml", "CHUNK_OVERLAP_TOKENS: \"100\"")]
+  [(".github/workflows/deploy.yml", "CHUNK_MAX_TOKENS: \"700\""),
+   (".github/workflows/deploy.yml", "CHUNK_OVERLAP_TOKENS: \"100\""),
+   ("functions/documents/chunk.rs", "if chunks.len() > max_chunks {"),
+   ("functions/documents/chunk.rs", "let keep_from = buffer.len().saturating_sub(overlap_tokens);"),
+   ("functions/documents/chunk.rs", "if buffer.len() >= max_tokens {"),
+   ("functions/parse/mod.rs", "const MAX_CHARS_PER_TOKEN: i64 = 16;"),
+   ("functions/parse/mod.rs", "if text_length as i64 > max_chunks * max_tokens * MAX_CHARS_PER_TOKEN {"),
+   ("functions/chunk/mod.rs", "env_int(\"CHUNK_OVERLAP_TOKENS\", 100) as usize,")]
 
 end Proofs.Chunker

@@ -20,14 +20,10 @@ import { mockClient } from "aws-sdk-client-mock";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const usage = vi.hoisted(() => ({ checkUsageLimit: vi.fn() }));
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkUsageLimit: usage.checkUsageLimit,
-}));
-
-import { editDocument, handler as update } from "../functions/admin/update";
 import { apiEvent, jsonApiEvent } from "./helpers/events";
+import { callRust, limits, rustHandler, stubLimits } from "./helpers/rust";
+
+const update = rustHandler("admin-update");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -92,8 +88,7 @@ describe("PATCH /documents/{id}", () => {
     dynamoMock.reset();
     s3Mock.reset();
     vectorsMock.reset();
-    usage.checkUsageLimit.mockReset();
-    usage.checkUsageLimit.mockResolvedValue({ allowed: true });
+    stubLimits("checkUsageLimit");
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.pk?.startsWith("RATE#")) return {};
       return embeddedDocument();
@@ -294,9 +289,10 @@ describe("PATCH /documents/{id}", () => {
         previousStatus: "EMBEDDED",
         updatedAt: "2026-11-02T12:00:00.000Z",
         movingTo: "Projects/acme/",
-      }).Item as Parameters<typeof editDocument>[0];
+      }).Item;
 
-      const response = await editDocument(
+      const response = await callRust(
+        "editDocument",
         document,
         { folder: "Projects/acme/", tags: ["old"], title: null },
         "Projects/acme/",
@@ -331,9 +327,10 @@ describe("PATCH /documents/{id}", () => {
         mimeType: "application/pdf",
         dedupeKey: fromKey,
         movingTo: "Projects/acme/",
-      }).Item as Parameters<typeof editDocument>[0];
+      }).Item;
 
-      const response = await editDocument(
+      const response = await callRust(
+        "editDocument",
         document,
         { folder: "Projects/acme/", tags: ["old"], title: null },
         "Projects/acme/",
@@ -356,13 +353,15 @@ describe("PATCH /documents/{id}", () => {
 
   describe("after the edit lease expired", () => {
     it("leaves the vectors to the newer edit that took it over", async () => {
-      dynamoMock.on(GetCommand).resolves(
-        embeddedDocument({
-          filename: "a.pdf",
-          mimeType: "application/pdf",
-          status: "EMBEDDED",
-          updatedAt: "2026-11-02T12:00:00.000Z",
-        }),
+      dynamoMock.on(GetCommand).callsFake((input) =>
+        input.Key?.pk?.startsWith("RATE#")
+          ? {}
+          : embeddedDocument({
+              filename: "a.pdf",
+              mimeType: "application/pdf",
+              status: "EMBEDDED",
+              updatedAt: "2026-11-02T12:00:00.000Z",
+            }),
       );
       dynamoMock.on(TransactWriteCommand).rejects(
         new TransactionCanceledException({
@@ -441,19 +440,21 @@ describe("PATCH /documents/{id}", () => {
             ? rate.promise
             : embeddedDocument(),
         );
-      usage.checkUsageLimit.mockReturnValueOnce(usageCheck.promise);
+      limits.checkUsageLimit.mockReturnValueOnce(usageCheck.promise);
 
       const pending = update(patchEvent({ tags: ["research"] }));
 
-      expect(dynamoMock.commandCalls(GetCommand)).toHaveLength(1);
-      expect(usage.checkUsageLimit).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(dynamoMock.commandCalls(GetCommand)).toHaveLength(1);
+        expect(limits.checkUsageLimit).toHaveBeenCalledTimes(1);
+      });
       rate.resolve({});
       usageCheck.resolve({ allowed: true });
       expect((await pending).statusCode).toBe(200);
     });
 
     it("rate limits edits, even when the allowance is used up too", async () => {
-      usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+      limits.checkUsageLimit.mockResolvedValue({ allowed: false });
       dynamoMock.on(GetCommand).callsFake((input) => {
         if (input.Key?.pk?.startsWith("RATE#")) {
           return { Item: { tokens: 0, lastRefill: new Date().toISOString() } };
@@ -782,7 +783,7 @@ describe("PATCH /documents/{id}", () => {
             ...storedVector(),
             metadata: {
               ...storedVector().metadata,
-              sourceKey: `raw/doc-1/${"報".repeat(255)}.pdf`,
+              sourceKey: `raw/doc-1/${"報".repeat(255)}${"x".repeat(200)}.pdf`,
             },
           },
         ],
@@ -806,7 +807,8 @@ describe("PATCH /documents/{id}", () => {
         }),
       );
       expect(filterable).toBeLessThanOrEqual(2048);
-      expect(metadata.tags).toHaveLength(10);
+      // Ten tags would pass the cap, so the last one is dropped.
+      expect(metadata.tags).toHaveLength(9);
     });
   });
 
@@ -831,7 +833,7 @@ describe("PATCH /documents/{id}", () => {
     });
 
     it("refuses an account past its monthly allowance", async () => {
-      usage.checkUsageLimit.mockResolvedValue({ allowed: false });
+      limits.checkUsageLimit.mockResolvedValue({ allowed: false });
 
       const response = await update(patchEvent({ tags: ["research"] }));
 

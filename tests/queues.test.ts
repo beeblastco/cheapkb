@@ -11,18 +11,11 @@ import {
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: {
-    Meta: { name: "table" },
-    Storage: { name: "storage" },
-    Chunk: { url: "chunk-queue" },
-    Embed: { url: "embed-queue" },
-  },
-}));
-
-import { handler as embed } from "../functions/embed/index";
-import { handler as parse } from "../functions/parse/index";
 import { sqsEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const embed = rustHandler("embed");
+const parse = rustHandler("parse");
 
 const s3Mock = mockClient(S3Client);
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -132,8 +125,9 @@ describe("SQS partial failures", () => {
       }),
     );
     expect(logged).toHaveBeenCalledWith(
-      "[pipeline] EMBEDDING failed for doc-1:",
-      failure,
+      expect.stringMatching(
+        /EMBEDDING failed for doc-1: .*temporary DynamoDB failure/,
+      ),
     );
     logged.mockRestore();
   });

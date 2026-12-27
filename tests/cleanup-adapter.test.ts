@@ -18,8 +18,10 @@ import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { handler } from "../functions/s3/cleanup-adapter";
 import { s3Event } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("cleanup-adapter");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
@@ -32,7 +34,7 @@ describe("S3 cleanup adapter", () => {
     vectorsMock.reset();
   });
 
-  it("subtracts the storage the DELETING mark returns, once, for a direct S3 deletion", async () => {
+  it("refunds the storage and frees the name the DELETING mark returns, for a direct S3 deletion", async () => {
     const now = new Date().toISOString();
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.Key?.pk === "ACCOUNT#owner" && input.Key?.sk === "PROFILE") {
@@ -53,7 +55,7 @@ describe("S3 cleanup adapter", () => {
         };
       }
       if (input.Key?.pk === "ACCOUNT#owner") return {};
-      // A recount can move countedBytes between this read and the DELETING mark.
+      // A recount or a move can change the row between this read and the DELETING mark.
       return {
         Item: {
           countedBytes: 60,
@@ -68,9 +70,16 @@ describe("S3 cleanup adapter", () => {
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(TransactWriteCommand).resolves({});
     dynamoMock.on(DeleteCommand).resolves({});
-    dynamoMock
-      .on(UpdateCommand)
-      .resolves({ Attributes: { countedBytes: 100, status: "DELETING" } });
+    dynamoMock.on(UpdateCommand).resolves({
+      Attributes: {
+        countedBytes: 100,
+        dedupeKey: "dedupe-2",
+        pk: "DOC#doc-1",
+        sk: "META",
+        status: "DELETING",
+        userId: "owner",
+      },
+    });
     s3Mock.on(ListObjectVersionsCommand).resolves({});
     s3Mock
       .on(HeadObjectCommand)
@@ -85,6 +94,11 @@ describe("S3 cleanup adapter", () => {
       transaction?.[0].Update?.ExpressionAttributeValues?.[":nextBytes"],
     ).toBe(0);
     expect(transaction?.[1].Put?.Item?.sk).toBe("STORAGE#delete:doc-1");
+    expect(
+      dynamoMock
+        .commandCalls(DeleteCommand)
+        .map((call) => call.args[0].input.Key!.sk),
+    ).toEqual(["DOCUMENT#dedupe-2", "META"]);
   });
 
   it("skips a removal whose object was uploaded again", async () => {
@@ -130,6 +144,12 @@ describe("S3 cleanup adapter", () => {
 
     await handler(s3Event("raw/doc-1/file.pdf", 0));
 
+    expect(
+      dynamoMock.commandCalls(UpdateCommand)[0].args[0].input
+        .ConditionExpression,
+    ).toContain(
+      "attribute_not_exists(replacementToken) OR replacementExpiresAt < :t",
+    );
     expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });

@@ -5,14 +5,12 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-vi.mock("sst", () => ({
-  Resource: { Meta: { name: "table" } },
-}));
-
-import { handler } from "../functions/admin/ingest";
 import { jsonApiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+
+const handler = rustHandler("ingest");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const sqsMock = mockClient(SQSClient);

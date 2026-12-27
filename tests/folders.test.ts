@@ -15,6 +15,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
@@ -25,20 +26,22 @@ vi.hoisted(() => {
   process.env.ACCOUNTS_TABLE_NAME = "accounts";
   process.env.PIPELINE_QUEUE_URL = "https://sqs.example.com/pipeline";
 });
-const edits = vi.hoisted(() => ({ editDocument: vi.fn() }));
-vi.mock("../functions/utils", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../functions/utils")>()),
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 59 }),
-}));
-vi.mock("../functions/admin/update", () => edits);
 
-import { handler as folders } from "../functions/admin/folders";
-import { handler as move } from "../functions/move";
 import { apiEvent, sqsEvent } from "./helpers/events";
+import { rustHandler, stubLimits } from "./helpers/rust";
+
+const folders = rustHandler("admin-folders");
+const move = rustHandler("move");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
 const s3Mock = mockClient(S3Client);
 const sqsMock = mockClient(SQSClient);
+const SOURCES: Record<string, string> = {
+  "DOC#doc-1": "raw/doc-1/a.pdf",
+  "DOC#doc-2": "raw/doc-2/b.pdf",
+  "DOC#doc-3": "raw/doc-3/c.pdf",
+};
+const DOC_2 = { pk: "DOC#doc-2", sk: "META" };
 const { requestContext } = apiEvent();
 
 function patchFolder(body: unknown) {
@@ -64,6 +67,7 @@ describe("PATCH /folders", () => {
   beforeEach(() => {
     dynamoMock.reset();
     sqsMock.reset();
+    stubLimits("checkRateLimit");
     dynamoMock.on(GetCommand).resolves({});
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
@@ -163,6 +167,45 @@ describe("PATCH /folders", () => {
     );
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
+  });
+
+  it("counts a name once when the target holds it and two chosen files share it", async () => {
+    dynamoMock.on(GetCommand).callsFake((input) => ({
+      Item: input.Key.pk.startsWith("DOC#")
+        ? {
+            pk: input.Key.pk,
+            userId: "owner",
+            folder: "A/",
+            filename: "r.pdf",
+            mimeType: "application/pdf",
+          }
+        : { documentId: "doc-9" },
+    }));
+
+    const response = await folders(
+      patchFolder({ documentIds: ["doc-1", "doc-2"], to: "C" }),
+    );
+
+    expect(JSON.parse(response.body!)).toEqual({
+      code: "NAME_TAKEN",
+      error: '"C" already has a file named "r.pdf"',
+      names: ["r.pdf"],
+    });
+  });
+
+  it("answers 404 for a folder that does not exist, and creates nothing", async () => {
+    const response = await folders(patchFolder({ from: "Typo", to: "New" }));
+
+    expect(response.statusCode).toBe(404);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  it("answers 202 when a rename that already finished is sent again", async () => {
+    const response = await folders(
+      patchFolder({ from: "Old", to: "Projects/acme" }),
+    );
+
+    expect(response.statusCode).toBe(202);
   });
 
   it("moves a document only the account's recent uploads list yet", async () => {
@@ -355,7 +398,13 @@ describe("DELETE /folders", () => {
     s3Mock.reset();
     dynamoMock.on(GetCommand).resolves({});
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
-    dynamoMock.on(UpdateCommand).resolves({});
+    // Marking returns the row it replaced.
+    dynamoMock.on(UpdateCommand).callsFake((input) => ({
+      Attributes: {
+        pk: input.Key.pk,
+        sourceKey: SOURCES[input.Key.pk],
+      },
+    }));
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(BatchGetCommand).resolves({
       Responses: {
@@ -429,6 +478,52 @@ describe("DELETE /folders", () => {
     ).toEqual(["raw/doc-1/a.pdf", "raw/doc-2/b.pdf", "raw/doc-3/c.pdf"]);
   });
 
+  it("refunds the documents it marked in one write, but not one another delete marked first", async () => {
+    const account = {
+      pk: "ACCOUNT#owner",
+      sk: "PROFILE",
+      storageBytes: 5000,
+      storageCostUpdatedAt: new Date().toISOString(),
+    };
+    dynamoMock
+      .on(GetCommand, { TableName: "accounts" })
+      .resolves({ Item: account });
+    const bytes: Record<string, number> = { "doc-1": 1234, "doc-2": 50 };
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      const id = input.Key.pk.slice(4);
+      const status = id === "doc-3" ? "DELETING" : "EMBEDDED";
+      return {
+        Attributes: {
+          pk: input.Key.pk,
+          status: status,
+          countedBytes: bytes[id] ?? 700,
+          sourceKey: `raw/${id}/f`,
+        },
+      };
+    });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+
+    const response = await folders(
+      apiEvent({
+        queryStringParameters: { path: "Old" },
+        requestContext: {
+          ...requestContext,
+          http: { ...requestContext.http, method: "DELETE" },
+        },
+      }),
+    );
+
+    expect(response.statusCode).toBe(202);
+    const writes = dynamoMock.commandCalls(TransactWriteCommand);
+    expect(writes).toHaveLength(1);
+    const [storage, ...operations] = writes[0].args[0].input.TransactItems!;
+    expect(storage.Update!.ExpressionAttributeValues![":nextBytes"]).toBe(3716);
+    expect(operations.map((write) => write.Put!.Item!.sk)).toEqual([
+      "STORAGE#delete:doc-1",
+      "STORAGE#delete:doc-2",
+    ]);
+  });
+
   it("still deletes a finished document's missing file, so its delete marker starts the cleanup", async () => {
     s3Mock
       .on(HeadObjectCommand)
@@ -459,15 +554,19 @@ describe("move stage", () => {
     dynamoMock.reset();
     sqsMock.reset();
     dynamoMock.on(UpdateCommand).resolves({});
-    edits.editDocument.mockReset();
-    edits.editDocument.mockResolvedValue({ statusCode: 200 });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    dynamoMock.on(QueryCommand).resolves({ Items: [] });
   });
 
   it("moves the document to its message's target and ignores a message a newer move replaced", async () => {
-    dynamoMock.on(GetCommand).resolves({
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock.on(GetCommand, { Key: DOC_2 }).resolves({
       Item: {
-        pk: "DOC#doc-2",
+        ...DOC_2,
         userId: "owner",
+        filename: "b.md",
+        mimeType: "text/markdown",
+        status: "EMBEDDED",
         folder: "Projects/acme/notes/",
         movingTo: "Clients/acme/notes/",
       },
@@ -481,12 +580,16 @@ describe("move stage", () => {
     expect(stale.batchItemFailures).toEqual([]);
     expect(result.batchItemFailures).toEqual([]);
     // The move's own write clears movingTo only while it still names this target.
-    expect(edits.editDocument).toHaveBeenCalledTimes(1);
-    expect(edits.editDocument.mock.calls[0][1]).toMatchObject({
-      folder: "Clients/acme/notes/",
+    const transactions = dynamoMock.commandCalls(TransactWriteCommand);
+    expect(transactions).toHaveLength(1);
+    const { ConditionExpression, ExpressionAttributeValues, UpdateExpression } =
+      transactions[0].args[0].input.TransactItems![0].Update!;
+    expect(UpdateExpression).toContain("movingTo");
+    expect(ConditionExpression).toContain("movingTo = :movingTo");
+    expect(ExpressionAttributeValues).toMatchObject({
+      ":folder": "Clients/acme/notes/",
+      ":movingTo": "Clients/acme/notes/",
     });
-    expect(edits.editDocument.mock.calls[0][2]).toBe("Clients/acme/notes/");
-    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
   it("skips a document with no move left, and asks a busy one again later", async () => {
@@ -494,22 +597,93 @@ describe("move stage", () => {
       .on(GetCommand)
       .resolvesOnce({ Item: { pk: "DOC#doc-1", userId: "owner" } })
       .resolves({
-        Item: { pk: "DOC#doc-2", userId: "owner", movingTo: "B/" },
+        Item: {
+          pk: "DOC#doc-2",
+          userId: "owner",
+          filename: "b.md",
+          mimeType: "text/markdown",
+          status: "CHUNKING",
+          movingTo: "B/",
+        },
       });
-    edits.editDocument.mockResolvedValue({
-      statusCode: 409,
-      body: JSON.stringify({ error: "Cannot edit metadata" }),
-    });
 
     const done = await move(sqsEvent("m-1", moveMessage("doc-1", "B/")));
     const busy = await move(sqsEvent("m-2", moveMessage("doc-2", "B/")));
 
     expect(done.batchItemFailures).toEqual([]);
     expect(busy.batchItemFailures).toEqual([]);
-    expect(edits.editDocument).toHaveBeenCalledTimes(1);
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
     const retry = sqsMock.commandCalls(SendMessageCommand)[0].args[0].input;
-    expect(retry.DelaySeconds).toBe(900);
-    expect(JSON.parse(retry.MessageBody!).attempt).toBe(1);
+    expect(retry.DelaySeconds).toBe(5);
+    expect(JSON.parse(retry.MessageBody!).waitedSeconds).toBe(5);
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it("waits longer between tries up to a minute, and gives the move up after two hours", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        ...DOC_2,
+        userId: "owner",
+        filename: "b.md",
+        mimeType: "text/markdown",
+        status: "CHUNKING",
+        movingTo: "B/",
+      },
+    });
+
+    // The last one is from before waitedSeconds and starts its two hours again.
+    for (const progress of [
+      { waitedSeconds: 40 },
+      { waitedSeconds: 7140 },
+      { attempt: 7 },
+    ]) {
+      const message = {
+        ...JSON.parse(moveMessage("doc-2", "B/")),
+        ...progress,
+      };
+      await move(sqsEvent("m-1", JSON.stringify(message)));
+    }
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+    const last = {
+      ...JSON.parse(moveMessage("doc-2", "B/")),
+      waitedSeconds: 7200,
+    };
+    await move(sqsEvent("m-2", JSON.stringify(last)));
+
+    const retries = sqsMock
+      .commandCalls(SendMessageCommand)
+      .map((call) => call.args[0].input);
+    expect(
+      retries.map((retry) => [
+        retry.DelaySeconds,
+        JSON.parse(retry.MessageBody!).waitedSeconds,
+      ]),
+    ).toEqual([
+      [40, 80],
+      [60, 7200],
+      [5, 5],
+    ]);
+    const [cleared] = dynamoMock.commandCalls(UpdateCommand);
+    expect(cleared.args[0].input.UpdateExpression).toBe("REMOVE movingTo");
+  });
+
+  it("tries a move whose write failed again only after 15 minutes, since it rewrote every vector", async () => {
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock.on(GetCommand, { Key: DOC_2 }).resolves({
+      Item: {
+        ...DOC_2,
+        userId: "owner",
+        filename: "b.md",
+        mimeType: "text/markdown",
+        status: "EMBEDDED",
+        movingTo: "B/",
+      },
+    });
+    dynamoMock.on(TransactWriteCommand).rejects(new Error("Write failed"));
+
+    await move(sqsEvent("m-1", moveMessage("doc-2", "B/")));
+
+    const [retry] = sqsMock.commandCalls(SendMessageCommand);
+    expect(retry.args[0].input.DelaySeconds).toBe(900);
   });
 });
