@@ -258,6 +258,88 @@ describe("document read APIs", () => {
       );
     });
 
+    it.each([
+      ["a name in any case", { name: "REPORT 7" }, ["doc-1", "doc-4"]],
+      ["a tag", { tag: "work" }, ["doc-3", "doc-4"]],
+      ["an accent typed as one character", { name: "caf\u00e9" }, ["doc-2"]],
+      ["both", { name: "report 7", tag: "work" }, ["doc-4"]],
+      ["only part of a tag", { tag: "wor" }, []],
+    ])("finds documents by %s, past other pages", async (_name, query, ids) => {
+      const at = "2026-03-01T00:00:00.000Z";
+      dynamoMock
+        .on(QueryCommand)
+        .resolves({ Items: [{ sk: "FOLDER#empty/" }] });
+      dynamoMock
+        .on(QueryCommand, { IndexName: "GSI2" })
+        .callsFake(({ ExclusiveStartKey }) =>
+          ExclusiveStartKey
+            ? {
+                Items: [
+                  { ...row("doc-3", "", at), tags: ["work"] },
+                  {
+                    ...row("doc-4", "", at),
+                    title: "Report 7",
+                    tags: ["work"],
+                  },
+                ],
+              }
+            : {
+                Items: [
+                  { ...row("doc-1", "", at), filename: "report 7.pdf" },
+                  { ...row("doc-2", "", at), filename: "Cafe\u0301.pdf" },
+                ],
+                LastEvaluatedKey: { pk: "DOC#doc-2" },
+              },
+        );
+
+      const all = await listDocuments(
+        apiEvent({ queryStringParameters: query }),
+      );
+      const paged = await listDocuments(
+        apiEvent({ queryStringParameters: { ...query, limit: "10" } }),
+      );
+
+      for (const response of [all, paged]) {
+        expect(
+          JSON.parse(response.body!).documents.map(
+            (doc: Document) => doc.documentId,
+          ),
+        ).toEqual(ids);
+      }
+      expect(JSON.parse(all.body!).folders).toEqual([]);
+    });
+
+    it("finds by name only what a folder key may see", async () => {
+      const at = "2026-03-01T00:00:00.000Z";
+      const named = (id: string, folder: string): Record<string, unknown> => ({
+        ...row(id, folder, at),
+        filename: "report.pdf",
+      });
+      dynamoMock.on(QueryCommand).resolves({ Items: [] });
+      dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
+        Items: [
+          named("doc-1", "team/"),
+          named("doc-2", "team/"),
+          named("doc-3", "private/"),
+        ],
+      });
+      dynamoMock.on(BatchGetCommand).resolves({
+        Responses: {
+          meta: [named("doc-1", "team/"), named("doc-2", "private/")],
+        },
+      });
+
+      const response = await listDocuments(
+        folderKeyEvent("team/", { folder: "team/", name: "report" }),
+      );
+
+      expect(
+        JSON.parse(response.body!).documents.map(
+          (doc: Document) => doc.documentId,
+        ),
+      ).toEqual(["doc-1"]);
+    });
+
     it("ends with no cursor on a short page", async () => {
       dynamoMock.on(QueryCommand).resolves({
         Items: [row("doc-1", "", "2026-03-01T00:00:00.000Z")],
@@ -284,6 +366,7 @@ describe("document read APIs", () => {
         },
       ],
       [{ since: "yesterday" }],
+      [{ since: "2026-03-01", name: "report" }],
     ])("refuses %o", async (query) => {
       const response = await listDocuments(
         apiEvent({ queryStringParameters: query }),

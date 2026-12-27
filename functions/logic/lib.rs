@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 /// A DynamoDB row or JSON object. A missing key is JavaScript's undefined.
 pub type Row = Map<String, Value>;
 
-pub use batching::pack_embedding_batches;
+pub use batching::{pack_embedding_batches, pack_send_batches};
 pub use billing::{Storage, current_cycle, next_storage, storage_cost_nano_usd};
 pub use folders::{is_owned_in_scope, parse_folder};
 pub use lifecycle::{is_document_in_flight, skew_tolerant_now};

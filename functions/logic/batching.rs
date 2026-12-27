@@ -2,6 +2,9 @@ use std::ops::Range;
 
 const MAX_COHERE_ITEMS: usize = 96;
 const MAX_COHERE_REQUEST_BYTES: usize = 19 * 1024 * 1024;
+// SQS takes 256 KB in one message or one batch of messages; this leaves room for its fields.
+const MAX_QUEUE_BYTES: usize = 240 * 1024;
+const MAX_SEND_ITEMS: usize = 10;
 
 /// Groups (owner, JSON bytes) items into Cohere requests by owner, item count and request size.
 /// A request's size is its empty body plus each input and the comma between inputs.
@@ -21,6 +24,18 @@ pub fn pack_embedding_batches(
     packed
         .then_some(batches)
         .ok_or_else(|| "One Cohere embedding input exceeds the request limit".to_string())
+}
+
+/// Groups messages by their bytes into SQS batches of at most 10.
+pub fn pack_send_batches(items: &[usize]) -> Result<Vec<Range<usize>>, String> {
+    let items: Vec<((), usize)> = items.iter().map(|bytes| ((), *bytes)).collect();
+    let mut batches = Vec::new();
+
+    pack(&items, 0, MAX_SEND_ITEMS, MAX_QUEUE_BYTES, |batch| {
+        batches.push(batch);
+    })
+    .then_some(batches)
+    .ok_or_else(|| "One queue message exceeds the SQS limit".to_string())
 }
 
 /// Emits each request in order. False means one input alone is too large.

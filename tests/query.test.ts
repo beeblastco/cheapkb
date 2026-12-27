@@ -104,6 +104,63 @@ describe("query handler usage", () => {
     );
   });
 
+  it.each([
+    ["the profile", ["us."], 200, ["us.", ""]],
+    ["both limits", ["us.", ""], 503, ["us.", "", "us."]],
+  ])(
+    "answers from the region's own limit when Bedrock refuses %s",
+    async (_name, refused, status, asked) => {
+      const model = "cohere.embed-v4:0";
+      const answer = bedrockEmbeddings([[0.1, 0.2, 0.3]], 11);
+      bedrockMock.send.callsFake(async (command) => {
+        if (
+          refused.some((prefix) => command.input.modelId === prefix + model)
+        ) {
+          throw Object.assign(new Error("Too many requests"), {
+            name: "ThrottlingException",
+            $metadata: { httpStatusCode: 429 },
+          });
+        }
+        return answer(command);
+      });
+
+      const response = await queryHandler(
+        jsonApiEvent({ query: `lanterns ${status}` }),
+      );
+
+      expect(response.statusCode).toBe(status);
+      expect(
+        bedrockMock
+          .commandCalls(InvokeModelCommand)
+          .map((call) => call.args[0].input.modelId),
+      ).toEqual(asked.map((prefix) => prefix + model));
+      // Vectors are stored under the profile's name, whichever limit the query used.
+      expect(
+        vectorsMock
+          .commandCalls(QueryVectorsCommand)
+          .map((call) => JSON.stringify(call.args[0].input.filter)),
+      ).toEqual(status === 200 ? [expect.stringContaining(`us.${model}`)] : []);
+    },
+  );
+
+  it("asks once more, and only the profile, when Bedrock fails without refusing", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(
+      Object.assign(new Error("Internal"), {
+        name: "InternalServerException",
+        $metadata: { httpStatusCode: 500 },
+      }),
+    );
+
+    const response = await queryHandler(jsonApiEvent({ query: "harbour" }));
+
+    expect(response.statusCode).toBe(500);
+    expect(
+      bedrockMock
+        .commandCalls(InvokeModelCommand)
+        .map((call) => call.args[0].input.modelId),
+    ).toEqual(["us.cohere.embed-v4:0", "us.cohere.embed-v4:0"]);
+  });
+
   it("accepts an image query and uses Cohere search retrieval", async () => {
     const image = `data:image/png;base64,${Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
