@@ -26,7 +26,7 @@
 
 1. The web app asks the API to create an upload. The handler checks the rate limit, the account allowance, the document, processing and storage caps, the file type and metadata, whether the file is already being uploaded, and whether another document already holds the same bytes.
 2. The upload handler returns a short-lived form that lets the browser send the file directly to the content bucket. The form caps the file size.
-3. After S3 accepts the object, the ingest adapter confirms the upload, records its size, and places it on the pipeline queue.
+3. After S3 accepts the object, the ingest adapter confirms the upload, records its size, and places it on the pipeline queue. S3 takes about a second to notify the adapter, so for a first upload the web app calls `POST /ingest`, and the MCP server does the same itself, to hand the adapter an early copy of that event. S3's own event stays the safety net: both copies carry the stored version's id, which keys every charge, so the adapter works once whichever comes first, and an early start that fails changes nothing but the wait. A replacement always waits for S3's event.
 4. The pipeline parses documents or validates images, prepares searchable items, and asks Cohere Embed v4 for embeddings.
 5. The vectors are written to S3 Vectors and the document status changes to completed. The web app can show progress or a retryable failure throughout the flow.
 

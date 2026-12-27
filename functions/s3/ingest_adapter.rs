@@ -238,6 +238,9 @@ async fn finalize_replacement(upload: &Upload<'_>, document: &Row) -> Result<boo
 /// Validates one uploaded object and dispatches its document.
 async fn ingest(document_id: &str, key: &str, object: &Value) -> Result<()> {
     let version_id = object["versionId"].as_str().map(str::to_owned);
+    // The early copy start_ingest sends has no sequencer, so both copies charge under the version.
+    let written = version_id.as_deref().or(object["sequencer"].as_str());
+    let event_id = format!("{document_id}:{}", written.unwrap_or("undefined"));
     let document = get_document(document_id, &env("TABLE_NAME"), true).await?;
     let Some(document) = document.filter(|document| text(document, "status") != "DELETING") else {
         // The upload landed after or during its document's delete.
@@ -248,10 +251,7 @@ async fn ingest(document_id: &str, key: &str, object: &Value) -> Result<()> {
     let now_ms = now_ms();
     let upload = Upload {
         document_id,
-        event_id: format!(
-            "{document_id}:{}",
-            object["sequencer"].as_str().unwrap_or("undefined")
-        ),
+        event_id,
         key,
         late: !is_document_in_flight(&document, now_ms + INVOCATION_MS),
         now_ms,

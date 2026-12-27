@@ -71,6 +71,25 @@ describe("S3 ingest adapter", () => {
     );
   });
 
+  it("charges the early copy and S3's own event under one id", async () => {
+    stubLimits("checkUsageLimit", "recordUsage");
+    dynamoMock.on(GetCommand).resolves({
+      Item: { status: "UPLOADED", mimeType: "text/plain", userId: "user-1" },
+    });
+    const object = { key: "raw/doc-1/sample.txt", size: 20, versionId: "v1" };
+
+    await handler({ Records: [{ s3: { object: object } }] });
+    await handler({
+      Records: [{ s3: { object: { ...object, sequencer: "0055AED6" } } }],
+    });
+
+    // The id guards the charge, so one of them failing halfway cannot bill the file twice.
+    expect(limits.recordUsage.mock.calls).toEqual([
+      ["user-1", "ingest", 1, "doc-1:v1"],
+      ["user-1", "ingest", 1, "doc-1:v1"],
+    ]);
+  });
+
   it("rejects images over the configured five MB limit", async () => {
     dynamoMock.on(GetCommand).resolves({
       Item: { status: "UPLOADED", mimeType: "image/png", userId: "user-1" },

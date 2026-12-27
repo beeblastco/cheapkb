@@ -68,8 +68,8 @@ paths:
   /ingest:
     post:
       operationId: ingestDocument
-      summary: Report a document's ingest status
-      description: Processing starts when S3 accepts the upload. This call only reports the current status.
+      summary: Report a document's ingest status and start a landed upload early
+      description: Processing starts about a second after S3 accepts the upload. Calling this once the upload form has succeeded starts a first upload right away; the status returned is the one before that. The call is optional and safe to repeat.
       tags: [documents]
       responses:
         "200":

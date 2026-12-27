@@ -2,6 +2,7 @@ import {
   BedrockRuntimeClient,
   InvokeModelCommand,
 } from "@aws-sdk/client-bedrock-runtime";
+import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   QueryVectorsCommand,
@@ -30,6 +31,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   process.env.ACCOUNTS_TABLE_NAME = "accounts";
   process.env.EMBEDDING_DIMENSION = "3";
+  process.env.INGEST_ADAPTER_NAME = "ingest-adapter";
   process.env.RATE_LIMITS_TABLE_NAME = "rate-limits";
   process.env.STORAGE_BUCKET_NAME = "storage";
   process.env.TABLE_NAME = "meta";
@@ -44,6 +46,7 @@ const mcp = rustHandler("mcp");
 const mcpKey = rustHandler("mcp-key");
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
+const lambdaMock = mockClient(LambdaClient);
 const s3Mock = mockClient(S3Client);
 const bedrockMock = mockClient(BedrockRuntimeClient);
 const vectorsMock = mockClient(S3VectorsClient);
@@ -57,6 +60,7 @@ const POST_CONTEXT = {
 describe("MCP", () => {
   beforeEach(() => {
     dynamoMock.reset();
+    lambdaMock.reset();
     s3Mock.reset();
     vi.unstubAllGlobals();
     stubLimits("checkRateLimit", "checkUsageLimit", "recordUsage");
@@ -163,10 +167,15 @@ describe("MCP", () => {
     const apiKey = await trustDefaultKey();
     dynamoMock.on(QueryCommand).resolves({ Items: [] });
     dynamoMock.on(TransactWriteCommand).resolves({});
-    const storage = vi
-      .fn()
-      .mockResolvedValue(new Response(null, { status: 204 }));
+    const storage = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 204,
+        headers: { "x-amz-version-id": "v1" },
+      }),
+    );
     vi.stubGlobal("fetch", storage);
+    // The file is stored by then, so a failed early start must not fail the call.
+    lambdaMock.on(InvokeCommand).rejects(new Error("throttled"));
     const client = await connect(apiKey, "2026-07-28");
 
     const { tools } = await client.listTools();
@@ -230,6 +239,12 @@ describe("MCP", () => {
     expect(url).toBe("https://storage.s3.us-east-1.amazonaws.com/");
     const form = await new Request(url, init).formData();
     expect(await (form.get("file") as Blob).text()).toBe("# Notes");
+    const { Payload } = lambdaMock.commandCalls(InvokeCommand)[0].args[0].input;
+    expect(JSON.parse(String(Payload)).Records[0].s3.object).toEqual({
+      key: form.get("key"),
+      size: 7,
+      versionId: "v1",
+    });
   });
 
   it("names the document to delete when the file cannot be sent to storage", async () => {
