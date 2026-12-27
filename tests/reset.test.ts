@@ -1,5 +1,6 @@
 import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
+  BatchGetCommand,
   BatchWriteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -59,15 +60,17 @@ describe("DELETE /account/data", () => {
     dynamoMock.on(TransactWriteCommand).resolves({});
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [
-        {
-          pk: "DOC#a",
-          sk: "META",
-          countedBytes: 100,
-          sourceKey: "raw/a/a.pdf",
-        },
-        { pk: "DOC#b", sk: "META", countedBytes: 50, sourceKey: "raw/b/b.md" },
-      ],
+      Items: [{ pk: "DOC#a" }, { pk: "DOC#b" }],
+    });
+    dynamoMock.on(BatchGetCommand).callsFake((input) => {
+      const rows = [
+        { pk: "DOC#a", userId: "owner", sourceKey: "raw/a/a.pdf" },
+        { pk: "DOC#b", userId: "owner", sourceKey: "raw/b/b.md" },
+      ];
+      const asked = input.RequestItems.meta.Keys.map((key: any) => key.pk);
+      return {
+        Responses: { meta: rows.filter((row) => asked.includes(row.pk)) },
+      };
     });
     dynamoMock
       .on(QueryCommand, { TableName: "tags" })
@@ -83,6 +86,7 @@ describe("DELETE /account/data", () => {
     const now = new Date().toISOString();
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.TableName === "rate-limits") return {};
+      if (input.ProjectionExpression === "recentUploads") return {};
       reads += 1;
       return {
         Item: {
@@ -194,6 +198,23 @@ describe("DELETE /account/data", () => {
     ).toEqual(["TAG#research", "FOLDER#Projects/"]);
   });
 
+  it("deletes a document uploaded moments ago, which the index does not list yet", async () => {
+    dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({ Items: [] });
+    dynamoMock
+      .on(GetCommand, {
+        TableName: "accounts",
+        ProjectionExpression: "recentUploads",
+      })
+      .resolves({ Item: { recentUploads: { a: Date.now(), b: Date.now() } } });
+
+    const response = await handler(apiEvent());
+
+    expect(JSON.parse(response.body).deletingDocuments).toBe(2);
+    expect(
+      s3Mock.commandCalls(DeleteObjectCommand).map((c) => c.args[0].input.Key),
+    ).toEqual(["raw/a/a.pdf", "raw/b/b.md"]);
+  });
+
   it("backs off before resending throttled tag deletes", async () => {
     const unprocessed = {
       tags: [
@@ -219,14 +240,7 @@ describe("DELETE /account/data", () => {
       Attributes: { pk: "DOC#a", status: "DELETING", countedBytes: 400 },
     });
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [
-        {
-          pk: "DOC#a",
-          sk: "META",
-          countedBytes: 400,
-          sourceKey: "raw/a/a.pdf",
-        },
-      ],
+      Items: [{ pk: "DOC#a" }],
     });
 
     await handler(apiEvent());
