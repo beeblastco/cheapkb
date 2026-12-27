@@ -1009,6 +1009,90 @@ describe("multimodal pipeline", () => {
     },
   );
 
+  it("embeds a message of many chunks in one request, and sends it again whole", async () => {
+    const chunks = ["chunk_doc-1_0", "chunk_doc-1_1"].map((id) =>
+      JSON.parse(embedMessage("doc-1", id)),
+    );
+    const body = JSON.stringify({
+      stage: "embed",
+      documentId: "doc-1",
+      chunks: chunks,
+    });
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    vectorsMock.on(PutVectorsCommand).resolves({});
+    sqsMock.on(SendMessageBatchCommand).resolves({
+      Successful: [{ Id: "0", MessageId: "new-a", MD5OfMessageBody: "" }],
+    });
+
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    const refused = await embed(sqsEvent("embed-a", body));
+    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+    const resent = sent.args[0].input.Entries!.map(
+      (entry) => entry.MessageBody!,
+    );
+    bedrockMock.reset();
+    bedrockMock.send.callsFake(
+      bedrockEmbeddings(
+        [
+          [0.1, 0.2, 0.3],
+          [0.4, 0.5, 0.6],
+        ],
+        2,
+      ),
+    );
+    const embedded = await embed(sqsEvent("new-a", resent[0]));
+
+    expect(resent.map((message) => JSON.parse(message))).toEqual([
+      { ...JSON.parse(body), throttles: 1 },
+    ]);
+    expect([refused, embedded].map((r) => r.batchItemFailures)).toEqual([
+      [],
+      [],
+    ]);
+    expect(bedrockMock.send.callCount).toBe(1);
+    expect(
+      vectorsMock
+        .commandCalls(PutVectorsCommand)
+        .flatMap((call) => call.args[0].input.vectors?.map((v) => v.key)),
+    ).toEqual(["chunk_doc-1_0", "chunk_doc-1_1"]);
+  });
+
+  it("leaves a message to SQS when one of its claims is another delivery's", async () => {
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      if (
+        input.UpdateExpression === "REMOVE embedClaimedAt" &&
+        input.Key.sk === "CHUNK#chunk_doc-1_1"
+      ) {
+        throw new ConditionalCheckFailedException({
+          message: "The conditional request failed",
+          $metadata: { httpStatusCode: 400 },
+        });
+      }
+      return {};
+    });
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+
+    const result = await embed(
+      sqsEvent(
+        "embed-a",
+        JSON.stringify({
+          stage: "embed",
+          documentId: "doc-1",
+          chunks: ["chunk_doc-1_0", "chunk_doc-1_1"].map((id) =>
+            JSON.parse(embedMessage("doc-1", id)),
+          ),
+        }),
+      ),
+    );
+
+    // Sent now, the message would drop the chunk it finds claimed.
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "embed-a" }]);
+    expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(0);
+  });
+
   it.each([
     ["InternalServerException", 500],
     ["ModelTimeoutException", 408],
