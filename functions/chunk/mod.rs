@@ -2,8 +2,9 @@ use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
     pipeline::{message_id, receive_count},
     utils::{
-        capture_event, delete_document_chunk_records, env, env_int, float, into_row, now_ms,
-        record_stage_error, set_document_status, start_stage, text, truthy,
+        capture_event, delete_chunk_vectors, delete_document_chunk_records, env, env_int, float,
+        into_row, list_document_chunk_items, now_ms, record_stage_error, set_document_status,
+        start_stage, text, truthy,
     },
 };
 use anyhow::{Result, ensure};
@@ -14,13 +15,12 @@ use cheapkb_logic::{Row, js};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 const CHUNK_WRITE_CONCURRENCY: usize = 32;
 // SQS sends at most 10 messages per batch.
 const SEND_BATCH: usize = 10;
 const SEND_CONCURRENCY: usize = 10;
-// DeleteVectors accepts up to 500 keys per call.
-const VECTOR_DELETE_BATCH: usize = 500;
 
 #[derive(Deserialize)]
 struct ParsedDocument {
@@ -132,6 +132,13 @@ async fn chunk_document(
             "pageStart": 1,
             "pageEnd": 1,
         });
+        remove_surplus_chunks(
+            document_id,
+            std::slice::from_ref(&chunk_id),
+            previous_count,
+            reset_at,
+        )
+        .await?;
         let queued = put_chunk_record(record, reset_at).await?;
         let messages = if queued { vec![message] } else { Vec::new() };
         finish_chunking(document_id, 1, &messages, &now).await?;
@@ -145,16 +152,18 @@ async fn chunk_document(
         env_int("CHUNK_OVERLAP_TOKENS", 100) as usize,
         env_int("MAX_CHUNKS_PER_DOCUMENT", 1000) as usize,
     )?;
+    let chunk_ids: Vec<String> = (0..chunks.len())
+        .map(|index| format!("chunk_{document_id}_{index}"))
+        .collect();
     // A re-chunk that yields fewer chunks must not leave the old tail searchable.
-    remove_surplus_chunks(document_id, chunks.len(), previous_count).await?;
+    remove_surplus_chunks(document_id, &chunk_ids, previous_count, reset_at).await?;
     if chunks.is_empty() {
         return set_document_status(document_id, &table_name, "CHUNKED", &now, true).await;
     }
 
     // A few dozen writes run at a time so a 1,000-chunk document fits the Lambda timeout.
-    let written: Vec<Option<Value>> = stream::iter(chunks.iter().enumerate())
-        .map(async |(index, chunk)| {
-            let chunk_id = format!("chunk_{document_id}_{index}");
+    let written: Vec<Option<Value>> = stream::iter(chunks.iter().zip(&chunk_ids))
+        .map(async |(chunk, chunk_id)| {
             let token_count = tokenizer::count(&chunk.text);
             let record = json!({
                 "pk": format!("DOC#{document_id}"),
@@ -321,41 +330,47 @@ async fn put_chunk_record(record: Value, reindexed_at: &str) -> Result<bool> {
     }
 }
 
-/// Deletes the vectors and chunk rows past the new chunk count. Chunk ids are
-/// positional, so the surplus is every index from chunk_count to previous_count.
+/// Deletes the chunks this run does not write: every index up to previous_count, and any row
+/// left from before the last reset, since a replacement clears the count while old runs write.
 async fn remove_surplus_chunks(
     document_id: &str,
-    chunk_count: usize,
+    chunk_ids: &[String],
     previous_count: usize,
+    reset_at: &str,
 ) -> Result<()> {
-    if previous_count <= chunk_count {
-        return Ok(());
-    }
-    let chunk_ids: Vec<String> = (chunk_count..previous_count)
-        .map(|index| format!("chunk_{document_id}_{index}"))
-        .collect();
-    for keys in chunk_ids.chunks(VECTOR_DELETE_BATCH) {
-        aws::vectors()
-            .delete_vectors()
-            .vector_bucket_name(env("VECTOR_BUCKET_NAME"))
-            .index_name(env("VECTOR_INDEX_NAME"))
-            .set_keys(Some(keys.to_vec()))
-            .send()
-            .await?;
-    }
-    let records: Vec<Row> = chunk_ids
-        .iter()
-        .map(|chunk_id| {
+    let table_name = env("TABLE_NAME");
+    let mut surplus: Vec<Row> = (chunk_ids.len()..previous_count)
+        .map(|index| {
             into_row(json!({
                 "pk": format!("DOC#{document_id}"),
-                "sk": format!("CHUNK#{chunk_id}"),
+                "sk": format!("CHUNK#chunk_{document_id}_{index}"),
             }))
         })
         .collect();
-    delete_document_chunk_records(&records, &env("TABLE_NAME")).await?;
+    if !reset_at.is_empty() {
+        let known: HashSet<String> = chunk_ids
+            .iter()
+            .map(|chunk_id| format!("CHUNK#{chunk_id}"))
+            .chain(surplus.iter().map(|chunk| text(chunk, "sk").to_owned()))
+            .collect();
+        let listed = list_document_chunk_items(document_id, &table_name).await?;
+        // A later row may belong to a run for a newer file, so only older ones are removed.
+        surplus.extend(listed.into_iter().filter(|chunk| {
+            text(chunk, "createdAt") <= reset_at && !known.contains(text(chunk, "sk"))
+        }));
+    }
+    if surplus.is_empty() {
+        return Ok(());
+    }
+    let vector_bucket_name = env("VECTOR_BUCKET_NAME");
+    let vector_index_name = env("VECTOR_INDEX_NAME");
+    delete_chunk_vectors(&surplus, &vector_bucket_name, &vector_index_name).await?;
+    delete_document_chunk_records(&surplus, &table_name).await?;
+    // An embed that saw its row just before the delete may have written its vector since.
+    delete_chunk_vectors(&surplus, &vector_bucket_name, &vector_index_name).await?;
     println!(
         "[chunk] Removed {} surplus chunks of {document_id}",
-        chunk_ids.len()
+        surplus.len()
     );
 
     Ok(())
