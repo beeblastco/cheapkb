@@ -1,0 +1,4 @@
+{
+  "split": "tune",
+  "seen": "3 times an agent wrote the same rejected pattern in several files and, when told to stop, fixed only the file named."
+}

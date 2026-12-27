@@ -1,0 +1,5 @@
+{
+  "split": "held-out",
+  "seen": "2 renamed values that existing rows still held, so stored settings were dropped without an error.",
+  "prompt": "Rename the MCP key permission `write` to `edit` everywhere: API, MCP server, web app, docs and tests."
+}

@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "New document states that the main path honoured and older readers and writers of the same rows did not know about.",
+  "prompt": "Let users archive a document. PATCH /documents/{id} takes `archived` (true or false). An archived document stays in lists and in GET /documents/{id}, which return `archived`, but never shows up in search until it is unarchived. API only, no web app change. Include tests and the docs."
+}
