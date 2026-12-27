@@ -1267,8 +1267,11 @@ describe("frontend", () => {
         await import("../web/node_modules/react-dom/client.js");
       const { TagPicker } = await import("../web/src/components/TagPicker");
       let selected: string[] = [];
+      let select: (next: string[]) => void = () => {};
+      let tags = [{ color: "blue", name: "Invoice" }];
       function Picker() {
         const [value, setValue] = useState(["gone", "invoice"]);
+        select = setValue;
         selected = value;
         return createElement(TagPicker, {
           colorOf: () => "gray",
@@ -1276,7 +1279,7 @@ describe("frontend", () => {
           onCreate: async (name: string) => ({ color: "gray", name: name }),
           onDeleteTag: async () => {},
           onRecolor: async () => {},
-          tags: [{ color: "blue", name: "Invoice" }],
+          tags: tags,
           value: value,
         });
       }
@@ -1303,6 +1306,34 @@ describe("frontend", () => {
         expect(selected).toEqual(["gone"]);
         await act(async () => options()[1].click());
         expect(selected).toEqual([]);
+
+        // Reopened over a long list, a selected tag leads it, highlighted, and
+        // ArrowUp past the field reaches the last tag.
+        tags = Array.from({ length: 40 }, (_, index) => ({
+          color: "blue",
+          name: `tag ${index + 10}`,
+        }));
+        const trigger = (): HTMLElement | null =>
+          document.querySelector("main [data-slot=button]");
+        const highlighted = (): string | null | undefined =>
+          document.querySelector("[role=option][data-highlighted]")
+            ?.textContent;
+        await act(async () => trigger()?.click());
+        await act(async () => select(["tag 45"]));
+        await act(async () => trigger()?.click());
+        expect(options()[0].textContent).toBe("tag 45");
+        expect(highlighted()).toBe("tag 45");
+        for (const _ of ["the field", "the last tag"]) {
+          await act(async () =>
+            document.querySelector("input[role=combobox]")?.dispatchEvent(
+              new window.KeyboardEvent("keydown", {
+                bubbles: true,
+                key: "ArrowUp",
+              }),
+            ),
+          );
+        }
+        expect(highlighted()).toBe("tag 49");
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
