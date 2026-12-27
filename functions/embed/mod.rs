@@ -13,6 +13,7 @@ use aws_sdk_bedrockruntime::{error::SdkError, operation::invoke_model::InvokeMod
 use aws_sdk_dynamodb::types::{ReturnValuesOnConditionCheckFailure, TransactWriteItem, Update};
 use aws_sdk_s3vectors::types::{PutInputVector, VectorData};
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
+use aws_smithy_types::retry::RetryConfig;
 use base64::{prelude::BASE64_STANDARD, write::EncoderStringWriter};
 use cheapkb_documents::{ContentError, tokenizer};
 use cheapkb_logic::{
@@ -41,6 +42,8 @@ const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
 // A transaction holds up to 100 items: the chunk rows plus their META row.
 const MAX_TRANSACT_CHUNKS: usize = 99;
 
+// The vectors are paid for by now, and a failed batch waits 900 seconds and is embedded again.
+const PUT_ATTEMPTS: u32 = 8;
 // Chunks Bedrock refused are sent again soon, then after waits that double up to SQS's longest
 // delay. With three receives after those, they fail inside the hour reindex and the limit wait for.
 const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
@@ -272,6 +275,11 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
                 .set_vectors(Some(
                     group.iter().map(|(_, vector)| vector.clone()).collect(),
                 ))
+                .customize()
+                .config_override(
+                    aws_sdk_s3vectors::config::Builder::new()
+                        .retry_config(RetryConfig::standard().with_max_attempts(PUT_ATTEMPTS)),
+                )
                 .send()
                 .await;
             if let Err(error) = put {

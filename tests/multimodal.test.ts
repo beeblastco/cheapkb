@@ -1504,4 +1504,29 @@ describe("multimodal pipeline", () => {
         .map((call) => call.args[0].input.vectors?.length),
     ).toEqual([500, 1]);
   });
+
+  it("sends paid vectors again through a brief S3 Vectors failure", async () => {
+    const unavailable = Object.assign(new Error("Please try again"), {
+      name: "ServiceUnavailableException",
+      $metadata: { httpStatusCode: 503 },
+    });
+    bedrockMock.send.callsFake(bedrockEmbeddings([[0.1, 0.2, 0.3]], 1));
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    dynamoMock.on(TransactWriteCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({});
+    vectorsMock
+      .on(PutVectorsCommand)
+      .rejectsOnce(unavailable)
+      .rejectsOnce(unavailable)
+      .rejectsOnce(unavailable)
+      .resolves({});
+
+    const result = await embed(
+      sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0")),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(bedrockMock.send.callCount).toBe(1);
+    expect(vectorsMock.commandCalls(PutVectorsCommand)).toHaveLength(4);
+  }, 30_000);
 });
