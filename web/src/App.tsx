@@ -725,8 +725,8 @@ function keepEqual<T>(current: T[], next: T[]): T[] {
   return JSON.stringify(current) === JSON.stringify(next) ? current : next;
 }
 
-/** The oldest loaded document's upload time, which a refresh covers from, or undefined before
- * the first list lands or when nothing is loaded. */
+/** The time a refresh covers from: the oldest loaded document's upload, or the start once all are
+ * loaded. Undefined before the first list lands or when nothing is loaded. */
 function oldestLoaded(
   documents: Document[],
   pages: Record<string, string | null>,
@@ -737,7 +737,9 @@ function oldestLoaded(
     if (createdAt && (!oldest || createdAt < oldest)) oldest = createdAt;
   }
 
-  return oldest;
+  // A new upload's row has this browser's time, often later than the server's, so asking since
+  // then would miss it. With every document loaded, asking for all of them costs no more.
+  return oldest && pages[""] === null ? new Date(0).toISOString() : oldest;
 }
 
 /** Signed-out screen with the Google sign-in button, shown until a token exists.

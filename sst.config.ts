@@ -470,6 +470,8 @@ export default $config({
           ],
           resources: [table.arn, accountsTable.arn, rateLimitsTable.arn],
         },
+        // At the processing cap, the recent uploads are read in one batch.
+        { actions: ["dynamodb:BatchGetItem"], resources: [table.arn] },
         {
           actions: ["dynamodb:Query"],
           resources: [pulumi.interpolate`${table.arn}/index/GSI2`],
@@ -531,7 +533,12 @@ export default $config({
             actions: ["s3:PutObject"],
             resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
           },
-          // The parse stage removes the text of a document deleted while it was parsed.
+          // The chunk stage reads the version its parse wrote.
+          {
+            actions: ["s3:GetObjectVersion"],
+            resources: [pulumi.interpolate`${storage.arn}/parsed/*`],
+          },
+          // The parse stage removes the text of a document deleted or replaced while it was parsed.
           { actions: ["s3:ListBucketVersions"], resources: [storage.arn] },
           {
             actions: ["s3:DeleteObject", "s3:DeleteObjectVersion"],
