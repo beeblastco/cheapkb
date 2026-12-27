@@ -137,6 +137,7 @@ describe("long Markdown preview", () => {
   afterEach(() => {
     root.unmount();
     document.body.replaceChildren();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -192,6 +193,37 @@ describe("long Markdown preview", () => {
     expect(page.querySelectorAll("ol")).toHaveLength(1);
     expect(page.querySelector("ol")!.start).toBe(5);
     expect(page.querySelectorAll("li p")).toHaveLength(0);
+  });
+
+  it("holds the text being read while a list above it grows", async () => {
+    // Safari 26 and older have no scroll anchoring. Every item here is 20 px high.
+    vi.stubGlobal("CSS", { supports: () => false });
+    const box = (): Element => document.querySelector("[data-preview-scroll]")!;
+    vi.spyOn(
+      HTMLLIElement.prototype,
+      "getBoundingClientRect",
+    ).mockImplementation(function (this: HTMLLIElement) {
+      const index = [...box().querySelectorAll("li")].indexOf(this);
+      return { bottom: (index + 1) * 20 - box().scrollTop } as DOMRect;
+    });
+    // Scrolls 100 px past the list as soon as its first items show.
+    const reader = new MutationObserver(() => {
+      const { length } = document.querySelectorAll("li");
+      if (length === 0) return;
+      reader.disconnect();
+      box().scrollTop = length * 20 + 100;
+    });
+    reader.observe(document.body, { childList: true, subtree: true });
+
+    const page = await open(
+      `${"- one more step\n".repeat(6000)}\n# After\n\nThe end`,
+      "https://files.cheapkb.test/hold.md",
+    );
+    await vi.waitFor(() =>
+      expect(page.querySelectorAll("li")).toHaveLength(6000),
+    );
+
+    expect(page.scrollTop).toBe(120_100);
   });
 
   it("resolves a link defined at the end, and leaves long code whole", async () => {

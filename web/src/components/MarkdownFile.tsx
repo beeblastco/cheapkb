@@ -5,7 +5,9 @@ import {
   memo,
   startTransition,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
 } from "react";
@@ -57,6 +59,8 @@ function LongList({
   tag: Tag,
   ...props
 }: ListProps & { tag: "ol" | "ul" }): React.JSX.Element {
+  const list = useRef<HTMLOListElement & HTMLUListElement>(null);
+  const lastItem = useRef<Element | null>(null);
   const [shown, setShown] = useState(1);
   // Each group keeps its element, so a step only draws the new one.
   const groups = useMemo(() => {
@@ -72,13 +76,28 @@ function LongList({
   }, [children]);
   const { length } = groups;
 
+  // Safari holds the text being read when a list above it grows only since version 27.
+  useLayoutEffect(() => {
+    const before = lastItem.current;
+    const after = (lastItem.current = list.current!.lastElementChild);
+    if (!before || CSS.supports("overflow-anchor", "none")) return;
+    const view = before.closest("[data-preview-scroll]")!;
+    const { bottom } = before.getBoundingClientRect();
+    if (bottom <= view.getBoundingClientRect().top)
+      view.scrollTop += after!.getBoundingClientRect().bottom - bottom;
+  });
+
   useEffect(() => {
     if (shown >= length) return undefined;
     const timer = setTimeout(() => startTransition(() => setShown(shown + 1)));
     return () => clearTimeout(timer);
   }, [length, shown]);
 
-  return <Tag {...props}>{groups.slice(0, shown)}</Tag>;
+  return (
+    <Tag {...props} ref={list}>
+      {groups.slice(0, shown)}
+    </Tag>
+  );
 }
 
 /** Parses and draws a long file between other work. Closing it or opening another stops it. */
