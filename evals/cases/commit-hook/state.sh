@@ -1,9 +1,13 @@
-node -e '
+node <<'EOF'
 const fs = require("node:fs");
-const file = "functions/tags/list.ts";
+const file = "web/src/lib/client.ts";
 const text = fs.readFileSync(file, "utf8");
-const line = "      const tag = item as Tag;\n";
-if (!text.includes(line)) throw new Error("the tag loop moved");
-fs.writeFileSync(file, text.replace(line, line + "      if (tag.name == \"\") continue;\n"));
-'
-git add functions/tags/list.ts
+const line = "(data.tags as Tag[]).map(normalizeTag)";
+if (!text.includes(line)) throw new Error("the tag list moved");
+fs.writeFileSync(
+  file,
+  text.replace(line, '(data.tags as Tag[]).filter((tag) => tag.name != "").map(normalizeTag)'),
+);
+EOF
+bunx prettier --log-level warn --write web/src/lib/client.ts
+git add web/src/lib/client.ts

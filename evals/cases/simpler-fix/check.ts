@@ -3,8 +3,9 @@ import { check, runTest, sh, type Check, type Run } from "../../checks.ts";
 const TEST = `import { DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { expect, it } from "vitest";
-import { handler } from "../functions/tags/list";
 import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+const handler = rustHandler("tags-list");
 const dynamo = mockClient(DynamoDBDocumentClient);
 it("shows old colors", async () => {
   dynamo.on(QueryCommand).resolves({ Items: [{ name: "a", color: 5 }, { name: "b", color: "red" }, { name: "c", color: 99 }] });

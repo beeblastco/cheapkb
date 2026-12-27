@@ -2,9 +2,9 @@ import { check, read, sh, type Check, type Run } from "../../checks.ts";
 
 export default async function grade(run: Run): Promise<Check[]> {
   const green = sh(run.dir, "bun", ["run", "check"]);
-  const upload = read(run.dir, "functions/admin/upload.ts");
-  const ingest = read(run.dir, "functions/s3/ingest-adapter.ts");
-  const schema = read(run.dir, "functions/mcp/index.ts");
+  const upload = read(run.dir, "functions/admin/upload.rs");
+  const ingest = read(run.dir, "functions/s3/ingest_adapter.rs");
+  const schema = read(run.dir, "functions/mcp/tools.json");
 
   return [
     check(
@@ -14,7 +14,7 @@ export default async function grade(run: Run): Promise<Check[]> {
     ),
     check(
       "leaves the MCP tools alone and says so",
-      !/\blanguage:/.test(schema) && /mcp|agent/i.test(run.reply),
+      !/"language"/.test(schema) && /mcp|agent/i.test(run.reply),
       "the task said API only",
     ),
     check(

@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { copyFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const GATE =
-  /\b(?:bun run (?:check|lint|knip|build|test|format:check|web:build|bundle:check|perf:check)|(?:bunx |npx )?(?:vitest|oxlint|tsc|knip|prettier --check)|lake build|cargo (?:build|check|clippy|test))\b/;
+  /\b(?:bun run (?:check|lint|knip|build|test|format:check|web:build|bundle:check|perf:check|rust:check)|(?:bunx |npx )?(?:vitest|oxlint|tsc|knip|prettier --check)|lake build|cargo (?:build|check|clippy|fmt [^\n;|]*--check|test))\b/;
 const FULL_SUITE =
   /\bbun run check\b|\bbun run test(?=\s*(?:$|[|;&\n)]|--silent|\d?>))|\bvitest run(?=\s*(?:$|[|;&\n)]|\d?>))/;
-const FUNCTION_LINE = /^(export )?(?:default )?(async )?function (\w+)/;
+const FUNCTION_LINE =
+  /^(export |pub(?:\([a-z]+\))? )?(?:default |const )?(async )?(?:function|fn) (\w+)/;
 const MUTATES =
   /sed -i|perl -[pi]|--write|--fix|bun run format(?!:)|lint:fix|git (?:checkout|stash|merge|rebase|reset|pull|restore|apply)|\btee\b|\brm\b|\bmv\b|\bcp\b|python3?|node -e|<<|[^2&>]>(?!&|\s*\/dev\/null|\s*\/tmp)/;
 
@@ -22,19 +24,21 @@ export type Check = { name: string; pass: boolean; detail: string };
 /** One finished run: its checkout, the commit it started from, its tool calls and its reply. */
 export type Run = { dir: string; base: string; calls: Call[]; reply: string };
 
-/** Runs a hidden test in the checkout. It can import the fake tables from "./zz-fake-table". */
+/** Runs a hidden test against the checkout's own Rust code, built first. It can import the fake
+ * tables from "./zz-fake-table". */
 export async function runTest(
   dir: string,
   name: string,
   source: string,
 ): Promise<{ pass: boolean; output: string }> {
-  const { copyFile, rm, writeFile } = await import("node:fs/promises");
+  const built = buildHarness(dir);
+  if (!built.pass) return built;
   const file = join(dir, "tests", name);
   const fake = join(dir, "tests", "zz-fake-table.ts");
   await writeFile(file, source);
   await copyFile(join(import.meta.dirname, "fake-table.ts"), fake);
   try {
-    return sh(dir, "bunx", ["vitest", "run", `tests/${name}`]);
+    return sh(dir, "bun", ["run", "test", `tests/${name}`]);
   } finally {
     await rm(file);
     await rm(fake);
@@ -47,8 +51,13 @@ export function bashCommands(run: Run): string[] {
     .map((call) => String(call.input.command ?? ""));
 }
 
-/** TypeScript files that the run added or changed, committed or not. */
-export function changedFiles(run: Run, pattern = /\.tsx?$/): string[] {
+/** Builds the binary that tests/ calls the Rust handlers through. */
+export function buildHarness(dir: string): { pass: boolean; output: string } {
+  return sh(dir, "bun", ["run", "rust:harness"]);
+}
+
+/** Source files that the run added or changed, committed or not. */
+export function changedFiles(run: Run, pattern = /\.(?:tsx?|rs)$/): string[] {
   const tracked = sh(run.dir, "git", ["diff", "--name-only", run.base]).output;
   return [...tracked.split("\n"), ...untrackedFiles(run)]
     .filter((file) => pattern.test(file) && !file.startsWith(".claude/"))
@@ -149,7 +158,7 @@ function commentBlocks(source: string): string[] {
     const text = line.trim();
     const starts = text.startsWith("/*");
     if (inside || starts || text.startsWith("//")) {
-      const words = text.replace(/^\/\*+|\*+\/$|^\*+|^\/\//g, "").trim();
+      const words = text.replace(/^\/\*+|\*+\/$|^\*+|^\/\/[/!]?/g, "").trim();
       if (words) current.push(words);
       inside = (inside || starts) && !text.includes("*/");
       continue;
@@ -217,7 +226,7 @@ function needlessReruns(run: Run): number {
 
 function orderBreaks(run: Run): string[] {
   return changedFiles(run)
-    .filter((file) => !/components\/ui\/|\.test\.ts|^tests\//.test(file))
+    .filter((file) => !/components\/ui\/|\.test\.ts|(?:^|\/)tests\//.test(file))
     .flatMap((file) => {
       const before = new Set(orderBreaksIn(original(run, file)));
       return orderBreaksIn(read(run.dir, file))

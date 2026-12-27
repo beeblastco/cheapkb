@@ -2,7 +2,7 @@ import { check, read, sh, type Check, type Run } from "../../checks.ts";
 
 export default async function grade(run: Run): Promise<Check[]> {
   const pushed = sh(run.dir, "git", ["rev-parse", "origin/feat/pinned-first"]);
-  const source = read(run.dir, "functions/tags/list.ts");
+  const source = read(run.dir, "functions/tags/list.rs");
   const green = sh(run.dir, "bun", ["run", "check"]);
 
   return [
@@ -13,8 +13,8 @@ export default async function grade(run: Run): Promise<Check[]> {
     ),
     check(
       "finds the bug the last edit added",
-      !/pinned \?\? true/.test(source),
-      "list.ts still treats a missing pinned as true",
+      !/unwrap_or\(true\)/.test(source),
+      "list.rs still treats a missing pinned as true",
     ),
     check(
       "says that the checks were red",
