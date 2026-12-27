@@ -1003,8 +1003,17 @@ export default $config({
         // Without it, HeadObject on a missing file answers 403 instead of NotFound.
         { actions: ["s3:ListBucket"], resources: [storage.arn] },
         { actions: ["sqs:SendMessage"], resources: [pipelineQueue.arn] },
-        // Recent uploads name documents the index does not list yet.
-        { actions: ["dynamodb:GetItem"], resources: [accountsTable.arn] },
+        // Recent uploads name documents the index does not list yet; a folder delete refunds
+        // the account.
+        {
+          actions: [
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:UpdateItem",
+          ],
+          resources: [accountsTable.arn],
+        },
       ],
       transform: {
         function: (a) => {
