@@ -16,6 +16,7 @@ use futures::future::try_join;
 use icu_collator::{Collator, options::CollatorOptions};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Write};
+use unicode_normalization::UnicodeNormalization;
 
 // An account holds at most 1,000 documents, so one page never needs more.
 const MAX_PAGE: usize = 1000;
@@ -38,12 +39,15 @@ struct FolderCounts {
 /// Which of the caller's documents a request covers.
 struct Listing<'a> {
     folder: &'a str,
+    /// Folded text the title or file name must hold, or "" for any.
+    name: &'a str,
     scope: &'a str,
+    tag: &'a str,
     user_id: &'a str,
 }
 
-/// GET /documents lists documents newest first (?folder=, ?limit= with ?cursor=, ?since= adding
-/// folder counts); GET /folders gives the counts alone, so the tree draws before the list.
+/// GET /documents lists documents newest first (?folder=, ?name=, ?tag=, ?limit= with ?cursor=,
+/// ?since= adding folder counts); GET /folders gives the counts alone, so the tree draws first.
 pub async fn handler(event: Value) -> Result<Value> {
     let (user_id, scope) = match extract_user_id(&event) {
         Ok(caller) => caller,
@@ -61,13 +65,20 @@ pub async fn handler(event: Value) -> Result<Value> {
             "This key cannot list outside its folder",
         ));
     }
+    // The folder counts cover every document, so only the list itself takes a name or a tag.
+    let is_folders = event["routeKey"] == "GET /folders";
+    let name = query["name"].as_str().filter(|_| !is_folders);
+    let tag = query["tag"].as_str().filter(|_| !is_folders);
     let listing = Listing {
         folder: &folder,
+        name: &fold(name.unwrap_or("")),
         scope: &scope,
+        tag: tag.unwrap_or(""),
         user_id: &user_id,
     };
+    let is_filtered = !listing.name.is_empty() || !listing.tag.is_empty();
 
-    if event["routeKey"] == "GET /folders" {
+    if is_folders {
         let (documents, markers) =
             try_join(list_documents(&listing), list_markers(&user_id, &folder)).await?;
         let summaries = summarize(&documents, &markers, &folder)?;
@@ -96,6 +107,9 @@ pub async fn handler(event: Value) -> Result<Value> {
     let Some(since) = since else {
         return Ok(error_response(400, "since must be an ISO time"));
     };
+    if since.is_some() && is_filtered {
+        return Ok(error_response(400, "since does not take a name or a tag"));
+    }
 
     let now = now_ms();
     if let Some(limit) = limit {
@@ -134,7 +148,7 @@ pub async fn handler(event: Value) -> Result<Value> {
         json!({
             "count": documents.len(),
             "documents": to_documents(documents.iter(), now),
-            "folders": markers,
+            "folders": if is_filtered { Vec::new() } else { markers },
         }),
     )
 }
@@ -155,11 +169,11 @@ async fn check_scope(rows: Vec<Row>, listing: &Listing<'_>) -> Result<Vec<Row>> 
         .iter()
         .filter_map(|id| checked.remove(id))
         .filter(|document| is_owned_in_scope(Some(document), listing.user_id, listing.scope))
-        .filter(|document| text(document, "folder").starts_with(listing.folder))
+        .filter(|document| is_listed(document, listing))
         .collect())
 }
 
-/// Every document under the folder, newest first. The index lags a move, so a folder key
+/// Every document the listing covers, newest first. The index lags a move, so a folder key
 /// checks each row it would show against the table.
 async fn list_documents(listing: &Listing<'_>) -> Result<Vec<Row>> {
     let mut rows = Vec::new();
@@ -184,7 +198,7 @@ async fn list_documents(listing: &Listing<'_>) -> Result<Vec<Row>> {
                 .into_iter()
                 .flatten()
                 .map(row)
-                .filter(|document| text(document, "folder").starts_with(listing.folder)),
+                .filter(|document| is_listed(document, listing)),
         );
         last_key = page.last_evaluated_key;
         if last_key.is_none() {
@@ -224,7 +238,7 @@ pub async fn list_markers(user_id: &str, folder: &str) -> Result<Vec<String>> {
     }
 }
 
-/// Up to limit documents under the folder, newest first, after the cursor. A full page returns
+/// Up to limit documents the listing covers, newest first, after the cursor. A full page returns
 /// a cursor to the next one, built from the last document shown: new uploads never shift it, and
 /// it never names a document that left a key's folder.
 async fn page_documents(
@@ -242,11 +256,10 @@ async fn page_documents(
         }))
     });
     loop {
-        // A folder filters after reading, so it reads whole pages instead of limit rows.
-        let page_limit = listing
-            .folder
-            .is_empty()
-            .then(|| (limit - rows.len()) as i32);
+        // A filter applies after reading, so it reads whole pages instead of limit rows.
+        let is_unfiltered =
+            listing.folder.is_empty() && listing.name.is_empty() && listing.tag.is_empty();
+        let page_limit = is_unfiltered.then(|| (limit - rows.len()) as i32);
         let page = dynamo()
             .query()
             .table_name(env("TABLE_NAME"))
@@ -267,7 +280,7 @@ async fn page_documents(
             .into_iter()
             .flatten()
             .map(row)
-            .filter(|document| text(document, "folder").starts_with(listing.folder))
+            .filter(|document| is_listed(document, listing))
             .collect();
         // Rows the check drops are made up from the next batch, so a full page stays full.
         while rows.len() < limit && !found.is_empty() {
@@ -305,6 +318,25 @@ fn accepts_gzip(accept_encoding: &str) -> bool {
 
         name == "gzip" && !is_refused
     })
+}
+
+/// Text as a name search compares it: a Mac sends an accent as its own character.
+fn fold(text: &str) -> String {
+    text.nfc().collect::<String>().to_lowercase()
+}
+
+/// Whether a document sits under the folder and carries the name and the tag asked for.
+fn is_listed(document: &Row, listing: &Listing) -> bool {
+    let has_name = listing.name.is_empty()
+        || ["title", "filename"]
+            .iter()
+            .any(|field| fold(text(document, field)).contains(listing.name));
+    let has_tag = listing.tag.is_empty()
+        || some(document, "tags")
+            .and_then(Value::as_array)
+            .is_some_and(|tags| tags.iter().any(|tag| tag == listing.tag));
+
+    has_name && has_tag && text(document, "folder").starts_with(listing.folder)
 }
 
 /// A JSON response, gzipped when large because API Gateway HTTP APIs never compress.
