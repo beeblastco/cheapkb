@@ -325,31 +325,74 @@ describe("document read APIs", () => {
       ).toHaveLength(1);
     });
 
-    it("drops a page's documents a folder key's table rows place outside its folder", async () => {
-      dynamoMock.on(QueryCommand).resolves({
-        Items: [
-          row("doc-1", "team/", "2026-03-02T00:00:00.000Z"),
-          row("doc-2", "team/", "2026-03-01T00:00:00.000Z"),
-        ],
-      });
+    // The index still lists doc-2 and doc-3 in team/, but their rows have moved out.
+    it.each([
+      ["fills the page past them", "2", ["doc-1", "doc-4"], "doc-4"],
+      ["points the cursor at the last one shown", "1", ["doc-1"], "doc-1"],
+      ["ends without a cursor on a short page", "3", ["doc-1", "doc-4"], null],
+    ])(
+      "drops documents that moved out of a folder key's folder and %s",
+      async (_name, limit, shown, cursorId) => {
+        const at = "2026-03-01T00:00:00.000Z";
+        dynamoMock.on(QueryCommand).resolves({
+          Items: ["doc-1", "doc-2", "doc-3", "doc-4"].map((id) =>
+            row(id, "team/", at),
+          ),
+        });
+        dynamoMock.on(BatchGetCommand).resolves({
+          Responses: {
+            meta: [
+              row("doc-1", "team/", at),
+              row("doc-2", "private/", at),
+              row("doc-3", "private/", at),
+              row("doc-4", "team/", at),
+            ],
+          },
+        });
+
+        const response = await listDocuments(
+          folderKeyEvent("team/", { folder: "team/", limit: limit }),
+        );
+        const { cursor, documents } = JSON.parse(response.body!);
+
+        expect(documents.map((doc: Document) => doc.documentId)).toEqual(shown);
+        expect(
+          cursor && JSON.parse(Buffer.from(cursor, "base64url").toString()),
+        ).toEqual(cursorId && { at: at, id: cursorId });
+      },
+    );
+
+    it("reads on past an index page whose documents all moved out of a folder key's folder", async () => {
+      const moved = Array.from({ length: 30 }, (_, at) => `moved-${at}`);
+      const at = "2026-03-01T00:00:00.000Z";
+      dynamoMock
+        .on(QueryCommand)
+        .resolvesOnce({
+          Items: moved.map((id) => row(id, "team/", at)),
+          LastEvaluatedKey: { pk: "DOC#moved-29" },
+        })
+        .resolves({ Items: [row("doc-1", "team/", at)] });
       dynamoMock.on(BatchGetCommand).resolves({
         Responses: {
           meta: [
-            { ...row("doc-1", "team/", "2026-03-02T00:00:00.000Z") },
-            { ...row("doc-2", "private/", "2026-03-01T00:00:00.000Z") },
+            ...moved.map((id) => row(id, "private/", at)),
+            row("doc-1", "team/", at),
           ],
         },
       });
 
       const response = await listDocuments(
-        folderKeyEvent("team/", { folder: "team/", limit: "2" }),
+        folderKeyEvent("team/", { folder: "team/", limit: "1" }),
       );
+      const { cursor, documents } = JSON.parse(response.body!);
 
-      expect(
-        JSON.parse(response.body!).documents.map(
-          (doc: Document) => doc.documentId,
-        ),
-      ).toEqual(["doc-1"]);
+      expect(documents.map((doc: Document) => doc.documentId)).toEqual([
+        "doc-1",
+      ]);
+      expect(JSON.parse(Buffer.from(cursor, "base64url").toString())).toEqual({
+        at: at,
+        id: "doc-1",
+      });
     });
   });
 

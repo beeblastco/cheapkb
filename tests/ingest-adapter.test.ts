@@ -267,8 +267,8 @@ describe("S3 ingest adapter", () => {
 
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
     const rollbackCall = dynamoMock.commandCalls(UpdateCommand).at(-1);
-    expect(rollbackCall?.args[0].input.ExpressionAttributeValues).toEqual(
-      expect.objectContaining({ ":uploaded": "UPLOADED" }),
+    expect(rollbackCall?.args[0].input.UpdateExpression).toContain(
+      "SET #s = :uploaded",
     );
   });
 
@@ -455,12 +455,8 @@ describe("S3 ingest adapter", () => {
     await expect(handler(s3Event())).rejects.toThrow("SQS unavailable");
 
     const rollbackCall = dynamoMock.commandCalls(UpdateCommand).at(-1);
-    expect(rollbackCall?.args[0].input).toEqual(
-      expect.objectContaining({
-        ExpressionAttributeValues: expect.objectContaining({
-          ":uploaded": "UPLOADED",
-        }),
-      }),
+    expect(rollbackCall?.args[0].input.UpdateExpression).toContain(
+      "SET #s = :uploaded",
     );
   });
 

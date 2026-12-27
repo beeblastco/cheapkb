@@ -19,6 +19,8 @@ use std::{collections::HashMap, io::Write};
 
 // An account holds at most 1,000 documents, so one page never needs more.
 const MAX_PAGE: usize = 1000;
+// Rows a folder key's page checks at once at least, so a tiny page never checks one by one.
+const MIN_CHECK_ROWS: usize = 25;
 const GZIP_MIN_BYTES: usize = 2048;
 // MCP calls this handler as "ANY /mcp" and reads the body as JSON, so only these compress.
 const GZIP_ROUTES: [&str; 2] = ["GET /documents", "GET /folders"];
@@ -218,7 +220,8 @@ pub async fn list_markers(user_id: &str, folder: &str) -> Result<Vec<String>> {
 }
 
 /// Up to limit documents under the folder, newest first, after the cursor. A full page returns
-/// a cursor to the next one; it is built from the last document, so new uploads never shift it.
+/// a cursor to the next one, built from the last document shown: new uploads never shift it, and
+/// it never names a document that left a key's folder.
 async fn page_documents(
     listing: &Listing<'_>,
     limit: usize,
@@ -254,13 +257,20 @@ async fn page_documents(
             .set_limit(page_limit)
             .send()
             .await?;
-        let found = page
+        let mut found: Vec<Row> = page
             .items
             .into_iter()
             .flatten()
             .map(row)
-            .filter(|document| text(document, "folder").starts_with(listing.folder));
-        rows.extend(found.take(limit - rows.len()));
+            .filter(|document| text(document, "folder").starts_with(listing.folder))
+            .collect();
+        // Rows the check drops are made up from the next batch, so a full page stays full.
+        while rows.len() < limit && !found.is_empty() {
+            let rest = found.split_off(found.len().min(limit.max(MIN_CHECK_ROWS)));
+            rows.extend(check_scope(found, listing).await?);
+            found = rest;
+        }
+        rows.truncate(limit);
         last_key = page.last_evaluated_key;
         if last_key.is_none() || rows.len() == limit {
             break;
@@ -272,7 +282,7 @@ async fn page_documents(
         ))
     });
 
-    Ok((check_scope(rows, listing).await?, next))
+    Ok((rows, next))
 }
 
 /// Whether the client takes gzip; gzip;q=0 refuses it.

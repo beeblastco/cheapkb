@@ -153,32 +153,13 @@ pub async fn check_rate_limit(
 ) -> Result<Option<f64>> {
     let key = json!({ "pk": format!("RATE#{user_id}"), "sk": format!("LIMIT#{operation}") });
 
-    for _ in 0..3 {
-        let result = dynamo()
-            .get_item()
-            .table_name(table_name)
-            .set_key(item(key.clone()))
-            .send()
-            .await?;
-        let Some(bucket) = result.item.map(row) else {
-            let mut first = key.clone();
-            first["tokens"] = js::number(max_tokens - 1.0);
-            first["lastRefill"] = js::iso(now_ms()).into();
-            let written = dynamo()
-                .put_item()
-                .table_name(table_name)
-                .set_item(item(first))
-                .condition_expression("attribute_not_exists(pk)")
-                .send()
-                .await
-                .map_err(anyhow::Error::from);
-            match written {
-                Ok(_) => return Ok(Some(max_tokens - 1.0)),
-                Err(error) if condition_failure(&error).is_some() => continue,
-                Err(error) => return Err(error),
-            }
-        };
-
+    let found = dynamo()
+        .get_item()
+        .table_name(table_name)
+        .set_key(item(key.clone()))
+        .send()
+        .await?;
+    let (left, written) = if let Some(bucket) = found.item.map(row) {
         // Within the skew allowance lastRefill never moves back (proofs/Proofs/RateLimit.lean).
         let now = skew_tolerant_now(js::parse_date(text(&bucket, "lastRefill")), now_ms());
         let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {
@@ -199,15 +180,50 @@ pub async fn check_rate_limit(
             })))
             .send()
             .await
+            .map(|_| ())
             .map_err(anyhow::Error::from);
-        match written {
-            Ok(_) => return Ok(Some(tokens.floor())),
-            Err(error) if condition_failure(&error).is_some() => {}
-            Err(error) => return Err(error),
-        }
+        (tokens.floor(), written)
+    } else {
+        let mut first = key.clone();
+        first["tokens"] = js::number(max_tokens - 1.0);
+        first["lastRefill"] = js::iso(now_ms()).into();
+        let written = dynamo()
+            .put_item()
+            .table_name(table_name)
+            .set_item(item(first))
+            .condition_expression("attribute_not_exists(pk)")
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(anyhow::Error::from);
+        (max_tokens - 1.0, written)
+    };
+    match written {
+        Ok(()) => return Ok(Some(left)),
+        Err(error) if condition_failure(&error).is_some() => {}
+        Err(error) => return Err(error),
     }
 
-    Ok(None)
+    // A parallel request just refilled the row, so this one takes its token from what is left.
+    let taken = dynamo()
+        .update_item()
+        .table_name(table_name)
+        .set_key(item(key))
+        .update_expression("SET tokens = tokens - :one")
+        .condition_expression("tokens >= :one")
+        .set_expression_attribute_values(item(json!({ ":one": 1 })))
+        .return_values(ReturnValue::UpdatedNew)
+        .send()
+        .await
+        .map_err(anyhow::Error::from);
+    match taken {
+        Ok(output) => {
+            let bucket = output.attributes.map(row).unwrap_or_default();
+            Ok(Some(float(&bucket, "tokens").floor()))
+        }
+        Err(error) if condition_failure(&error).is_some() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the account can still spend this cycle.
