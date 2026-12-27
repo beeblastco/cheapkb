@@ -400,7 +400,13 @@ export async function uploadDocument(
     (error as Error & { documentId?: string }).documentId = metadata.documentId;
     throw error;
   }
-  // The S3 event queues the file for indexing; the document poll reports progress.
+  // Starts indexing at once. If this fails, S3's own event does it about a second later, so
+  // nothing waits for it. A replacement always waits for that event.
+  if (!metadata.reused) {
+    apiCall(token, "POST", "/ingest", {
+      documentId: metadata.documentId,
+    }).catch(() => {});
+  }
 
   return { createdAt: metadata.createdAt, documentId: metadata.documentId };
 }
