@@ -121,3 +121,90 @@ describe("PDF preview", () => {
     expect(draws).toBe(0);
   });
 });
+
+describe("long Markdown preview", () => {
+  let root: ReturnType<typeof createRoot>;
+  let shownFirst: string;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    shownFirst = "";
+    root = createRoot(
+      document.body.appendChild(document.createElement("main")),
+    );
+  });
+
+  afterEach(() => {
+    root.unmount();
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+  });
+
+  /** Opens text as a .md file and waits for its last word, keeping what was drawn first. */
+  async function open(text: string, url: string): Promise<Element> {
+    vi.stubGlobal("fetch", async () => new Response(text));
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("h1"))
+        shownFirst ||= document.body.textContent;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    root.render(
+      createElement(FilePreview, {
+        failed: false,
+        mimeType: "text/markdown",
+        textUrl: null,
+        title: "Notes",
+        url: url,
+      }),
+    );
+    await vi.waitFor(
+      () => expect(document.body.textContent).toContain("The end"),
+      { timeout: 20_000 },
+    );
+    observer.disconnect();
+    return document.querySelector("[data-preview-scroll]")!;
+  }
+
+  it("shows the start of a file before the rest is drawn", async () => {
+    const line = `${"word ".repeat(200)}\n\n`;
+    await open(
+      `# Start\n\n${line.repeat(100)}## Next\n\n${line.repeat(100)}The end`,
+      "https://files.cheapkb.test/start.md",
+    );
+
+    expect(shownFirst).toContain("Start");
+    expect(shownFirst).not.toContain("The end");
+  });
+
+  it("keeps a long list as one, numbered from its first item", async () => {
+    const items = Array.from(
+      { length: 6000 },
+      (_, index) => `${index + 5}. step number ${index + 5}`,
+    );
+    const page = await open(
+      `# Steps\n\n${items.join("\n")}\n\nThe end`,
+      "https://files.cheapkb.test/steps.md",
+    );
+    await vi.waitFor(() =>
+      expect(page.querySelectorAll("li")).toHaveLength(6000),
+    );
+
+    expect(page.querySelectorAll("ol")).toHaveLength(1);
+    expect(page.querySelector("ol")!.start).toBe(5);
+    expect(page.querySelectorAll("li p")).toHaveLength(0);
+  });
+
+  it("resolves a link defined at the end, and leaves long code whole", async () => {
+    const code = "# not a heading\n\nplain = 1\n\n".repeat(5000);
+    const page = await open(
+      `# Links\n\nSee [guide] and [other].\n\n\`\`\`\n${code}\`\`\`\n\nThe end\n\n[guide]: https://example.com/guide`,
+      "https://files.cheapkb.test/links.md",
+    );
+
+    expect(page.querySelectorAll("h1")).toHaveLength(1);
+    expect(page.querySelector("pre")!.textContent).toBe(code);
+    expect([...page.querySelectorAll("a")].map((a) => a.href)).toEqual([
+      "https://example.com/guide",
+    ]);
+  });
+});
