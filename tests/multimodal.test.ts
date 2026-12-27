@@ -1239,6 +1239,34 @@ describe("multimodal pipeline", () => {
     },
   );
 
+  it("does not make a new file wait as long as an old one refused beside it", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    sqsMock.on(SendMessageBatchCommand).resolves({
+      Successful: [
+        { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
+        { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
+      ],
+    });
+    const old = embedMessage("doc-1", "chunk_doc-1_0", {
+      modality: "text",
+      text: "hello",
+      throttles: 10,
+    });
+    const first = sqsEvent("embed-a", old);
+    const second = sqsEvent("embed-b", embedMessage("doc-2", "chunk_doc-2_0"));
+
+    await embed({ Records: [...first.Records, ...second.Records] });
+
+    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+    const [oldWait, newWait] = sent.args[0].input.Entries!.map(
+      (entry) => entry.DelaySeconds,
+    );
+    expect(oldWait).toBeGreaterThanOrEqual(75);
+    expect(newWait).toBeLessThanOrEqual(5);
+  });
+
   it("queues a new small document for the next slot after a refusal", async () => {
     bedrockMock.on(InvokeModelCommand).rejects(throttled());
     dynamoMock.on(PutCommand).resolves({});

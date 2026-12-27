@@ -135,7 +135,7 @@ pub async fn shared_delay(chunks: usize) -> Option<i32> {
         return None;
     }
 
-    Some(wait_for_slot(0).await)
+    Some(slot_delay(wait_for_full_second().await, 0))
 }
 
 /// Embed stage entry, called by the pipeline router with embed records.
@@ -415,14 +415,14 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
     }
 }
 
-/// Waits until whole seconds are left to the first slot after `min_ms`, and returns them. SQS
-/// delays count whole seconds, so messages sent apart only return together this way.
-async fn wait_for_slot(min_ms: i64) -> i32 {
+/// Waits for the next full second and returns it. SQS delays count whole seconds, so messages
+/// sent apart only return together when each is sent on a full second.
+async fn wait_for_full_second() -> i64 {
     let now = now_ms();
-    let slot = ((now + min_ms) / SHARED_SLOT_MS + 1) * SHARED_SLOT_MS;
-    delay_ms(((slot - now) % 1000) as u64).await;
+    let second = now + (1000 - now % 1000) % 1000;
+    delay_ms((second - now) as u64).await;
 
-    ((slot - now) / 1000) as i32
+    second
 }
 
 /// Embeds one packed request and returns a vector or an error per item, halving the request on
@@ -863,17 +863,23 @@ async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
             0 => THROTTLE_FIRST_WAIT_SECONDS,
             resends => THROTTLE_SECOND_WAIT_SECONDS * 2f64.powi(resends - 1),
         };
-        let wait = if group.iter().all(|(work, _)| is_small(&work.body)) {
-            wait_for_slot(shared_wait_ms(resends.unwrap_or(0))).await
+        let wait = (wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0) as i32;
+        let second = if group.iter().any(|(work, _)| is_small(&work.body)) {
+            wait_for_full_second().await
         } else {
-            (wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0) as i32
+            0
         };
         let mut entries = Vec::new();
         for (index, (work, body)) in group.iter().enumerate() {
             entries.push(
                 SendMessageBatchRequestEntry::builder()
                     .id(index.to_string())
-                    .delay_seconds(wait)
+                    // A small message keeps its own wait, so an old one never holds up a new file.
+                    .delay_seconds(if is_small(&work.body) {
+                        slot_delay(second, shared_wait_ms(throttles(&work.body)))
+                    } else {
+                        wait
+                    })
                     .message_body(body)
                     .set_message_group_id(queue_group(&work.user_id))
                     .build()?,
@@ -1112,6 +1118,13 @@ fn shared_wait_ms(resends: i32) -> i64 {
         _ => SHARED_LAST_WAIT_MS,
     }
     .min(SHARED_LAST_WAIT_MS)
+}
+
+/// The seconds from a full second to the first slot that is more than `min_ms` away.
+fn slot_delay(second: i64, min_ms: i64) -> i32 {
+    let slot = ((second + min_ms) / SHARED_SLOT_MS + 1) * SHARED_SLOT_MS;
+
+    ((slot - second) / 1000) as i32
 }
 
 /// How often this message was already sent again because Bedrock refused it.
