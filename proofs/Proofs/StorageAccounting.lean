@@ -5,8 +5,9 @@ source overwritten after dispatch, and delete and the cleanup adapter refund wha
 document counted. Every write is guarded by an operation id, so a retried event is a no-op;
 the model therefore takes each operation once.
 
-An account reset and a folder delete refund up to 25 documents in one transaction, under the same
-operation ids as the cleanups. Either all are refunded or none, so it is `refund` for each in turn.
+An account reset, a folder delete and a delete of chosen documents refund up to 25 documents in one
+transaction, under the same operation ids as the cleanups. Either all are refunded or none, so it is
+`refund` for each in turn.
 
 Assumptions: DynamoDB transactions are atomic; once a document is DELETING no charge
 touches it (the ingest and recount conditions exclude DELETING).

@@ -5,7 +5,9 @@ mod schema;
 use crate::{
     admin, aws,
     aws::{dynamo, item, row},
-    query, tags,
+    query,
+    s3::start_ingest,
+    tags,
     utils::{
         bearer_token, env, error_response, max_image_upload_bytes, max_upload_bytes,
         read_mcp_permissions, sha256_hex, text,
@@ -108,7 +110,7 @@ pub async fn handler(event: Value) -> Result<Value> {
 }
 
 /// Checks the bytes, then creates the document through the upload handler, so caps, rate limit
-/// and usage apply, and posts them to its S3 form; the S3 event starts indexing as for the web app.
+/// and usage apply, posts them to its S3 form and starts indexing.
 async fn add_document(caller: &Caller, mut args: Row) -> Result<Value> {
     let content = args.remove("content").unwrap_or_default();
     let content = content.as_str().unwrap_or("");
@@ -172,7 +174,15 @@ async fn add_document(caller: &Caller, mut args: Row) -> Result<Value> {
     )
     .await;
     let failure = match sent {
-        Ok((200..300, _, _)) => None,
+        Ok((200..300, headers, _)) => {
+            // A replacement deletes the old search data first, so it waits for the S3 event.
+            if upload["reused"] == false {
+                let source_key = upload["sourceKey"].as_str().unwrap_or("");
+                let version_id = headers.get("x-amz-version-id");
+                start_ingest(source_key, version_id, bytes.len() as i64).await;
+            }
+            None
+        }
         Ok(_) => Some("Storage rejected the file. Delete this document before adding it again."),
         Err(error) => {
             eprintln!("[mcp] add_document upload: {error:#}");
