@@ -2,7 +2,7 @@ use crate::{
     admin::update::{Edit, edit_document, stored_edit},
     aws::{self, condition_failure, dynamo, item},
     pipeline::message_id,
-    utils::{env, get_document, text},
+    utils::{env, get_document, queue_group, text},
 };
 use anyhow::{Result, anyhow};
 use cheapkb_logic::{Row, js};
@@ -86,6 +86,7 @@ async fn move_document(body: &str) -> Result<()> {
             aws::sqs()
                 .send_message()
                 .queue_url(env("PIPELINE_QUEUE_URL"))
+                .set_message_group_id(queue_group(text(&document, "userId")))
                 .message_body(js::stringify(&message))
                 .delay_seconds(delay as i32)
                 .send()

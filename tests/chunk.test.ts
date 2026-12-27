@@ -18,7 +18,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sqsEvent } from "./helpers/events";
 import { rustHandler } from "./helpers/rust";
@@ -338,7 +338,7 @@ describe("chunk records", () => {
     expect(done?.ConditionExpression).toContain("embeddedCount >= :count");
   });
 
-  it("keeps embedded chunks when a duplicate delivery reports a first receive", async () => {
+  it("keeps embedded and claimed chunks when a duplicate delivery reports a first receive", async () => {
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
     dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
@@ -351,6 +351,8 @@ describe("chunk records", () => {
       } as any,
     });
 
+    vi.spyOn(Date, "now").mockReturnValueOnce(1_767_225_600_000);
+
     await handler(
       sqsEvent(
         "chunk-duplicate",
@@ -361,10 +363,16 @@ describe("chunk records", () => {
       ),
     );
 
-    // Overwriting a counted EMBEDDED row would make embeddedCount count it twice.
-    expect(
-      dynamoMock.commandCalls(PutCommand)[0].args[0].input.ConditionExpression,
-    ).toBe("attribute_not_exists(pk) OR #s <> :embedded");
+    // Overwriting a counted EMBEDDED row would make embeddedCount count it twice, and one an
+    // embed claimed in the last 5 minutes would be embedded and billed again.
+    const { ConditionExpression, ExpressionAttributeValues } =
+      dynamoMock.commandCalls(PutCommand)[0].args[0].input;
+    expect(ConditionExpression).toBe(
+      "attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired)",
+    );
+    const lease = ExpressionAttributeValues![":expired"] - 1_767_225_300_000;
+    expect(lease).toBeGreaterThanOrEqual(0);
+    expect(lease).toBeLessThan(5_000);
   });
 
   it("redoes chunks embedded before the reindex the document records", async () => {

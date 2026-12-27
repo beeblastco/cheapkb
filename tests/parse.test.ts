@@ -26,6 +26,9 @@ import { rustHandler } from "./helpers/rust";
 
 const parse = rustHandler("parse");
 const pipeline = rustHandler("pipeline");
+// The SHA-256 of "owner", which SQS uses to share its deliveries between customers.
+const OWNER_GROUP =
+  "4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581";
 const PIPELINE_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/1/pipeline";
 
 const dynamoMock = mockClient(DynamoDBDocumentClient);
@@ -457,8 +460,16 @@ describe("chunking inside the parse invocation", () => {
         .commandCalls(SendMessageCommand)
         .map((call) => call.args[0].input),
     ).toEqual([
-      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
-      { QueueUrl: PIPELINE_QUEUE_URL, MessageBody: chunkMessage },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        MessageGroupId: OWNER_GROUP,
+      },
+      {
+        QueueUrl: PIPELINE_QUEUE_URL,
+        MessageBody: chunkMessage,
+        MessageGroupId: OWNER_GROUP,
+      },
     ]);
     expect(embedChunkIds()).toEqual([]);
   });
@@ -479,8 +490,16 @@ describe("chunking inside the parse invocation", () => {
         QueueUrl: PIPELINE_QUEUE_URL,
         MessageBody: chunkMessage,
         DelaySeconds: 900,
+        MessageGroupId: OWNER_GROUP,
       },
     ]);
+    expect(
+      sqsMock
+        .commandCalls(SendMessageBatchCommand)[0]
+        .args[0].input.Entries!.every(
+          (entry) => entry.MessageGroupId === OWNER_GROUP,
+        ),
+    ).toBe(true);
     const errors = dynamoMock
       .commandCalls(UpdateCommand)
       .map((call) => call.args[0].input.ExpressionAttributeValues ?? {})
@@ -537,7 +556,7 @@ describe("chunking inside the parse invocation", () => {
       if (
         input.Item.chunkId === "chunk_doc-1_0" &&
         input.ConditionExpression ===
-          "attribute_not_exists(pk) OR #s <> :embedded"
+          "attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired)"
       ) {
         throw new ConditionalCheckFailedException({
           $metadata: {},
@@ -552,5 +571,128 @@ describe("chunking inside the parse invocation", () => {
     expect(result.batchItemFailures).toEqual([]);
     expect(embedChunkIds()).toEqual([["chunk_doc-1_1"]]);
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+  });
+});
+
+describe("a stage that a brief AWS error stops", () => {
+  const parsedKey = "parsed/doc-1/v1/pages.json";
+  const unavailable = Object.assign(new Error("Please try again"), {
+    name: "ServiceUnavailable",
+    $metadata: { httpStatusCode: 503 },
+  });
+
+  /** Every message sent on its own, with its delay. */
+  const sent = (): unknown[] =>
+    sqsMock.commandCalls(SendMessageCommand).map((call) => {
+      const { DelaySeconds, MessageBody } = call.args[0].input;
+      return [DelaySeconds, JSON.parse(MessageBody!)];
+    });
+  const parseBody = (resends?: number): Record<string, unknown> => ({
+    stage: "parse",
+    documentId: "doc-1",
+    sourceKey: "raw/doc-1/notes.txt",
+    mimeType: "text/plain",
+    ...(resends === undefined ? {} : { resends: resends }),
+  });
+
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock.on(UpdateCommand).resolves({ Attributes: { userId: "owner" } });
+    s3Mock.on(PutObjectCommand).resolves({});
+    sqsMock.on(SendMessageCommand).resolves({});
+    sqsMock.on(SendMessageBatchCommand).resolves({});
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  it.each([
+    ["DynamoDB", () => dynamoMock.on(UpdateCommand).rejects(unavailable)],
+    ["an S3 read", () => s3Mock.on(GetObjectCommand).rejects(unavailable)],
+    ["an S3 write", () => s3Mock.on(PutObjectCommand).rejects(unavailable)],
+  ])("sends the parse message again soon after %s fails", async (_, fail) => {
+    const event = storeText("Hello world");
+    Object.assign(event.Records[0].attributes, { MessageGroupId: OWNER_GROUP });
+    fail();
+
+    const result = await pipeline(event);
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(sent()).toEqual([[10, parseBody(1)]]);
+    // The copy keeps the customer's group, so it waits its turn like the first message.
+    expect(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageGroupId,
+    ).toBe(OWNER_GROUP);
+  });
+
+  it("sends only the chunk message again when chunking cannot read the text", async () => {
+    const event = storeText("Hello world");
+    s3Mock.on(GetObjectCommand, { Key: parsedKey }).rejects(unavailable);
+
+    const result = await pipeline(event);
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(sent()).toEqual([
+      [
+        10,
+        {
+          stage: "chunk",
+          documentId: "doc-1",
+          parsedKey: parsedKey,
+          reindexedAt: "",
+          resends: 1,
+        },
+      ],
+    ]);
+  });
+
+  it("keeps the three receives for an outage that outlasts six resends", async () => {
+    storeText("Hello world");
+    s3Mock.on(GetObjectCommand).rejects(unavailable);
+    const deliver = (resends: number): Promise<any> =>
+      pipeline(sqsEvent("parse-text", JSON.stringify(parseBody(resends))));
+
+    const sixth = await deliver(5);
+    const seventh = await deliver(6);
+
+    expect(sixth.batchItemFailures).toEqual([]);
+    expect(seventh.batchItemFailures).toEqual([
+      { itemIdentifier: "parse-text" },
+    ]);
+    expect(sent()).toEqual([[320, parseBody(6)]]);
+  });
+
+  it("does not hurry an error that would repeat or may have queued work", async () => {
+    const missing = Object.assign(new Error("No such key"), {
+      name: "NoSuchKey",
+      $metadata: { httpStatusCode: 404 },
+    });
+    const event = storeText("Hello world");
+    s3Mock.on(GetObjectCommand).rejects(missing);
+    const gone = await pipeline(event);
+    expect(sent()).toEqual([]);
+
+    // Too large to chunk here, so its chunk message is the write that fails.
+    const large = storeText(`${"hello ".repeat(10_000)}!`);
+    sqsMock.on(SendMessageCommand).rejects(unavailable);
+    const unsent = await pipeline(large);
+
+    const failures = [{ itemIdentifier: "parse-text" }];
+    expect(gone.batchItemFailures).toEqual(failures);
+    expect(unsent.batchItemFailures).toEqual(failures);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("returns the message to SQS when it cannot be sent again", async () => {
+    const event = storeText("Hello world");
+    s3Mock.on(GetObjectCommand).rejects(unavailable);
+    sqsMock.on(SendMessageCommand).rejects(unavailable);
+
+    const result = await pipeline(event);
+
+    expect(result.batchItemFailures).toEqual([
+      { itemIdentifier: "parse-text" },
+    ]);
   });
 });

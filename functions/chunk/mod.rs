@@ -1,10 +1,11 @@
 use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
-    pipeline::{message_id, receive_count},
+    embed::EMBED_CLAIM_LEASE_MS,
+    pipeline::{message_id, receive_count, send_again},
     utils::{
         capture_event, delete_chunk_vectors, delete_document_chunk_records, env, env_int, float,
-        into_row, list_document_chunk_items, now_ms, record_stage_error, set_document_status,
-        start_stage, text, truthy,
+        into_row, list_document_chunk_items, now_ms, queue_group, record_stage_error,
+        set_document_status, start_stage, text, truthy,
     },
 };
 use anyhow::{Result, anyhow, ensure};
@@ -57,6 +58,9 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
             );
             continue;
         }
+        if send_again(record, &body, &error).await {
+            continue;
+        }
         let is_content_error = error.is::<ContentError>();
         // A message the sweeper re-queued starts a new receive count, but it is
         // still a redelivery.
@@ -95,6 +99,7 @@ async fn chunk_document(
     // The message names the reset its text was parsed after. A later one means a replacement
     // or reindex queued its own message, and this text may be the old file's.
     let document = start_stage(document_id, &table_name, "CHUNKING", &now, reindexed_at).await?;
+    let user_id = text(&document, "userId");
     let previous_count = float(&document, "chunkCount") as usize;
     // A message queued before parses carried reindexedAt has none, so META's is used.
     let reset_at = document
@@ -147,7 +152,7 @@ async fn chunk_document(
         .await?;
         let queued = put_chunk_record(record, reset_at).await?;
         let messages = if queued { vec![message] } else { Vec::new() };
-        finish_chunking(document_id, 1, &messages, &now).await?;
+        finish_chunking(document_id, user_id, 1, &messages, &now).await?;
         println!("[chunk] OK: {document_id} - image -> {chunk_id}");
         return Ok(());
     }
@@ -202,7 +207,7 @@ async fn chunk_document(
         .await?;
     let messages: Vec<Value> = written.into_iter().flatten().collect();
 
-    finish_chunking(document_id, chunks.len(), &messages, &now).await?;
+    finish_chunking(document_id, user_id, chunks.len(), &messages, &now).await?;
 
     println!(
         "[chunk] OK: {document_id} - {} chunks, {} queued",
@@ -216,6 +221,7 @@ async fn chunk_document(
 /// Marks the document CHUNKED and queues its new chunks for the embed stage.
 async fn finish_chunking(
     document_id: &str,
+    user_id: &str,
     chunk_count: usize,
     messages: &[Value],
     now: &str,
@@ -255,6 +261,7 @@ async fn finish_chunking(
                     SendMessageBatchRequestEntry::builder()
                         .id(index.to_string())
                         .message_body(body)
+                        .set_message_group_id(queue_group(user_id))
                         .build()
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -309,11 +316,15 @@ async fn mark_embedded_if_done(document_id: &str, chunk_count: usize) -> Result<
     Ok(())
 }
 
-/// Writes a chunk record, returning false when it is already embedded and counted, so
-/// it is not billed twice. A chunk embedded before the last reindex is started over. SQS
+/// Writes a chunk record, returning false when it is already embedded and counted, or is being
+/// embedded, so it is not billed twice. A chunk from before the last reindex is started over. SQS
 /// can deliver a message twice as a first receive, so every delivery checks.
 async fn put_chunk_record(record: Value, reindexed_at: &str) -> Result<bool> {
-    let mut values = json!({ ":embedded": "EMBEDDED" });
+    // The message that claimed a chunk embeds it or is redelivered, so its row needs no new one.
+    let mut values = json!({
+        ":embedded": "EMBEDDED",
+        ":expired": now_ms() - EMBED_CLAIM_LEASE_MS,
+    });
     if !reindexed_at.is_empty() {
         values[":reindexedAt"] = reindexed_at.into();
     }
@@ -322,9 +333,9 @@ async fn put_chunk_record(record: Value, reindexed_at: &str) -> Result<bool> {
         .table_name(env("TABLE_NAME"))
         .set_item(item(record))
         .condition_expression(if reindexed_at.is_empty() {
-            "attribute_not_exists(pk) OR #s <> :embedded"
+            "attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired)"
         } else {
-            "attribute_not_exists(pk) OR #s <> :embedded OR createdAt < :reindexedAt"
+            "attribute_not_exists(pk) OR #s <> :embedded AND (attribute_not_exists(embedClaimedAt) OR embedClaimedAt < :expired) OR createdAt < :reindexedAt"
         })
         .set_expression_attribute_names(names([("#s", "status")]))
         .set_expression_attribute_values(item(values))

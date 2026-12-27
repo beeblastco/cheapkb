@@ -4,8 +4,8 @@ use crate::{
     pipeline::{message_id, receive_count},
     utils::{
         delay_ms, embedding_dimension, embedding_model, env, env_int, float, get_document,
-        invoke_embedding_model, max_image_upload_bytes, now_ms, random, record_embed_usage,
-        record_stage_error, slice, text, truthy,
+        invoke_embedding_model, max_image_upload_bytes, now_ms, queue_group, random,
+        record_embed_usage, record_stage_error, slice, text, truthy,
     },
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -34,7 +34,7 @@ const CONFLICT_LAST_WAIT_MS: f64 = 800.0;
 const CONFLICT_RETRIES: i32 = 15;
 // Matches the pipeline Lambda timeout, so a crashed attempt's claim has expired
 // before SQS redelivers its message (visibility timeout 900 seconds).
-const EMBED_CLAIM_LEASE_MS: i64 = 300_000;
+pub const EMBED_CLAIM_LEASE_MS: i64 = 300_000;
 // S3 Vectors allows 40 KB of metadata per vector, 2 KB of it filterable. The full
 // chunk text (about 3 KB at 700 tokens) is kept so search needs no S3 read.
 const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
@@ -808,12 +808,13 @@ async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
         };
         let wait = wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0;
         let mut entries = Vec::new();
-        for (index, (_, body)) in group.iter().enumerate() {
+        for (index, (work, body)) in group.iter().enumerate() {
             entries.push(
                 SendMessageBatchRequestEntry::builder()
                     .id(index.to_string())
                     .delay_seconds(wait as i32)
                     .message_body(body)
+                    .set_message_group_id(queue_group(&work.user_id))
                     .build()?,
             );
         }
