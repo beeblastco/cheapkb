@@ -20,6 +20,7 @@ use aws_sdk_dynamodb::types::{
 };
 use aws_sdk_s3::types::{Delete, ObjectIdentifier};
 use aws_sdk_s3vectors::types::PutInputVector;
+use aws_smithy_types::retry::RetryConfig;
 use cheapkb_documents::ContentError;
 use cheapkb_logic::{
     Row, Storage, current_cycle, fit_filterable_metadata, js, next_storage, skew_tolerant_now,
@@ -607,22 +608,29 @@ pub async fn get_usage_summary(user_id: &str, table_name: &str) -> Result<Value>
 }
 
 /// Calls the Cohere embedding model and returns one vector per input, plus the billed input
-/// tokens, which the caller passes to record_embed_usage.
+/// tokens, which the caller passes to record_embed_usage. Without retries, a refusal comes back
+/// at once instead of after the SDK's own waits.
 pub async fn invoke_embedding_model(
     body: String,
+    model_id: &str,
+    has_retries: bool,
     user_id: &str,
     accounts_table_name: &str,
     operation: &str,
     modality: &str,
 ) -> Result<(Vec<Vec<f32>>, Option<u32>)> {
     let input_tokens = Arc::new(Mutex::new(None));
+    let mut config = aws_sdk_bedrockruntime::config::Builder::new();
+    if !has_retries {
+        config = config.retry_config(RetryConfig::disabled());
+    }
     let response = aws::bedrock()
         .invoke_model()
-        .model_id(embedding_model())
+        .model_id(model_id)
         .content_type("application/json")
         .accept("application/json")
         .request_metadata(js::stringify(&json!({
-            "cheapkbEmbeddingModel": embedding_model(),
+            "cheapkbEmbeddingModel": model_id,
             "cheapkbInputModality": modality,
             "cheapkbOperation": operation,
             "cheapkbStage": env::var("DEPLOYMENT_STAGE").unwrap_or("unknown".to_owned()),
@@ -633,6 +641,7 @@ pub async fn invoke_embedding_model(
         .body(Blob::new(body))
         .customize()
         .interceptor(CaptureInputTokens(input_tokens.clone()))
+        .config_override(config)
         .send()
         .await?;
     let input_tokens = *input_tokens.lock().unwrap();
