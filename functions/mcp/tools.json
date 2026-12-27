@@ -39,7 +39,7 @@
   {
     "name": "list_documents",
     "title": "List documents",
-    "description": "List every document in the user's cheapkb with its id, folder, title, status, tags and dates, and the empty folders.",
+    "description": "List every document in the user's cheapkb with its id, folder, title, status, tags and dates, and the empty folders. To find a few documents, filter by name, tag or folder instead of reading the whole list.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -54,6 +54,14 @@
         },
         "cursor": {
           "description": "The previous page's cursor; needs limit",
+          "type": "string"
+        },
+        "name": {
+          "description": "Only documents whose title or file name contains this, in any case",
+          "type": "string"
+        },
+        "tag": {
+          "description": "Only documents with this exact tag",
           "type": "string"
         }
       }

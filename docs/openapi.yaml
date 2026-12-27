@@ -141,6 +141,16 @@ paths:
           required: false
           description: Only documents and empty folders in this folder or under it
           schema: { $ref: "#/components/schemas/FolderPath" }
+        - name: name
+          in: query
+          required: false
+          description: Only documents whose title or file name contains this, in any case. The response then has no folders. Not with since
+          schema: { type: string }
+        - name: tag
+          in: query
+          required: false
+          description: Only documents with this exact tag. The response then has no folders. Not with since
+          schema: { type: string }
         - name: limit
           in: query
           required: false
