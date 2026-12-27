@@ -99,13 +99,13 @@ describe("chunk records", () => {
     ]);
   });
 
-  it("writes every chunk of a long document across write groups", async () => {
+  it("queues every chunk of a long document once, up to 96 or 240 KB a message", async () => {
     dynamoMock.on(PutCommand).resolves({});
     dynamoMock.on(UpdateCommand).resolves({});
     dynamoMock.on(UpdateCommand, { ReturnValues: "ALL_NEW" }).resolves({
       Attributes: { userId: "owner", title: "Title" },
     });
-    const text = Array.from({ length: 12_000 }, (_, i) => `word${i}`).join(" ");
+    const text = Array.from({ length: 60_000 }, (_, i) => `word${i}`).join(" ");
     s3Mock.on(GetObjectCommand).resolves({
       Body: {
         transformToString: async () =>
@@ -125,8 +125,25 @@ describe("chunk records", () => {
 
     expect(result.batchItemFailures).toEqual([]);
     const written = dynamoMock.commandCalls(PutCommand).length;
-    expect(written).toBeGreaterThan(10);
-    expect(sentMessages()).toHaveLength(written);
+    expect(written).toBeGreaterThan(200);
+    const messages = sentMessages();
+    const chunkIds = messages.flatMap((message) =>
+      (message.chunks as Array<{ chunkId: string }>).map(
+        (chunk) => chunk.chunkId,
+      ),
+    );
+    expect(chunkIds).toEqual(
+      Array.from({ length: written }, (_, i) => `chunk_doc-1_${i}`),
+    );
+    expect(messages.length).toBeLessThanOrEqual(Math.ceil(written / 60));
+    expect(messages[0]).toMatchObject({ stage: "embed", documentId: "doc-1" });
+    // SQS refuses a batch over 256 KB, however few messages it has.
+    for (const call of sqsMock.commandCalls(SendMessageBatchCommand)) {
+      const bytes = (call.args[0].input.Entries ?? []).map((entry) =>
+        Buffer.byteLength(entry.MessageBody!),
+      );
+      expect(bytes.reduce((sum, size) => sum + size, 0)).toBeLessThan(262_144);
+    }
   });
 
   it("does not emit the overlap tail again as its own chunk", async () => {

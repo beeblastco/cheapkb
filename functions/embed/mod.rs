@@ -15,11 +15,18 @@ use aws_sdk_s3vectors::types::{PutInputVector, VectorData};
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use base64::{prelude::BASE64_STANDARD, write::EncoderStringWriter};
 use cheapkb_documents::{ContentError, tokenizer};
-use cheapkb_logic::{Row, fit_filterable_metadata, js, pack_embedding_batches, truncate_utf8};
-use futures::future::{BoxFuture, FutureExt, join, join_all};
+use cheapkb_logic::{
+    Row, fit_filterable_metadata, js, pack_embedding_batches, pack_send_batches, truncate_utf8,
+};
+use futures::{
+    StreamExt,
+    future::{BoxFuture, FutureExt, join, join_all},
+    stream,
+};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Write, sync::Arc};
 
+const CLAIM_CONCURRENCY: usize = 32;
 // Waits double from the first to the last, then repeat: about 10 seconds in all. A batch marks
 // at most ten documents, so even every one of them conflicting stays inside the 300 second timeout.
 const CONFLICT_FIRST_WAIT_MS: f64 = 50.0;
@@ -40,7 +47,6 @@ const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
 const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
 const THROTTLE_RESENDS: i32 = 5;
 const THROTTLE_SECOND_WAIT_SECONDS: f64 = 120.0;
-const SEND_BATCH: usize = 10;
 
 type LoadedDocuments = HashMap<String, Result<Option<Row>, Arc<anyhow::Error>>>;
 
@@ -64,7 +70,7 @@ enum Loaded {
 struct EmbeddingChunk {
     attempt: i64,
     /// The message as SQS delivered it, to send it again when Bedrock refuses it.
-    body: Value,
+    body: Arc<Value>,
     chunk_id: String,
     created_at: String,
     document_id: String,
@@ -78,7 +84,7 @@ struct EmbeddingChunk {
 
 struct EmbeddingWork {
     attempt: i64,
-    body: Value,
+    body: Arc<Value>,
     chunk_id: String,
     claimed_at: f64,
     created_at: String,
@@ -101,12 +107,12 @@ struct Failure {
 
 /// Embed stage entry, called by the pipeline router with embed records.
 pub async fn handler(records: &[Value]) -> Vec<String> {
-    let mut chunks = Vec::new();
+    let mut messages = Vec::new();
     let mut failed: Vec<String> = Vec::new();
 
     for record in records {
         match parse_embed_record(record) {
-            Some(chunk) => chunks.push(chunk),
+            Some(chunks) => messages.push(chunks),
             None => failed.push(message_id(record)),
         }
     }
@@ -116,8 +122,11 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
         0 => 10,
         size => size.max(1) as usize,
     };
-    for batch in chunks.chunks(batch_size) {
-        let failures = batch_process(batch).await.unwrap_or_else(|error| {
+    while !messages.is_empty() {
+        let rest = messages.split_off(messages.len().min(batch_size));
+        let batch: Vec<EmbeddingChunk> = messages.into_iter().flatten().collect();
+        messages = rest;
+        let failures = batch_process(&batch).await.unwrap_or_else(|error| {
             eprintln!("[embed] Batch failed: {error:#}");
             let error = Arc::new(error);
             batch.iter().map(|chunk| failure(chunk, &error)).collect()
@@ -191,7 +200,11 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
     .await
     .into_iter()
     .collect();
-    let loaded = join_all(batch.iter().map(|chunk| load_chunk(chunk, &documents))).await;
+    let loaded: Vec<_> = stream::iter(batch)
+        .map(|chunk| load_chunk(chunk, &documents))
+        .buffered(CLAIM_CONCURRENCY)
+        .collect()
+        .await;
     for (chunk, loaded) in batch.iter().zip(loaded) {
         match loaded {
             Ok(Loaded::Dropped) => {}
@@ -758,33 +771,49 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
     Ok(embeddings)
 }
 
-/// Puts refused chunks back on the queue with a delay and returns the messages SQS took.
-/// Their claims go first, since a message that finds its chunk claimed is dropped.
+/// Puts messages with refused chunks back on the queue with a delay and returns the ones SQS
+/// took. Their claims go first, since a message drops every chunk it finds claimed.
 async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
-    let released = join_all(refused.iter().map(|work| release_claim(work))).await;
-    let ready: Vec<&EmbeddingWork> = refused
+    let released: Vec<bool> = stream::iter(refused)
+        .map(async |work| release_claim(work).await.unwrap_or(false))
+        .buffered(CLAIM_CONCURRENCY)
+        .collect()
+        .await;
+    let held: Vec<&str> = refused
         .iter()
         .zip(released)
-        .filter_map(|(work, released)| released.unwrap_or(false).then_some(*work))
+        .filter_map(|(work, released)| (!released).then_some(work.message_id.as_str()))
         .collect();
+    // A message with a claim that stayed waits for SQS, which outlasts the claim's lease.
+    let mut ready: Vec<(&EmbeddingWork, String)> = Vec::new();
+    for work in refused {
+        let is_ready = ready
+            .iter()
+            .any(|(seen, _)| seen.message_id == work.message_id);
+        if !is_ready && !held.contains(&work.message_id.as_str()) {
+            let mut body = (*work.body).clone();
+            body["throttles"] = (throttles(&work.body) + 1).into();
+            ready.push((work, js::stringify(&body)));
+        }
+    }
+    let sizes: Vec<usize> = ready.iter().map(|(_, body)| body.len()).collect();
     let mut sent = Vec::new();
-    for group in ready.chunks(SEND_BATCH) {
+    for batch in pack_send_batches(&sizes).map_err(|error| anyhow!(error))? {
+        let group = &ready[batch];
         // One wait for the group, so its chunks come back as one batch and one Bedrock call.
-        let resends = group.iter().map(|work| throttles(&work.body)).max();
+        let resends = group.iter().map(|(work, _)| throttles(&work.body)).max();
         let wait = match resends.unwrap_or(0) {
             0 => THROTTLE_FIRST_WAIT_SECONDS,
             resends => THROTTLE_SECOND_WAIT_SECONDS * 2f64.powi(resends - 1),
         };
         let wait = wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0;
         let mut entries = Vec::new();
-        for (index, work) in group.iter().enumerate() {
-            let mut body = work.body.clone();
-            body["throttles"] = (throttles(&work.body) + 1).into();
+        for (index, (_, body)) in group.iter().enumerate() {
             entries.push(
                 SendMessageBatchRequestEntry::builder()
                     .id(index.to_string())
                     .delay_seconds(wait as i32)
-                    .message_body(js::stringify(&body))
+                    .message_body(body)
                     .build()?,
             );
         }
@@ -795,10 +824,13 @@ async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
             .send()
             .await?;
         for entry in response.successful {
-            sent.push(group[entry.id.parse::<usize>()?].message_id.clone());
+            sent.push(group[entry.id.parse::<usize>()?].0.message_id.clone());
         }
     }
-    println!("[embed] Bedrock refused: {} chunks sent again", sent.len());
+    println!(
+        "[embed] Bedrock refused: {} messages sent again",
+        sent.len()
+    );
 
     Ok(sent)
 }
@@ -938,35 +970,52 @@ fn is_refused(error: &anyhow::Error) -> bool {
         })
 }
 
-/// Reads one embed record, or returns None after logging why it is unusable.
-fn parse_embed_record(record: &Value) -> Option<EmbeddingChunk> {
+/// Reads an embed record's chunks, or returns None after logging why it is unusable. A chunk
+/// that travels alone is the message itself.
+fn parse_embed_record(record: &Value) -> Option<Vec<EmbeddingChunk>> {
     let Ok(body) = js::parse(record["body"].as_str().unwrap_or("")) else {
         eprintln!("[embed] Invalid JSON in record: {}", message_id(record));
         return None;
     };
-    let text_of = |field: &str| body[field].as_str().unwrap_or("").to_owned();
+    let body = Arc::new(body);
+    let chunks = match body["chunks"].as_array() {
+        Some(chunks) => chunks.as_slice(),
+        None => std::slice::from_ref(&*body),
+    };
+    let parsed: Option<Vec<EmbeddingChunk>> = chunks
+        .iter()
+        .map(|chunk| parse_chunk(chunk, &body, record))
+        .collect();
+    if parsed.is_none() {
+        eprintln!("[embed] Missing required fields: {}", message_id(record));
+    }
+
+    parsed
+}
+
+fn parse_chunk(chunk: &Value, body: &Arc<Value>, record: &Value) -> Option<EmbeddingChunk> {
+    let text_of = |field: &str| chunk[field].as_str().unwrap_or("").to_owned();
     let (chunk_id, created_at, document_id) = (
         text_of("chunkId"),
         text_of("createdAt"),
         text_of("documentId"),
     );
     if document_id.is_empty() || chunk_id.is_empty() || created_at.is_empty() {
-        eprintln!("[embed] Missing required fields: {}", message_id(record));
         return None;
     }
 
     Some(EmbeddingChunk {
         attempt: receive_count(record),
+        body: body.clone(),
         chunk_id,
         created_at,
         document_id,
-        is_image: body["modality"] == "image",
+        is_image: chunk["modality"] == "image",
         message_id: message_id(record),
-        page_end: body.get("pageEnd").cloned(),
-        page_start: body.get("pageStart").cloned(),
+        page_end: chunk.get("pageEnd").cloned(),
+        page_start: chunk.get("pageStart").cloned(),
         text: text_of("text"),
-        token_count: body["tokenCount"].as_u64().unwrap_or(0) as usize,
-        body,
+        token_count: chunk["tokenCount"].as_u64().unwrap_or(0) as usize,
     })
 }
 
