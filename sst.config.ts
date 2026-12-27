@@ -938,6 +938,7 @@ export default $config({
         },
         {
           actions: [
+            "dynamodb:BatchGetItem",
             "dynamodb:BatchWriteItem",
             "dynamodb:Query",
             "dynamodb:UpdateItem",
