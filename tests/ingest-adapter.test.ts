@@ -1,4 +1,7 @@
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from "@aws-sdk/client-dynamodb";
 import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
@@ -212,6 +215,39 @@ describe("S3 ingest adapter", () => {
     expect(charge?.[1]?.Update?.ExpressionAttributeValues?.[":counted"]).toBe(
       100,
     );
+  });
+
+  it("stops after three tries when the document, not the account row, refuses the charge", async () => {
+    dynamoMock.on(GetCommand).callsFake((input) => {
+      if (input.Key?.sk === "PROFILE") {
+        return {
+          Item: { storageBytes: 0, createdAt: new Date().toISOString() },
+        };
+      }
+      if (input.Key?.pk === "ACCOUNT#user-1") return {};
+      return {
+        Item: { status: "UPLOADED", mimeType: "text/plain", userId: "user-1" },
+      };
+    });
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(TransactWriteCommand).rejects(
+      new TransactionCanceledException({
+        $metadata: {},
+        message: "cancelled",
+        CancellationReasons: [
+          { Code: "None" },
+          { Code: "ConditionalCheckFailed" },
+          { Code: "None" },
+        ],
+      }),
+    );
+
+    await expect(handler(s3Event("raw/doc-1/sample.txt", 100))).rejects.toThrow(
+      "Storage usage changed concurrently",
+    );
+
+    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(3);
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 
   it("rolls back to uploaded when usage accounting fails", async () => {
@@ -671,48 +707,56 @@ describe("S3 ingest adapter", () => {
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 
-  it("charges a token-less overwrite while a replacement is pending", async () => {
-    const now = new Date().toISOString();
-    dynamoMock.on(GetCommand).callsFake((input) => {
-      if (input.Key?.pk === "ACCOUNT#user-1" && input.Key?.sk === "PROFILE") {
+  it.each([
+    ["an overwrite", "EMBEDDED", 20],
+    ["the first form's late file", "UPLOADED", undefined],
+  ])(
+    "charges %s without a token while a replacement is pending",
+    async (_name, status, countedBytes) => {
+      const now = new Date().toISOString();
+      dynamoMock.on(GetCommand).callsFake((input) => {
+        if (input.Key?.pk === "ACCOUNT#user-1" && input.Key?.sk === "PROFILE") {
+          return {
+            Item: {
+              pk: "ACCOUNT#user-1",
+              sk: "PROFILE",
+              storageBytes: countedBytes ?? 0,
+              storageCostCycleStart: now,
+              storageCostNano: 0,
+              storageCostUpdatedAt: now,
+              createdAt: now,
+            },
+          };
+        }
+        if (input.Key?.pk === "ACCOUNT#user-1") return {};
         return {
           Item: {
-            pk: "ACCOUNT#user-1",
-            sk: "PROFILE",
-            storageBytes: 20,
-            storageCostCycleStart: now,
-            storageCostNano: 0,
-            storageCostUpdatedAt: now,
-            createdAt: now,
+            status: status,
+            mimeType: "text/plain",
+            userId: "user-1",
+            countedBytes: countedBytes,
+            replacementToken: "token-1",
           },
         };
-      }
-      if (input.Key?.pk === "ACCOUNT#user-1") return {};
-      return {
-        Item: {
-          status: "EMBEDDED",
-          mimeType: "text/plain",
-          userId: "user-1",
-          countedBytes: 20,
-          replacementToken: "token-1",
-        },
-      };
-    });
-    dynamoMock.on(TransactWriteCommand).resolves({});
-    s3Mock
-      .on(HeadObjectCommand)
-      .resolves({ Metadata: {}, ContentLength: 5000 });
+      });
+      dynamoMock.on(TransactWriteCommand).resolves({});
+      s3Mock
+        .on(HeadObjectCommand)
+        .resolves({ Metadata: {}, ContentLength: 5000 });
 
-    await handler(s3Event("raw/doc-1/sample.txt", 5000));
+      await handler(s3Event("raw/doc-1/sample.txt", 5000));
 
-    const storageUpdate = dynamoMock
-      .commandCalls(TransactWriteCommand)
-      .map((call) => call.args[0].input.TransactItems?.[0].Update)
-      .find((update) => update?.ExpressionAttributeValues?.[":nextBytes"]);
-    expect(storageUpdate?.ExpressionAttributeValues?.[":nextBytes"]).toBe(5000);
-    expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(0);
-    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
-  });
+      const storageUpdate = dynamoMock
+        .commandCalls(TransactWriteCommand)
+        .map((call) => call.args[0].input.TransactItems?.[0].Update)
+        .find((update) => update?.ExpressionAttributeValues?.[":nextBytes"]);
+      expect(storageUpdate?.ExpressionAttributeValues?.[":nextBytes"]).toBe(
+        5000,
+      );
+      expect(vectorsMock.commandCalls(DeleteVectorsCommand)).toHaveLength(0);
+      expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+    },
+  );
 
   it("fails and charges a new upload once the monthly allowance is spent", async () => {
     const now = new Date().toISOString();
