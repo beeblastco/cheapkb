@@ -2,6 +2,8 @@ use std::ops::Range;
 
 const MAX_COHERE_ITEMS: usize = 96;
 const MAX_COHERE_REQUEST_BYTES: usize = 19 * 1024 * 1024;
+// Below MAX_QUEUE_BYTES, since a message grows by a resend count before it is sent again.
+const MAX_EMBED_MESSAGE_BYTES: usize = 239 * 1024;
 // SQS takes 256 KB in one message or one batch of messages; this leaves room for its fields.
 const MAX_QUEUE_BYTES: usize = 240 * 1024;
 const MAX_SEND_ITEMS: usize = 10;
@@ -32,23 +34,29 @@ pub fn pack_embed_messages(
     items: &[usize],
     empty_bytes: usize,
 ) -> Result<Vec<Range<usize>>, String> {
-    pack_queue(items, empty_bytes, MAX_COHERE_ITEMS)
+    pack_queue(
+        items,
+        empty_bytes,
+        MAX_COHERE_ITEMS,
+        MAX_EMBED_MESSAGE_BYTES,
+    )
 }
 
 /// Groups messages by their bytes into SQS batches of at most 10.
 pub fn pack_send_batches(items: &[usize]) -> Result<Vec<Range<usize>>, String> {
-    pack_queue(items, 0, MAX_SEND_ITEMS)
+    pack_queue(items, 0, MAX_SEND_ITEMS, MAX_QUEUE_BYTES)
 }
 
 fn pack_queue(
     items: &[usize],
     empty_bytes: usize,
     max_items: usize,
+    max_bytes: usize,
 ) -> Result<Vec<Range<usize>>, String> {
     let items: Vec<((), usize)> = items.iter().map(|bytes| ((), *bytes)).collect();
     let mut batches = Vec::new();
 
-    pack(&items, empty_bytes, max_items, MAX_QUEUE_BYTES, |batch| {
+    pack(&items, empty_bytes, max_items, max_bytes, |batch| {
         batches.push(batch);
     })
     .then_some(batches)

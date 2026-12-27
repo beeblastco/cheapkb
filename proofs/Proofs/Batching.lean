@@ -216,6 +216,7 @@ def anchors : List (String × String) :=
    ("functions/utils.rs", "const VECTOR_DELETE_BATCH: usize = 500;"),
    ("functions/utils.rs", "vector_keys.chunks(VECTOR_DELETE_BATCH)"),
    ("functions/utils.rs", "for batch in chunk_items.chunks(25) {"),
+   ("functions/logic/batching.rs", "const MAX_EMBED_MESSAGE_BYTES: usize = 239 * 1024;"),
    ("functions/logic/batching.rs", "const MAX_QUEUE_BYTES: usize = 240 * 1024;"),
    ("functions/logic/batching.rs", "const MAX_SEND_ITEMS: usize = 10;"),
    ("functions/chunk/mod.rs", "pack_embed_messages(&sizes, wrap(&[]).len())"),
