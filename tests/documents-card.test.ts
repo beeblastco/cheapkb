@@ -90,6 +90,7 @@ describe("documents card", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -113,35 +114,19 @@ describe("documents card", () => {
   });
 
   it("holds unsent files through a network drop and sends each file once", async () => {
-    const sent: string[] = [];
-    const drops: Array<() => void> = [];
-    let down = false;
-    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
-      if (down) return Promise.reject(new TypeError("Failed to fetch"));
-      if (!url.endsWith("/upload")) return Promise.resolve(new Response("{}"));
-      sent.push(JSON.parse(String(init.body)).filename);
-      return new Promise<Response>((_resolve, reject) => {
-        drops.push(() => reject(new TypeError("Failed to fetch")));
-      });
-    });
-    await drop(["a", "b", "c", "d", "e"].map((name) => entry(`${name}.txt`)));
-    await click("Sync");
-    await settle(() => expect(sent).toHaveLength(3));
+    const network = await loseConnection();
+    expect(document.body.textContent).toContain("Waiting2");
+    expect(network.checks).toBe(1);
 
-    down = true;
-    await act(async () => drops.forEach((fail) => fail()));
-    await settle(() => expect(document.body.textContent).toContain("Waiting2"));
-    expect(sent.toSorted()).toEqual(["a.txt", "b.txt", "c.txt"]);
+    // The workers share one check, however many of them wait.
+    await pass(5000);
+    expect(network.checks).toBe(2);
+    expect(network.sent.toSorted()).toEqual(["a.txt", "b.txt", "c.txt"]);
 
-    // The browser can say it is online before anything gets through.
-    await act(async () => window.dispatchEvent(new Event("online")));
-    await act(async () => window.dispatchEvent(new Event("online")));
-    expect(sent).toHaveLength(3);
-
-    down = false;
-    await act(async () => window.dispatchEvent(new Event("online")));
-    await settle(() => expect(sent).toHaveLength(5));
-    expect(sent.toSorted()).toEqual([
+    network.down = false;
+    await pass(5000);
+    expect(network.checks).toBe(3);
+    expect(network.sent.toSorted()).toEqual([
       "a.txt",
       "b.txt",
       "c.txt",
@@ -149,6 +134,18 @@ describe("documents card", () => {
       "e.txt",
     ]);
     expect(document.body.textContent).toContain("Syncing2");
+  });
+
+  it("fails the waiting files when the connection stays down", async () => {
+    const network = await loseConnection();
+    await pass(11 * 60_000);
+
+    expect(network.checks).toBe(120);
+    expect(network.sent).toHaveLength(3);
+    expect(notices).toEqual([
+      "Sync failed: 0 synced, 5 failed. See the rows for details.",
+    ]);
+    expect(document.body.textContent).toContain("Sync5");
   });
 
   it("keeps a folder created while a refused delete was running", async () => {
@@ -216,6 +213,37 @@ async function drop(entries: object[]): Promise<Event> {
   return event;
 }
 
+/** Syncs five files and drops the connection while the first three are being sent. */
+async function loseConnection() {
+  const network = { checks: 0, down: false, sent: [] as string[] };
+  const drops: Array<() => void> = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url === "/") network.checks += 1;
+    if (network.down) return Promise.reject(new TypeError("Failed to fetch"));
+    if (!url.endsWith("/upload")) return Promise.resolve(new Response("{}"));
+    network.sent.push(JSON.parse(String(init.body)).filename);
+    return new Promise<Response>((_resolve, reject) => {
+      drops.push(() => reject(new TypeError("Failed to fetch")));
+    });
+  });
+  await drop(["a", "b", "c", "d", "e"].map((name) => entry(`${name}.txt`)));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await click("Sync");
+  await vi.waitFor(() => expect(network.sent).toHaveLength(3));
+  network.down = true;
+  await act(async () => drops.forEach((fail) => fail()));
+  await pass(0);
+
+  return network;
+}
+
+/** Lets fake time pass and renders what it changed. */
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
 /** Presses a key on a folder's row in the tree. */
 async function press(path: string, key: string): Promise<void> {
   const row = [...document.querySelectorAll("[role=tree] [data-key]")].find(
@@ -226,14 +254,6 @@ async function press(path: string, key: string): Promise<void> {
     row!.dispatchEvent(
       new KeyboardEvent("keydown", { bubbles: true, key: key }),
     );
-  });
-}
-
-/** Renders pending updates until the check passes. */
-async function settle(check: () => void): Promise<void> {
-  await vi.waitFor(async () => {
-    await act(async () => {});
-    check();
   });
 }
 

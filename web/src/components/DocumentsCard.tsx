@@ -180,6 +180,9 @@ const BULK_DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 const DELETE_DIALOG = AlertDialogPrimitive.createHandle<string>();
 // How long a folder that took a move glows, as long as a row's landing flash.
 const LANDED_MS = 700;
+// Checks before a sync without a connection gives up, about 10 minutes or 30 if each one hangs.
+const NETWORK_CHECKS = 120;
+const NETWORK_CHECK_TIMEOUT_MS = 10000;
 // A file waiting to start keeps its state, so this line is its only sign.
 const WAITING_FOR_NETWORK = "Waiting for a connection";
 const WAITING_FOR_SLOT = "Waiting for a processing slot";
@@ -1221,12 +1224,6 @@ export function DocumentsCard({
 
     let nextIndex = 0;
     let uploading = 0;
-    // navigator.onLine can be wrong both ways, so only a request that gets through clears this.
-    let offline = !navigator.onLine;
-    const goOffline = (): void => {
-      offline = true;
-    };
-    window.addEventListener("offline", goOffline);
     const retries = new Map<string, number>();
     const isFull = (): boolean =>
       countProcessingDocuments(documentsRef.current) + uploading >=
@@ -1239,46 +1236,47 @@ export function DocumentsCard({
       pending.splice(nextIndex, waiting.length, ...kept);
       setSyncLeft((left) => left - (waiting.length - kept.length));
     };
-    const markWaiting = (itemId: string, reason: string): void => {
-      const current = itemsRef.current.find((queued) => queued.id === itemId);
-      if (!current || current.progress === reason) return;
-      updateItem(itemId, { error: "", progress: reason, state: "READY" });
-    };
-    /** Asks the site itself, then waits for the browser's online event or the next check. */
-    const waitForNetwork = async (item: UploadQueueItem): Promise<void> => {
+    // Set only when a request gets no answer, so any other sync never checks the connection.
+    let offline = false;
+    let failedChecks = 0;
+    let networkCheck: Promise<void> | undefined;
+    /** Asks the site itself, since navigator.onLine can be wrong both ways. */
+    const checkNetwork = async (): Promise<void> => {
+      if (failedChecks >= NETWORK_CHECKS) {
+        throw new Error("Network error. Please check your connection.");
+      }
+      if (failedChecks) await delay(PROCESSING_POLL_MS);
       try {
         await fetch("/", {
           cache: "no-store",
           method: "HEAD",
-          signal: AbortSignal.timeout(PROCESSING_POLL_MS),
+          signal: AbortSignal.timeout(NETWORK_CHECK_TIMEOUT_MS),
         });
         offline = false;
+        failedChecks = 0;
       } catch {
-        markWaiting(item.id, WAITING_FOR_NETWORK);
-        await Promise.race([
-          delay(PROCESSING_POLL_MS),
-          new Promise((resolve) => {
-            window.addEventListener("online", resolve, {
-              once: true,
-              signal: AbortSignal.timeout(PROCESSING_POLL_MS),
-            });
-          }),
-        ]);
-        dropRemoved();
+        failedChecks += 1;
       }
+      networkCheck = undefined;
+      dropRemoved();
+    };
+    /** Holds a worker's file as removable until the check all workers share ends. */
+    const waitForNetwork = async (item: UploadQueueItem): Promise<void> => {
+      networkCheck ??= checkNetwork();
+      await networkCheck;
+      updateItem(item.id, {
+        error: "",
+        progress: offline ? WAITING_FOR_NETWORK : WAITING_FOR_SLOT,
+        state: "READY",
+      });
     };
     /** Waits for a connection, room or a folder move before the worker checks again. */
     const uploadWait = (
       item: UploadQueueItem,
     ): Promise<unknown> | undefined => {
       if (!isStillQueued(item.id)) return undefined;
-      if (offline) {
-        return waitForNetwork(item);
-      }
+      if (offline) return waitForNetwork(item);
       if (isFull()) {
-        // A waiting file is READY, so it stays selectable and removable, a retried
-        // failure included.
-        markWaiting(item.id, WAITING_FOR_SLOT);
         return delay(PROCESSING_POLL_MS).then((): Promise<void> | undefined => {
           dropRemoved();
           // The app's poll pauses in hidden tabs.
@@ -1309,6 +1307,15 @@ export function DocumentsCard({
           try {
             // Each queued file keeps counting until it finishes, so wait for room
             // under the server's cap rather than spend upload requests on 429s.
+            // A waiting file is READY, so it stays selectable and removable, a retried
+            // failure included.
+            if (isFull()) {
+              updateItem(item.id, {
+                error: "",
+                progress: WAITING_FOR_SLOT,
+                state: "READY",
+              });
+            }
             for (let wait = uploadWait(item); wait; wait = uploadWait(item)) {
               await wait;
             }
@@ -1388,7 +1395,7 @@ export function DocumentsCard({
               code?: string;
               status?: number;
             };
-            // Without an answer from the API the network may be down, so the next file checks.
+            // Without an API status the connection may be lost, so the next file checks it first.
             if (!status) offline = true;
             if (code === "PROCESSING_LIMIT" && attempts < PROCESSING_RETRIES) {
               retries.set(item.id, attempts + 1);
@@ -1430,7 +1437,6 @@ export function DocumentsCard({
       },
     );
     await Promise.all(workers);
-    window.removeEventListener("offline", goOffline);
 
     syncingRef.current = false;
     setSyncing(false);
