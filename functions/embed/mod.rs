@@ -27,7 +27,7 @@ const CONFLICT_LAST_WAIT_MS: f64 = 800.0;
 const CONFLICT_RETRIES: i32 = 15;
 // Matches the pipeline Lambda timeout, so a crashed attempt's claim has expired
 // before SQS redelivers its message (visibility timeout 900 seconds).
-const EMBED_CLAIM_LEASE_MS: i64 = 300_000;
+pub const EMBED_CLAIM_LEASE_MS: i64 = 300_000;
 // S3 Vectors allows 40 KB of metadata per vector, 2 KB of it filterable. The full
 // chunk text (about 3 KB at 700 tokens) is kept so search needs no S3 read.
 const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;

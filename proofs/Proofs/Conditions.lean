@@ -240,8 +240,11 @@ def chunkVals (gen resetAt : Nat) : String → Val := fun v =>
 
 def markChunk : Cond :=
   .present "pk" AND .eq "createdAt" ":createdAt" AND (.absent "#s" OR .ne "#s" ":embedded")
-def putChunkFirst : Cond := .absent "pk" OR .ne "#s" ":embedded"
-def putChunkAfterReset : Cond := .absent "pk" OR .ne "#s" ":embedded" OR .lt "createdAt" ":reindexedAt"
+/-- No embed holds the chunk: it was never claimed, or its claim is older than the lease. -/
+def claimFree : Cond := .absent "embedClaimedAt" OR .lt "embedClaimedAt" ":expired"
+def putChunkFirst : Cond := .absent "pk" OR .ne "#s" ":embedded" AND claimFree
+def putChunkAfterReset : Cond :=
+  .absent "pk" OR .ne "#s" ":embedded" AND claimFree OR .lt "createdAt" ":reindexedAt"
 
 /-- `Step.mark`'s row guard: the row exists, has the message's generation and is not EMBEDDED. -/
 theorem markChunk_iff (m : Bool) (other : Option String) (ho : other ≠ some "EMBEDDED") (g ra : Nat)
@@ -254,27 +257,46 @@ theorem markChunk_iff (m : Bool) (other : Option String) (ho : other ≠ some "E
     cases he : x.embedded <;> cases other <;>
       simp_all [eval, markChunk, chunkItem, chunkVals]
 
-/-- `Step.chunkRow`'s guard, `mayPut`. A chunk row always has a status, which `other` gives. -/
+/-- A chunk row with the time an embed claimed it, if one did. -/
+def claimedItem (claim : Option Nat) (item : Item) : Item := fun a =>
+  if a = "embedClaimedAt" then claim.map .num else item a
+
+def putVals (gen resetAt expired : Nat) : String → Val := fun v =>
+  if v = ":expired" then .num expired else chunkVals gen resetAt v
+
+/-- Whether an embed may still be working on the chunk. -/
+def isHeld (claim : Option Nat) (expired : Nat) : Bool := claim.any fun c => decide (expired ≤ c)
+
+/-- `Step.chunkRow`'s guard is `mayPut`, and a row an embed holds is only written over when it is
+from before the reset. A write refused for its claim changes nothing, so it is no step. A chunk
+row always has a status, which `other` gives. -/
 theorem putChunk_iff (m : Bool) (other : String) (ho : other ≠ "EMBEDDED") (s : EmbedProtocol.St)
-    (i g ra : Nat) :
-    eval m (chunkVals g ra) (chunkItem (some other) (s.rows i)) putChunkAfterReset =
-      EmbedProtocol.mayPut s i ra := by
+    (i g ra expired : Nat) (claim : Option Nat) :
+    eval m (putVals g ra expired) (claimedItem claim (chunkItem (some other) (s.rows i)))
+      putChunkAfterReset =
+      (EmbedProtocol.mayPut s i ra &&
+        (!isHeld claim expired || (s.rows i).all fun r => decide (r.gen < ra))) := by
   cases hr : s.rows i with
-  | none => simp [eval, putChunkAfterReset, chunkItem, EmbedProtocol.mayPut, hr]
+  | none => simp [eval, putChunkAfterReset, claimedItem, chunkItem, EmbedProtocol.mayPut, hr]
   | some x =>
-    cases he : x.embedded <;>
-      simp_all [eval, putChunkAfterReset, chunkItem, chunkVals, EmbedProtocol.mayPut, numCmp]
+    cases he : x.embedded <;> cases claim <;>
+      simp_all [eval, putChunkAfterReset, claimFree, claimedItem, chunkItem, putVals, chunkVals,
+        EmbedProtocol.mayPut, isHeld, numCmp] <;>
+      grind
 
 /-- Without a reindex the shorter condition is the same guard with `ra = 0`. -/
 theorem putChunkFirst_iff (m : Bool) (other : String) (ho : other ≠ "EMBEDDED")
-    (s : EmbedProtocol.St) (i g : Nat) :
-    eval m (chunkVals g 0) (chunkItem (some other) (s.rows i)) putChunkFirst =
-      EmbedProtocol.mayPut s i 0 := by
+    (s : EmbedProtocol.St) (i g expired : Nat) (claim : Option Nat) :
+    eval m (putVals g 0 expired) (claimedItem claim (chunkItem (some other) (s.rows i)))
+      putChunkFirst =
+      (EmbedProtocol.mayPut s i 0 && (!isHeld claim expired || (s.rows i).isNone)) := by
   cases hr : s.rows i with
-  | none => simp [eval, putChunkFirst, chunkItem, EmbedProtocol.mayPut, hr]
+  | none => simp [eval, putChunkFirst, claimedItem, chunkItem, EmbedProtocol.mayPut, hr]
   | some x =>
-    cases he : x.embedded <;>
-      simp_all [eval, putChunkFirst, chunkItem, chunkVals, EmbedProtocol.mayPut]
+    cases he : x.embedded <;> cases claim <;>
+      simp_all [eval, putChunkFirst, claimFree, claimedItem, chunkItem, putVals, chunkVals,
+        EmbedProtocol.mayPut, isHeld, numCmp] <;>
+      grind
 
 /-- META for the counter: reindexedAt is missing until the first reset. -/
 def metaItem (status : Status) (count resetAt : Nat) : Item := fun a =>
