@@ -1,5 +1,6 @@
 import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
+  BatchGetCommand,
   BatchWriteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -50,20 +51,26 @@ describe("DELETE /account/data", () => {
     dynamoMock.on(PutCommand).resolves({});
     // Marking returns the consistent row, which is where counted bytes come from.
     dynamoMock.on(UpdateCommand).callsFake((input) => ({
-      Attributes: { countedBytes: input.Key.pk === "DOC#a" ? 100 : 50 },
+      Attributes: {
+        pk: input.Key.pk,
+        status: "EMBEDDED",
+        countedBytes: input.Key.pk === "DOC#a" ? 100 : 50,
+      },
     }));
     dynamoMock.on(TransactWriteCommand).resolves({});
     dynamoMock.on(BatchWriteCommand).resolves({});
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [
-        {
-          pk: "DOC#a",
-          sk: "META",
-          countedBytes: 100,
-          sourceKey: "raw/a/a.pdf",
-        },
-        { pk: "DOC#b", sk: "META", countedBytes: 50, sourceKey: "raw/b/b.md" },
-      ],
+      Items: [{ pk: "DOC#a" }, { pk: "DOC#b" }],
+    });
+    dynamoMock.on(BatchGetCommand).callsFake((input) => {
+      const rows = [
+        { pk: "DOC#a", userId: "owner", sourceKey: "raw/a/a.pdf" },
+        { pk: "DOC#b", userId: "owner", sourceKey: "raw/b/b.md" },
+      ];
+      const asked = input.RequestItems.meta.Keys.map((key: any) => key.pk);
+      return {
+        Responses: { meta: rows.filter((row) => asked.includes(row.pk)) },
+      };
     });
     dynamoMock
       .on(QueryCommand, { TableName: "tags" })
@@ -79,6 +86,7 @@ describe("DELETE /account/data", () => {
     const now = new Date().toISOString();
     dynamoMock.on(GetCommand).callsFake((input) => {
       if (input.TableName === "rate-limits") return {};
+      if (input.ProjectionExpression === "recentUploads") return {};
       reads += 1;
       return {
         Item: {
@@ -94,8 +102,70 @@ describe("DELETE /account/data", () => {
 
     await handler(apiEvent());
 
-    expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+    // Only the refund of the two documents' 150 bytes is written.
+    expect(
+      dynamoMock
+        .commandCalls(TransactWriteCommand)
+        .map(
+          (c) =>
+            c.args[0].input.TransactItems![0].Update!
+              .ExpressionAttributeValues![":nextBytes"],
+        ),
+    ).toEqual([750]);
     expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(2);
+  });
+
+  it("refunds a batch once its sources are gone, under the ids its cleanups check", async () => {
+    const order: string[] = [];
+    s3Mock.on(DeleteObjectCommand).callsFake(() => {
+      order.push("delete");
+      return {};
+    });
+    dynamoMock.on(TransactWriteCommand).callsFake((input) => {
+      const [account, ...operations] = input.TransactItems;
+      order.push(
+        ...operations.map((write: any) => {
+          expect(write.Put.ConditionExpression).toBe(
+            "attribute_not_exists(pk)",
+          );
+          return write.Put.Item.sk;
+        }),
+      );
+      // The first write is the drift correction, down to the 150 the documents count.
+      expect(account.Update.ExpressionAttributeValues[":nextBytes"]).toBe(
+        operations.length ? 250 : 150,
+      );
+      return {};
+    });
+
+    await handler(apiEvent());
+
+    expect(order).toEqual([
+      "delete",
+      "delete",
+      "STORAGE#delete:a",
+      "STORAGE#delete:b",
+    ]);
+  });
+
+  it("still deletes everything when the refund is refused, leaving it to the cleanups", async () => {
+    dynamoMock.on(TransactWriteCommand).callsFake((input) => {
+      if (input.TransactItems.length === 1) return {};
+      throw Object.assign(new Error("cancelled"), {
+        name: "TransactionCanceledException",
+        CancellationReasons: [
+          { Code: "None" },
+          { Code: "ConditionalCheckFailed" },
+          { Code: "None" },
+        ],
+      });
+    });
+
+    const response = await handler(apiEvent());
+
+    expect(response.statusCode).toBe(202);
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(2);
+    expect(dynamoMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
   });
 
   it("removes drift, then deletes every source, tag and empty folder", async () => {
@@ -128,6 +198,23 @@ describe("DELETE /account/data", () => {
     ).toEqual(["TAG#research", "FOLDER#Projects/"]);
   });
 
+  it("deletes a document uploaded moments ago, which the index does not list yet", async () => {
+    dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({ Items: [] });
+    dynamoMock
+      .on(GetCommand, {
+        TableName: "accounts",
+        ProjectionExpression: "recentUploads",
+      })
+      .resolves({ Item: { recentUploads: { a: Date.now(), b: Date.now() } } });
+
+    const response = await handler(apiEvent());
+
+    expect(JSON.parse(response.body).deletingDocuments).toBe(2);
+    expect(
+      s3Mock.commandCalls(DeleteObjectCommand).map((c) => c.args[0].input.Key),
+    ).toEqual(["raw/a/a.pdf", "raw/b/b.md"]);
+  });
+
   it("backs off before resending throttled tag deletes", async () => {
     const unprocessed = {
       tags: [
@@ -148,19 +235,26 @@ describe("DELETE /account/data", () => {
     expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(199);
   });
 
-  it("never adds storage when the documents count more than is stored", async () => {
-    dynamoMock
-      .on(UpdateCommand)
-      .resolves({ Attributes: { countedBytes: 500 } });
+  it("never adds storage or refunds twice when the documents are already being deleted", async () => {
+    // They count 500 while 400 is stored, so an unguarded correction would add 100.
+    dynamoMock.on(UpdateCommand).resolves({
+      Attributes: { pk: "DOC#a", status: "DELETING", countedBytes: 500 },
+    });
     dynamoMock.on(QueryCommand, { IndexName: "GSI2" }).resolves({
-      Items: [
-        {
-          pk: "DOC#a",
-          sk: "META",
-          countedBytes: 500,
-          sourceKey: "raw/a/a.pdf",
-        },
-      ],
+      Items: [{ pk: "DOC#a" }],
+    });
+    dynamoMock.on(BatchGetCommand).resolves({
+      Responses: {
+        meta: [
+          {
+            pk: "DOC#a",
+            sk: "META",
+            userId: "owner",
+            countedBytes: 500,
+            sourceKey: "raw/a/a.pdf",
+          },
+        ],
+      },
     });
 
     await handler(apiEvent());
