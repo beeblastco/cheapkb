@@ -25,7 +25,14 @@ use futures::{
     stream,
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::Write, sync::Arc};
+use std::{
+    collections::HashMap,
+    io::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 
 const CLAIM_CONCURRENCY: usize = 32;
 // Waits double from the first to the last, then repeat: about 10 seconds in all. A batch marks
@@ -50,6 +57,17 @@ const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
 const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
 const THROTTLE_RESENDS: i32 = 5;
 const THROTTLE_SECOND_WAIT_SECONDS: f64 = 120.0;
+// Ten messages of at most this many chunks, as many as one delivery brings, fit in one request.
+const SHARED_MESSAGE_CHUNKS: usize = 9;
+// Small messages sent while Bedrock refuses come back at the same moment, so files share a
+// request. Tried more often with shorter waits, they still give up within half an hour.
+const SHARED_RESENDS: i32 = 22;
+const SHARED_SLOT_MS: i64 = 5000;
+const SHARED_LAST_WAIT_MS: i64 = 75_000;
+// How long after a refusal this environment lets new small messages wait for each other too.
+const SHARED_AFTER_REFUSAL_MS: i64 = 30_000;
+
+static REFUSED_AT: AtomicI64 = AtomicI64::new(0);
 
 type LoadedDocuments = HashMap<String, Result<Option<Row>, Arc<anyhow::Error>>>;
 
@@ -106,6 +124,18 @@ struct Failure {
     document_id: String,
     error: Arc<anyhow::Error>,
     message_id: String,
+}
+
+/// The delay for a document's only embed message, so that it shares a request with other small
+/// ones. None when Bedrock refused nothing lately or the message is large.
+pub async fn shared_delay(chunks: usize) -> Option<i32> {
+    let is_short_of_requests =
+        now_ms() - REFUSED_AT.load(Ordering::Relaxed) < SHARED_AFTER_REFUSAL_MS;
+    if !is_short_of_requests || chunks > SHARED_MESSAGE_CHUNKS {
+        return None;
+    }
+
+    Some(slot_delay(wait_for_full_second().await, 0))
 }
 
 /// Embed stage entry, called by the pipeline router with embed records.
@@ -232,7 +262,7 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
     for (item, embedding) in work.iter().zip(embeddings) {
         let embedding = match embedding {
             Ok(embedding) => embedding,
-            Err(error) if is_refused(&error) && throttles(&item.body) < THROTTLE_RESENDS => {
+            Err(error) if is_refused(&error) && throttles(&item.body) < max_resends(&item.body) => {
                 refused.push((item, error));
                 continue;
             }
@@ -312,11 +342,18 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
     }
     let mut sent = Vec::new();
     if !refused.is_empty() {
-        let items: Vec<&EmbeddingWork> = refused.iter().map(|(item, _)| *item).collect();
-        sent = send_again(&items).await.unwrap_or_else(|error| {
-            eprintln!("[embed] Could not send refused chunks again: {error:#}");
-            Vec::new()
-        });
+        REFUSED_AT.store(now_ms(), Ordering::Relaxed);
+        // Small messages wait by their own rule, so a large one never holds them up.
+        let (small, large): (Vec<_>, Vec<_>) = refused
+            .iter()
+            .map(|(item, _)| *item)
+            .partition(|item| is_small(&item.body));
+        for items in [small, large] {
+            sent.extend(send_again(&items).await.unwrap_or_else(|error| {
+                eprintln!("[embed] Could not send refused chunks again: {error:#}");
+                Vec::new()
+            }));
+        }
         // A chunk SQS did not take back waits out its visibility timeout instead.
         for (item, error) in &refused {
             if !sent.contains(&item.message_id) {
@@ -376,6 +413,16 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
         Some(Some(seen)) if float(&seen, "embedClaimedAt") == now => Ok(Claim::Claimed(now)),
         Some(Some(_)) => Ok(Claim::Held),
     }
+}
+
+/// Waits for the next full second and returns it. SQS delays count whole seconds, so messages
+/// sent apart only return together when each is sent on a full second.
+async fn wait_for_full_second() -> i64 {
+    let now = now_ms();
+    let second = now + (1000 - now % 1000) % 1000;
+    delay_ms((second - now) as u64).await;
+
+    second
 }
 
 /// Embeds one packed request and returns a vector or an error per item, halving the request on
@@ -816,13 +863,23 @@ async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
             0 => THROTTLE_FIRST_WAIT_SECONDS,
             resends => THROTTLE_SECOND_WAIT_SECONDS * 2f64.powi(resends - 1),
         };
-        let wait = wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0;
+        let wait = (wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0) as i32;
+        let second = if group.iter().any(|(work, _)| is_small(&work.body)) {
+            wait_for_full_second().await
+        } else {
+            0
+        };
         let mut entries = Vec::new();
         for (index, (work, body)) in group.iter().enumerate() {
             entries.push(
                 SendMessageBatchRequestEntry::builder()
                     .id(index.to_string())
-                    .delay_seconds(wait as i32)
+                    // A small message keeps its own wait, so an old one never holds up a new file.
+                    .delay_seconds(if is_small(&work.body) {
+                        slot_delay(second, shared_wait_ms(throttles(&work.body)))
+                    } else {
+                        wait
+                    })
                     .message_body(body)
                     .set_message_group_id(queue_group(&work.user_id))
                     .build()?,
@@ -837,6 +894,9 @@ async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
         for entry in response.successful {
             sent.push(group[entry.id.parse::<usize>()?].0.message_id.clone());
         }
+    }
+    if sent.is_empty() {
+        return Ok(sent);
     }
     println!(
         "[embed] Bedrock refused: {} messages sent again",
@@ -981,6 +1041,20 @@ pub fn is_refused(error: &anyhow::Error) -> bool {
         })
 }
 
+/// Whether ten messages like this one fit in one request.
+fn is_small(body: &Value) -> bool {
+    body["chunks"].as_array().map_or(1, Vec::len) <= SHARED_MESSAGE_CHUNKS
+}
+
+/// How often a refused message is sent again before its failure counts.
+fn max_resends(body: &Value) -> i32 {
+    if is_small(body) {
+        SHARED_RESENDS
+    } else {
+        THROTTLE_RESENDS
+    }
+}
+
 /// Reads an embed record's chunks, or returns None after logging why it is unusable. A chunk
 /// that travels alone is the message itself.
 fn parse_embed_record(record: &Value) -> Option<Vec<EmbeddingChunk>> {
@@ -1034,6 +1108,23 @@ fn push_new(ids: &mut Vec<String>, id: &str) {
     if !ids.iter().any(|known| known == id) {
         ids.push(id.to_owned());
     }
+}
+
+/// The least a small message waits: up to a slot four times, then twice as long each time.
+fn shared_wait_ms(resends: i32) -> i64 {
+    match resends {
+        0..4 => 0,
+        4..8 => SHARED_SLOT_MS << (resends - 3),
+        _ => SHARED_LAST_WAIT_MS,
+    }
+    .min(SHARED_LAST_WAIT_MS)
+}
+
+/// The seconds from a full second to the first slot that is more than `min_ms` away.
+fn slot_delay(second: i64, min_ms: i64) -> i32 {
+    let slot = ((second + min_ms) / SHARED_SLOT_MS + 1) * SHARED_SLOT_MS;
+
+    ((slot - second) / 1000) as i32
 }
 
 /// How often this message was already sent again because Bedrock refused it.

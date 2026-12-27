@@ -1,6 +1,6 @@
 use crate::{
     aws::{self, condition_failure, dynamo, item, names, row},
-    embed::EMBED_CLAIM_LEASE_MS,
+    embed::{EMBED_CLAIM_LEASE_MS, shared_delay},
     pipeline::{message_id, receive_count, send_again},
     utils::{
         capture_event, delete_chunk_vectors, delete_document_chunk_records, env, env_int, float,
@@ -252,6 +252,11 @@ async fn finish_chunking(
     let bodies = embed_messages(document_id, messages)?;
     let sizes: Vec<usize> = bodies.iter().map(String::len).collect();
     let batches = pack_send_batches(&sizes).map_err(|error| anyhow!(error))?;
+    let delay = if bodies.len() == 1 {
+        shared_delay(messages.len()).await
+    } else {
+        None
+    };
     stream::iter(batches)
         .map(async |batch| {
             let entries = bodies[batch]
@@ -261,6 +266,7 @@ async fn finish_chunking(
                     SendMessageBatchRequestEntry::builder()
                         .id(index.to_string())
                         .message_body(body)
+                        .set_delay_seconds(delay)
                         .set_message_group_id(queue_group(user_id))
                         .build()
                 })

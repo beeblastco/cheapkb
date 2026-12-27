@@ -20,6 +20,7 @@ import {
 import {
   DynamoDBDocumentClient,
   GetCommand,
+  PutCommand,
   TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
@@ -33,6 +34,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { bedrockEmbeddings, sqsEvent } from "./helpers/events";
 import { rustHandler } from "./helpers/rust";
 
+const chunk = rustHandler("chunk");
 const embed = rustHandler("embed");
 const parse = rustHandler("parse");
 
@@ -958,11 +960,15 @@ describe("multimodal pipeline", () => {
       bedrockMock.on(InvokeModelCommand).rejects(throttled(name, status));
       dynamoMock.on(UpdateCommand).resolves({});
       dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
-      sqsMock.on(SendMessageBatchCommand).resolves({
-        Successful: [
-          { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
-          { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
-        ],
+      let sentAt = 0;
+      sqsMock.on(SendMessageBatchCommand).callsFake(() => {
+        sentAt = Date.now();
+        return {
+          Successful: [
+            { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
+            { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
+          ],
+        };
       });
       const sweptBody = embedMessage("doc-1", "chunk_doc-1_1", {
         modality: "text",
@@ -1002,10 +1008,11 @@ describe("multimodal pipeline", () => {
         },
         { ...JSON.parse(sweptBody), throttles: 2 },
       ]);
-      // The second wait is up to 120 seconds, and both chunks come back together.
-      expect(entries[0].DelaySeconds).toBeGreaterThanOrEqual(60);
-      expect(entries[0].DelaySeconds).toBeLessThanOrEqual(120);
-      expect(entries[1].DelaySeconds).toBe(entries[0].DelaySeconds);
+      // Small messages return at the next full 5 seconds, wherever they were sent from.
+      const wait = entries[0].DelaySeconds ?? 0;
+      expect(wait).toBeLessThanOrEqual(5);
+      expect((sentAt + wait * 1000) % 5000).toBeLessThan(500);
+      expect(entries[1].DelaySeconds).toBe(wait);
     },
   );
 
@@ -1199,7 +1206,102 @@ describe("multimodal pipeline", () => {
     expect(bedrockMock.send.callCount).toBe(1);
   });
 
-  it("fails chunks that Bedrock still throttles after five resends", async () => {
+  it.each([
+    // Up to 5 seconds pass before the slot that is at least 10 seconds away.
+    ["9 chunks after four", 9, 4, 10, 15],
+    ["9 chunks after twenty-one", 9, 21, 75, 80],
+    ["10 chunks after one", 10, 1, 60, 120],
+  ])(
+    "makes a refused message of %s resends wait",
+    async (_, count, throttles, least, most) => {
+      bedrockMock.on(InvokeModelCommand).rejects(throttled());
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+      sqsMock.on(SendMessageBatchCommand).resolves({
+        Successful: [{ Id: "0", MessageId: "new-a", MD5OfMessageBody: "" }],
+      });
+      const chunks = Array.from({ length: count }, (__, index) =>
+        JSON.parse(embedMessage("doc-1", `chunk_doc-1_${index}`)),
+      );
+      const body = {
+        stage: "embed",
+        documentId: "doc-1",
+        chunks: chunks,
+        throttles: throttles,
+      };
+
+      await embed(sqsEvent("embed-a", JSON.stringify(body)));
+
+      const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+      const wait = sent.args[0].input.Entries?.[0].DelaySeconds;
+      expect(wait).toBeGreaterThanOrEqual(least);
+      expect(wait).toBeLessThanOrEqual(most);
+    },
+  );
+
+  it("does not make a new file wait as long as an old one refused beside it", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    dynamoMock.on(UpdateCommand).resolves({});
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    sqsMock.on(SendMessageBatchCommand).resolves({
+      Successful: [
+        { Id: "0", MessageId: "new-a", MD5OfMessageBody: "" },
+        { Id: "1", MessageId: "new-b", MD5OfMessageBody: "" },
+      ],
+    });
+    const old = embedMessage("doc-1", "chunk_doc-1_0", {
+      modality: "text",
+      text: "hello",
+      throttles: 10,
+    });
+    const first = sqsEvent("embed-a", old);
+    const second = sqsEvent("embed-b", embedMessage("doc-2", "chunk_doc-2_0"));
+
+    await embed({ Records: [...first.Records, ...second.Records] });
+
+    const [sent] = sqsMock.commandCalls(SendMessageBatchCommand);
+    const [oldWait, newWait] = sent.args[0].input.Entries!.map(
+      (entry) => entry.DelaySeconds,
+    );
+    expect(oldWait).toBeGreaterThanOrEqual(75);
+    expect(newWait).toBeLessThanOrEqual(5);
+  });
+
+  it("queues a new small document for the next slot after a refusal", async () => {
+    bedrockMock.on(InvokeModelCommand).rejects(throttled());
+    dynamoMock.on(PutCommand).resolves({});
+    dynamoMock
+      .on(UpdateCommand)
+      .resolves({ Attributes: { userId: "user-1", title: "Title" } });
+    dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: {
+        transformToString: async () =>
+          JSON.stringify({ pages: [{ pageNumber: 1, text: "Hello" }] }),
+      } as any,
+    });
+    let sentAt = 0;
+    sqsMock.on(SendMessageBatchCommand).callsFake(() => {
+      sentAt = Date.now();
+      return { Successful: [{ Id: "0", MessageId: "new" }] };
+    });
+
+    await embed(sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0")));
+    await chunk(
+      sqsEvent(
+        "chunk-b",
+        JSON.stringify({ documentId: "doc-2", parsedKey: "parsed/doc-2.json" }),
+      ),
+    );
+
+    const sent = sqsMock.commandCalls(SendMessageBatchCommand)[1].args[0].input;
+    const [entry] = sent.Entries ?? [];
+    expect(JSON.parse(entry.MessageBody!).documentId).toBe("doc-2");
+    expect(entry.DelaySeconds).toBeLessThanOrEqual(5);
+    expect((sentAt + entry.DelaySeconds! * 1000) % 5000).toBeLessThan(500);
+  });
+
+  it("fails chunks that Bedrock still throttles after 22 resends", async () => {
     bedrockMock.on(InvokeModelCommand).rejects(throttled());
     dynamoMock.on(UpdateCommand).resolves({});
     dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
@@ -1207,7 +1309,7 @@ describe("multimodal pipeline", () => {
       embedMessage("doc-1", chunkId, {
         modality: "text",
         text: "hello",
-        throttles: 5,
+        throttles: 22,
       });
     const first = sqsEvent("embed-a", body("chunk_doc-1_0"), 3);
     const second = sqsEvent("embed-b", body("chunk_doc-1_1"), 3);
