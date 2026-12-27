@@ -93,7 +93,13 @@ pub async fn handler(event: Value) -> Result<Value> {
 
     let mime_type = text(&document, "mimeType");
     let status = text(&document, "status");
-    let is_parsed = has_parsed_text(status, text(&document, "failedStep"));
+    // An edit holds the status for seconds and leaves the stored text alone.
+    let settled = if status == "UPDATING" {
+        text(&document, "previousStatus")
+    } else {
+        status
+    };
+    let is_parsed = has_parsed_text(settled, text(&document, "failedStep"));
 
     if let Some((format, offset, limit)) = text_request {
         let is_image = mime_type.starts_with("image/");
@@ -316,7 +322,7 @@ fn parse_char_count(value: Option<&str>, fallback: usize) -> Option<usize> {
 }
 
 /// The slice of a text at a JavaScript character offset, that offset and the text's length.
-/// Slices end on character boundaries, never between the halves of a surrogate pair.
+/// Slices never split a surrogate pair, and always hold a character so that paging moves on.
 fn slice_text(text: &str, offset: usize, limit: usize) -> (&str, usize, usize) {
     let mut units = 0;
     let mut start = None;
@@ -328,7 +334,8 @@ fn slice_text(text: &str, offset: usize, limit: usize) -> (&str, usize, usize) {
         }
         units += char.len_utf16();
         if !is_full
-            && let Some((_, start_units)) = start
+            && let Some((start_at, start_units)) = start
+            && at > start_at
             && units > start_units + limit
         {
             end = at;
