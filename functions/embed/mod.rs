@@ -34,8 +34,8 @@ const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
 // A transaction holds up to 100 items: the chunk rows plus their META row.
 const MAX_TRANSACT_CHUNKS: usize = 99;
 
-// Throttled chunks are sent again soon, then after waits that double up to SQS's longest delay.
-// With three receives after those, they fail inside the hour that reindex and the limit wait for.
+// Chunks Bedrock refused are sent again soon, then after waits that double up to SQS's longest
+// delay. With three receives after those, they fail inside the hour reindex and the limit wait for.
 const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
 const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
 const THROTTLE_RESENDS: i32 = 5;
@@ -63,7 +63,7 @@ enum Loaded {
 
 struct EmbeddingChunk {
     attempt: i64,
-    /// The message as SQS delivered it, to send it again when Bedrock throttles.
+    /// The message as SQS delivered it, to send it again when Bedrock refuses it.
     body: Value,
     chunk_id: String,
     created_at: String,
@@ -211,13 +211,13 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
     let embeddings: Vec<Result<Vec<f32>, Arc<anyhow::Error>>> =
         embedded.into_iter().flatten().collect();
 
-    let mut throttled = Vec::new();
+    let mut refused = Vec::new();
     let mut vectors = Vec::new();
     for (item, embedding) in work.iter().zip(embeddings) {
         let embedding = match embedding {
             Ok(embedding) => embedding,
-            Err(error) if is_throttled(&error) && throttles(&item.body) < THROTTLE_RESENDS => {
-                throttled.push((item, error));
+            Err(error) if is_refused(&error) && throttles(&item.body) < THROTTLE_RESENDS => {
+                refused.push((item, error));
                 continue;
             }
             Err(error) => {
@@ -290,14 +290,14 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
         println!("[embed] OK: {written} vectors written");
     }
     let mut sent = Vec::new();
-    if !throttled.is_empty() {
-        let items: Vec<&EmbeddingWork> = throttled.iter().map(|(item, _)| *item).collect();
+    if !refused.is_empty() {
+        let items: Vec<&EmbeddingWork> = refused.iter().map(|(item, _)| *item).collect();
         sent = send_again(&items).await.unwrap_or_else(|error| {
-            eprintln!("[embed] Could not send throttled chunks again: {error:#}");
+            eprintln!("[embed] Could not send refused chunks again: {error:#}");
             Vec::new()
         });
         // A chunk SQS did not take back waits out its visibility timeout instead.
-        for (item, error) in &throttled {
+        for (item, error) in &refused {
             if !sent.contains(&item.message_id) {
                 failures.push(work_failure(item, error));
             }
@@ -358,8 +358,8 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
 }
 
 /// Embeds one packed request and returns a vector or an error per item, halving the request on
-/// error to isolate the failing item. A throttled request is not halved, since no item is at
-/// fault and every half would be throttled too.
+/// error to isolate the failing item. A refused request is not halved, since no item is at
+/// fault and every half would be refused too.
 fn embed_items(
     items: &[EmbeddingWork],
 ) -> BoxFuture<'_, Vec<Result<Vec<f32>, Arc<anyhow::Error>>>> {
@@ -373,7 +373,7 @@ fn embed_items(
                     error.context(ContentError(message.to_owned())),
                 ))]
             }
-            Err(error) if items.len() == 1 || is_throttled(&error) => {
+            Err(error) if items.len() == 1 || is_refused(&error) => {
                 let error = Arc::new(error);
                 items.iter().map(|_| Err(error.clone())).collect()
             }
@@ -758,11 +758,11 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
     Ok(embeddings)
 }
 
-/// Puts throttled chunks back on the queue with a delay and returns the messages SQS took.
+/// Puts refused chunks back on the queue with a delay and returns the messages SQS took.
 /// Their claims go first, since a message that finds its chunk claimed is dropped.
-async fn send_again(throttled: &[&EmbeddingWork]) -> Result<Vec<String>> {
-    let released = join_all(throttled.iter().map(|work| release_claim(work))).await;
-    let ready: Vec<&EmbeddingWork> = throttled
+async fn send_again(refused: &[&EmbeddingWork]) -> Result<Vec<String>> {
+    let released = join_all(refused.iter().map(|work| release_claim(work))).await;
+    let ready: Vec<&EmbeddingWork> = refused
         .iter()
         .zip(released)
         .filter_map(|(work, released)| released.unwrap_or(false).then_some(*work))
@@ -798,10 +798,7 @@ async fn send_again(throttled: &[&EmbeddingWork]) -> Result<Vec<String>> {
             sent.push(group[entry.id.parse::<usize>()?].message_id.clone());
         }
     }
-    println!(
-        "[embed] Bedrock throttled: {} chunks sent again",
-        sent.len()
-    );
+    println!("[embed] Bedrock refused: {} chunks sent again", sent.len());
 
     Ok(sent)
 }
@@ -928,11 +925,17 @@ fn is_invalid(error: &anyhow::Error) -> bool {
         .is_some_and(InvokeModelError::is_validation_exception)
 }
 
-fn is_throttled(error: &anyhow::Error) -> bool {
+/// Whether Bedrock turned the request away before running the model, so nothing is billed. An
+/// internal error or a timeout may come after the model ran, so neither counts.
+fn is_refused(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<SdkError<InvokeModelError>>()
         .and_then(SdkError::as_service_error)
-        .is_some_and(InvokeModelError::is_throttling_exception)
+        .is_some_and(|error| {
+            error.is_model_not_ready_exception()
+                || error.is_service_unavailable_exception()
+                || error.is_throttling_exception()
+        })
 }
 
 /// Reads one embed record, or returns None after logging why it is unusable.
@@ -973,7 +976,7 @@ fn push_new(ids: &mut Vec<String>, id: &str) {
     }
 }
 
-/// How often this message was already sent again because Bedrock throttled it.
+/// How often this message was already sent again because Bedrock refused it.
 fn throttles(body: &Value) -> i32 {
     body["throttles"].as_i64().unwrap_or(0) as i32
 }
