@@ -358,6 +358,18 @@ function prepare(item: Case, label: string, rep: number): string {
   for (const modules of ["node_modules", "web/node_modules"]) {
     execFileSync("cp", [link, join(REPO, modules), join(dir, modules)]);
   }
+  // Compiled crates are shared too, except the project's own, which every checkout builds.
+  const compiled = join("functions", "target", "debug", "build");
+  if (
+    existsSync(join(REPO, compiled)) &&
+    existsSync(join(dir, "functions/Cargo.toml"))
+  ) {
+    mkdirSync(join(dir, compiled), { recursive: true });
+    const crates = readdirSync(join(REPO, compiled))
+      .filter((name) => !name.startsWith("cheapkb"))
+      .map((name) => join(REPO, compiled, name));
+    execFileSync("cp", [link, ...crates, join(dir, compiled)]);
+  }
   git(home, "init", "--quiet", "--bare", "--initial-branch=main", "origin.git");
   git(dir, "init", "--quiet", "--initial-branch=main");
   git(dir, "remote", "add", "origin", join(home, "origin.git"));

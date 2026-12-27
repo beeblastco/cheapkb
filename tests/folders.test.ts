@@ -31,6 +31,9 @@ vi.hoisted(() => {
 import { apiEvent, sqsEvent } from "./helpers/events";
 import { rustHandler, stubLimits } from "./helpers/rust";
 
+// SHA-256 of the test caller, "owner".
+const OWNER_GROUP =
+  "4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581";
 const folders = rustHandler("admin-folders");
 const move = rustHandler("move");
 const pipeline = rustHandler("pipeline");
@@ -647,6 +650,7 @@ describe("DELETE /folders with documentIds", () => {
     const [later] = sqsMock.commandCalls(SendMessageCommand);
     const message = JSON.parse(later.args[0].input.MessageBody!);
     expect(later.args[0].input.DelaySeconds).toBe(900);
+    expect(later.args[0].input.MessageGroupId).toBe(OWNER_GROUP);
     expect(message.documentIds.sort()).toEqual(["mine", "no-source"]);
   });
 

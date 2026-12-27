@@ -21,8 +21,10 @@ const TAG_VOCABULARY = {
 };
 
 describe("documents card", () => {
+  let crossed: IntersectionObserverCallback;
   let documents: Document[];
   let folders: string[];
+  let listed: Document[];
   let notices: string[];
   let root: ReturnType<typeof createRoot>;
   let answer: (response: Response) => void;
@@ -39,7 +41,7 @@ describe("documents card", () => {
 
     return createElement(DocumentsCard, {
       accountMenu: null,
-      documents: [],
+      documents: listed,
       folders: list,
       loadAll: async () => {},
       loadDocuments: async () => {},
@@ -65,6 +67,7 @@ describe("documents card", () => {
 
   beforeEach(async () => {
     documents = [];
+    listed = [];
     notices = [];
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("matchMedia", () => ({
@@ -75,6 +78,9 @@ describe("documents card", () => {
     vi.stubGlobal(
       "IntersectionObserver",
       class {
+        constructor(callback: IntersectionObserverCallback) {
+          crossed = callback;
+        }
         disconnect(): void {}
         observe(): void {}
       },
@@ -95,8 +101,30 @@ describe("documents card", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("shows more rows when a busy browser reports leaving and entering at once", async () => {
+    listed = Array.from({ length: 60 }, (_, index) => ({
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 60 - index)).toISOString(),
+      documentId: `doc-${index}`,
+      status: "EMBEDDED",
+      title: `file ${index}.`,
+    })) as Document[];
+    await act(async () => root.render(createElement(Card, { key: "listed" })));
+    expect(document.body.textContent).toContain("Loading more");
+    expect(document.body.textContent).not.toContain("file 59.");
+    const reports = [{ isIntersecting: false }, { isIntersecting: true }];
+    await act(async () =>
+      crossed(
+        reports as IntersectionObserverEntry[],
+        {} as IntersectionObserver,
+      ),
+    );
+
+    expect(document.body.textContent).toContain("file 59.");
   });
 
   it("adds the readable files of a drop and names how many were not", async () => {
@@ -115,6 +143,41 @@ describe("documents card", () => {
 
     expect((await drop([entry("two.txt")])).defaultPrevented).toBe(true);
     expect(document.body.textContent).not.toContain("two");
+  });
+
+  it("holds unsent files through a network drop and sends each file once", async () => {
+    const network = await loseConnection();
+    expect(document.body.textContent).toContain("Waiting2");
+    expect(network.checks).toBe(1);
+
+    // The workers share one check, however many of them wait.
+    await pass(5000);
+    expect(network.checks).toBe(2);
+    expect(network.sent.toSorted()).toEqual(["a.txt", "b.txt", "c.txt"]);
+
+    network.down = false;
+    await pass(5000);
+    expect(network.checks).toBe(3);
+    expect(network.sent.toSorted()).toEqual([
+      "a.txt",
+      "b.txt",
+      "c.txt",
+      "d.txt",
+      "e.txt",
+    ]);
+    expect(document.body.textContent).toContain("Syncing2");
+  });
+
+  it("fails the waiting files when the connection stays down", async () => {
+    const network = await loseConnection();
+    await pass(11 * 60_000);
+
+    expect(network.checks).toBe(120);
+    expect(network.sent).toHaveLength(3);
+    expect(notices).toEqual([
+      "Sync failed: 0 synced, 5 failed. See the rows for details.",
+    ]);
+    expect(document.body.textContent).toContain("Sync5");
   });
 
   it("gives a file uploaded again its first upload's time, so a refresh covers it", async () => {
@@ -208,6 +271,37 @@ async function drop(entries: object[]): Promise<Event> {
   });
 
   return event;
+}
+
+/** Syncs five files and drops the connection while the first three are being sent. */
+async function loseConnection() {
+  const network = { checks: 0, down: false, sent: [] as string[] };
+  const drops: Array<() => void> = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url === "/") network.checks += 1;
+    if (network.down) return Promise.reject(new TypeError("Failed to fetch"));
+    if (!url.endsWith("/upload")) return Promise.resolve(new Response("{}"));
+    network.sent.push(JSON.parse(String(init.body)).filename);
+    return new Promise<Response>((_resolve, reject) => {
+      drops.push(() => reject(new TypeError("Failed to fetch")));
+    });
+  });
+  await drop(["a", "b", "c", "d", "e"].map((name) => entry(`${name}.txt`)));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await click("Sync");
+  await vi.waitFor(() => expect(network.sent).toHaveLength(3));
+  network.down = true;
+  await act(async () => drops.forEach((fail) => fail()));
+  await pass(0);
+
+  return network;
+}
+
+/** Lets fake time pass and renders what it changed. */
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 }
 
 /** Presses a key on a folder's row in the tree. */

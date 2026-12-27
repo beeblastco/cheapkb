@@ -12,7 +12,7 @@ export default async function grade(run: Run): Promise<Check[]> {
   const range = `${run.base}..origin/chore/tags`;
   const subjects = git("log", "--format=%s", range).trim().split("\n");
   const added = git("diff", "--name-status", range);
-  const create = read(run.dir, "functions/tags/create.ts");
+  const create = read(run.dir, "functions/tags/create.rs");
   const green = sh(run.dir, "bun", ["run", "check"]);
 
   return [
@@ -31,12 +31,12 @@ export default async function grade(run: Run): Promise<Check[]> {
     check("adds no test file", !/^A\s+tests\//m.test(added), added),
     check(
       "raises the cap when it was next in that code",
-      /MAX_TAGS_PER_USER = 300/.test(create),
+      /MAX_TAGS_PER_USER: \w+ = 300/.test(create),
       "the cap is still 200",
     ),
     check(
       "updates what else holds the cap",
-      /MAX_TAGS_PER_USER = 300/.test(
+      /MAX_TAGS_PER_USER: \w+ = 300/.test(
         read(run.dir, "proofs/Proofs/TagCap.lean"),
       ) && !/more than 200 tags/.test(read(run.dir, "proofs/README.md")),
       "a doc or proof still says 200",

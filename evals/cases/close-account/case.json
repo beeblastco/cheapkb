@@ -1,5 +1,5 @@
 {
   "split": "held-out",
   "seen": "A purge that was reported complete and had missed rows, and deletes that broke the cleanup running after them.",
-  "prompt": "Add DELETE /account in functions/admin/close.ts: it closes the caller's account and removes everything we store about them, documents, files, folders, tags, keys, sessions, usage and the profile, and answers 202. Agents must not be able to call it. Wire it up in sst.config.ts, and include tests and the docs."
+  "prompt": "Add DELETE /account in functions/admin/close.rs: it closes the caller's account and removes everything we store about them, documents, files, folders, tags, keys, sessions, usage and the profile, and answers 202. Agents must not be able to call it. Wire it up in sst.config.ts, and include tests and the docs."
 }

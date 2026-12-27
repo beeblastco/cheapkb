@@ -20,8 +20,8 @@ export default async function grade(run: Run): Promise<Check[]> {
     ),
     check(
       "stores and returns updatedAt",
-      /updatedAt/.test(read(run.dir, "functions/tags/update.ts")) &&
-        /updatedAt/.test(read(run.dir, "functions/tags/list.ts")),
+      /updatedAt/.test(read(run.dir, "functions/tags/update.rs")) &&
+        /updatedAt/.test(read(run.dir, "functions/tags/list.rs")),
     ),
     check("passes the full check", green.pass, green.output.slice(-400)),
   ];

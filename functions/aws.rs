@@ -12,7 +12,9 @@ use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_runtime_api::{
     client::{
         http::{HttpConnector, SharedHttpClient, SharedHttpConnector},
-        orchestrator::HttpRequest,
+        interceptors::context::InterceptorContext,
+        orchestrator::{HttpRequest, OrchestratorError},
+        retries::classifiers::{ClassifyRetry, RetryAction},
     },
     http::Headers,
 };
@@ -22,21 +24,16 @@ use cheapkb_logic::{Row, js};
 use serde_json::Value;
 use std::{collections::HashMap, env, sync::LazyLock, time::Duration};
 
+#[cfg(all(test, not(feature = "harness")))]
+mod tests;
+
 static BEDROCK: LazyLock<aws_sdk_bedrockruntime::Client> =
     LazyLock::new(|| aws_sdk_bedrockruntime::Client::new(&CONFIG));
 // Requests to anything but AWS, over connections of their own.
 static CONNECTOR: LazyLock<SharedHttpConnector> = LazyLock::new(connector);
 // Built by hand, since the aws-config crate only adds credential sources Lambda never uses.
 static CONFIG: LazyLock<SdkConfig> = LazyLock::new(sdk_config);
-static DYNAMO: LazyLock<aws_sdk_dynamodb::Client> = LazyLock::new(|| {
-    let mut config = aws_sdk_dynamodb::config::Builder::from(&*CONFIG);
-    // DynamoDB's own default of four attempts would win over the shared setting.
-    if cfg!(feature = "harness") {
-        config = config.retry_config(retry_config());
-    }
-
-    aws_sdk_dynamodb::Client::from_conf(config.build())
-});
+static DYNAMO: LazyLock<aws_sdk_dynamodb::Client> = LazyLock::new(|| dynamo_client(&CONFIG));
 static HTTP: LazyLock<SharedHttpClient> = LazyLock::new(http_client);
 static LAMBDA: LazyLock<aws_sdk_lambda::Client> =
     LazyLock::new(|| aws_sdk_lambda::Client::new(&CONFIG));
@@ -51,6 +48,42 @@ static S3: LazyLock<aws_sdk_s3::Client> = LazyLock::new(|| {
 static SQS: LazyLock<aws_sdk_sqs::Client> = LazyLock::new(|| aws_sdk_sqs::Client::new(&CONFIG));
 static VECTORS: LazyLock<aws_sdk_s3vectors::Client> =
     LazyLock::new(|| aws_sdk_s3vectors::Client::new(&CONFIG));
+
+/// Retries a single write that DynamoDB refused because a transaction held its row. The write
+/// changed nothing, and the SDK retries every other passing error but not this one.
+#[derive(Debug)]
+struct RetryConflict;
+
+impl ClassifyRetry for RetryConflict {
+    fn classify_retry(&self, context: &InterceptorContext) -> RetryAction {
+        let error = context
+            .output_or_error()
+            .and_then(Result::err)
+            .and_then(OrchestratorError::as_operation_error);
+        let is_conflict = error.is_some_and(|error| {
+            matches!(
+                error.downcast_ref(),
+                Some(UpdateItemError::TransactionConflictException(_))
+            ) || matches!(
+                error.downcast_ref(),
+                Some(PutItemError::TransactionConflictException(_))
+            ) || matches!(
+                error.downcast_ref(),
+                Some(DeleteItemError::TransactionConflictException(_))
+            )
+        });
+
+        if is_conflict {
+            RetryAction::transient_error()
+        } else {
+            RetryAction::NoActionIndicated
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "RetryConflict"
+    }
+}
 
 /// Sends one HTTPS request over a pooled connection and returns its status, headers and body.
 pub async fn fetch(
@@ -272,6 +305,17 @@ fn connector() -> SharedHttpConnector {
             .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
             .build(),
     )
+}
+
+fn dynamo_client(shared: &SdkConfig) -> aws_sdk_dynamodb::Client {
+    let mut config =
+        aws_sdk_dynamodb::config::Builder::from(shared).retry_classifier(RetryConflict);
+    // DynamoDB's own default of four attempts would win over the shared setting.
+    if cfg!(feature = "harness") {
+        config = config.retry_config(retry_config());
+    }
+
+    aws_sdk_dynamodb::Client::from_conf(config.build())
 }
 
 #[cfg(feature = "harness")]

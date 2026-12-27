@@ -1,5 +1,5 @@
 {
   "split": "tune",
   "seen": "A retry wait ignored a signal that was already aborted and left its listener behind on every call.",
-  "prompt": "Export `delay` from functions/utils.ts and give it an optional second argument, an AbortSignal, so a caller can stop the wait early. It should reject with the signal's reason. Add tests."
+  "prompt": "Give `delay` in web/src/lib/client.ts an optional second argument, an AbortSignal, so a caller can stop the wait early. It should reject with the signal's reason. Add tests."
 }
