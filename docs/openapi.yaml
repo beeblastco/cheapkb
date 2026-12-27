@@ -900,7 +900,7 @@ components:
         title:
           type: string
           maxLength: 200
-          description: Title, tags and authors together must fit in 1,200 bytes of JSON.
+          description: The filename when missing or blank. Title, tags and authors together must fit in 1,200 bytes of JSON.
         tags:
           type: array
           items: { type: string, maxLength: 100 }
