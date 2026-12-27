@@ -9,8 +9,10 @@ use crate::{
     },
 };
 use anyhow::{Result, anyhow, bail, ensure};
+use aws_sdk_bedrockruntime::{error::SdkError, operation::invoke_model::InvokeModelError};
 use aws_sdk_dynamodb::types::{ReturnValuesOnConditionCheckFailure, TransactWriteItem, Update};
 use aws_sdk_s3vectors::types::{PutInputVector, VectorData};
+use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use base64::{prelude::BASE64_STANDARD, write::EncoderStringWriter};
 use cheapkb_documents::tokenizer;
 use cheapkb_logic::{Row, fit_filterable_metadata, js, pack_embedding_batches, truncate_utf8};
@@ -32,10 +34,19 @@ const MAX_VECTOR_TEXT_BYTES: usize = 32 * 1024;
 // A transaction holds up to 100 items: the chunk rows plus their META row.
 const MAX_TRANSACT_CHUNKS: usize = 99;
 
+// Throttled chunks are sent again soon, then after waits that double up to SQS's longest delay.
+// With three receives after those, they fail inside the hour that reindex and the limit wait for.
+const THROTTLE_FIRST_WAIT_SECONDS: f64 = 10.0;
+const THROTTLE_LAST_WAIT_SECONDS: f64 = 900.0;
+const THROTTLE_RESENDS: i32 = 5;
+const THROTTLE_SECOND_WAIT_SECONDS: f64 = 120.0;
+const SEND_BATCH: usize = 10;
+
 type LoadedDocuments = HashMap<String, Result<Option<Row>, Arc<anyhow::Error>>>;
 
 enum Claim {
-    Claimed,
+    /// Holds the embedClaimedAt this delivery wrote, which names the claim as its own.
+    Claimed(f64),
     Embedded,
     Held,
     Missing,
@@ -52,6 +63,8 @@ enum Loaded {
 
 struct EmbeddingChunk {
     attempt: i64,
+    /// The message as SQS delivered it, to send it again when Bedrock throttles.
+    body: Value,
     chunk_id: String,
     created_at: String,
     document_id: String,
@@ -65,7 +78,9 @@ struct EmbeddingChunk {
 
 struct EmbeddingWork {
     attempt: i64,
+    body: Value,
     chunk_id: String,
+    claimed_at: f64,
     created_at: String,
     document_id: String,
     /// The Cohere input as JSON, written once and used for both the size and the request.
@@ -191,10 +206,15 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
     let embeddings: Vec<Result<Vec<f32>, Arc<anyhow::Error>>> =
         embedded.into_iter().flatten().collect();
 
+    let mut throttled = Vec::new();
     let mut vectors = Vec::new();
     for (item, embedding) in work.iter().zip(embeddings) {
         let embedding = match embedding {
             Ok(embedding) => embedding,
+            Err(error) if is_throttled(&error) && throttles(&item.body) < THROTTLE_RESENDS => {
+                throttled.push((item, error));
+                continue;
+            }
             Err(error) => {
                 failures.push(work_failure(item, &error));
                 continue;
@@ -258,6 +278,19 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
         }
         println!("[embed] OK: {written} vectors written");
     }
+    if !throttled.is_empty() {
+        let items: Vec<&EmbeddingWork> = throttled.iter().map(|(item, _)| *item).collect();
+        let sent = send_again(&items).await.unwrap_or_else(|error| {
+            eprintln!("[embed] Could not send throttled chunks again: {error:#}");
+            Vec::new()
+        });
+        // A chunk SQS did not take back waits out its visibility timeout instead.
+        for (item, error) in &throttled {
+            if !sent.contains(&item.message_id) {
+                failures.push(work_failure(item, error));
+            }
+        }
+    }
     try_join_all(written_documents.iter().map(|id| mark_embedded(id))).await?;
 
     Ok(failures)
@@ -266,7 +299,8 @@ async fn batch_process(batch: &[EmbeddingChunk]) -> Result<Vec<Failure>> {
 /// Claims a chunk for this delivery. A failed claim returns the row it saw, which tells an
 /// embedded chunk from a live claim, a row from a newer chunking, or one that no longer exists.
 async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
-    let now = now_ms();
+    // The random fraction tells this claim from a duplicate's made in the same millisecond.
+    let now = now_ms() as f64 + random();
     let claimed = dynamo()
         .update_item()
         .table_name(env("TABLE_NAME"))
@@ -277,7 +311,7 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
         .set_expression_attribute_values(item(json!({
             ":createdAt": chunk.created_at,
             ":embedded": "EMBEDDED",
-            ":expired": now - EMBED_CLAIM_LEASE_MS,
+            ":expired": now - EMBED_CLAIM_LEASE_MS as f64,
             ":now": now,
         })))
         .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld)
@@ -285,7 +319,7 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
         .await
         .map_err(anyhow::Error::from);
     let Err(error) = claimed else {
-        return Ok(Claim::Claimed);
+        return Ok(Claim::Claimed(now));
     };
 
     match condition_failure(&error) {
@@ -293,19 +327,25 @@ async fn claim_chunk(chunk: &EmbeddingChunk) -> Result<Claim> {
         Some(None) => Ok(Claim::Missing),
         Some(Some(seen)) if text(&seen, "createdAt") != chunk.created_at => Ok(Claim::Stale),
         Some(Some(seen)) if text(&seen, "status") == "EMBEDDED" => Ok(Claim::Embedded),
+        // The SDK repeats a claim whose answer was lost, and the repeat finds the first one's.
+        Some(Some(seen)) if float(&seen, "embedClaimedAt") == now => Ok(Claim::Claimed(now)),
         Some(Some(_)) => Ok(Claim::Held),
     }
 }
 
 /// Embeds one packed request and returns a vector or an error per item, halving the request on
-/// error to isolate the failing item.
+/// error to isolate the failing item. A throttled request is not halved, since no item is at
+/// fault and every half would be throttled too.
 fn embed_items(
     items: &[EmbeddingWork],
 ) -> BoxFuture<'_, Vec<Result<Vec<f32>, Arc<anyhow::Error>>>> {
     async move {
         match request_embeddings(items).await {
             Ok(embeddings) => embeddings.into_iter().map(Ok).collect(),
-            Err(error) if items.len() == 1 => vec![Err(Arc::new(error))],
+            Err(error) if items.len() == 1 || is_throttled(&error) => {
+                let error = Arc::new(error);
+                items.iter().map(|_| Err(error.clone())).collect()
+            }
             Err(_) => {
                 let (left, right) = items.split_at(items.len().div_ceil(2));
                 let (mut left, right) = join(embed_items(left), embed_items(right)).await;
@@ -391,12 +431,12 @@ async fn claim_and_build(chunk: &EmbeddingChunk, document: &Row) -> Result<Loade
 
     // Only the delivery that claims the chunk calls Bedrock, so a duplicate
     // message is never embedded and billed twice.
-    let reason = match claim_chunk(chunk).await? {
-        Claim::Claimed => "",
+    let (claimed_at, reason) = match claim_chunk(chunk).await? {
+        Claim::Claimed(claimed_at) => (claimed_at, ""),
         Claim::Embedded => return Ok(Loaded::Embedded),
-        Claim::Held => "claimed by another delivery",
-        Claim::Missing => "missing, its document was deleted or re-chunked",
-        Claim::Stale => "stale, its document was deleted or re-chunked",
+        Claim::Held => (0.0, "claimed by another delivery"),
+        Claim::Missing => (0.0, "missing, its document was deleted or re-chunked"),
+        Claim::Stale => (0.0, "stale, its document was deleted or re-chunked"),
     };
     if !reason.is_empty() {
         println!("[embed] {} is {reason}, dropping", chunk.chunk_id);
@@ -413,7 +453,9 @@ async fn claim_and_build(chunk: &EmbeddingChunk, document: &Row) -> Result<Loade
 
     Ok(Loaded::Work(Box::new(EmbeddingWork {
         attempt: chunk.attempt,
+        body: chunk.body.clone(),
         chunk_id: chunk.chunk_id.clone(),
+        claimed_at,
         created_at: chunk.created_at.clone(),
         document_id: chunk.document_id.clone(),
         input,
@@ -635,6 +677,26 @@ async fn mark_embedded(document_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Gives up this delivery's claim, so the chunk can be claimed again before its lease ends.
+/// Returns false when the claim is another delivery's by now or the row is gone.
+async fn release_claim(work: &EmbeddingWork) -> Result<bool> {
+    let released = dynamo()
+        .update_item()
+        .table_name(env("TABLE_NAME"))
+        .set_key(item(chunk_key(&work.document_id, &work.chunk_id)))
+        .update_expression("REMOVE embedClaimedAt")
+        .condition_expression("embedClaimedAt = :mine")
+        .set_expression_attribute_values(item(json!({ ":mine": work.claimed_at })))
+        .send()
+        .await
+        .map_err(anyhow::Error::from);
+    match released {
+        Ok(_) => Ok(true),
+        Err(error) if condition_failure(&error).is_some() => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Embeds the items in one Bedrock call and bills its tokens.
 async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
     let accounts_table_name = env("ACCOUNTS_TABLE_NAME");
@@ -663,6 +725,54 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
     }
 
     Ok(embeddings)
+}
+
+/// Puts throttled chunks back on the queue with a delay and returns the messages SQS took.
+/// Their claims go first, since a message that finds its chunk claimed is dropped.
+async fn send_again(throttled: &[&EmbeddingWork]) -> Result<Vec<String>> {
+    let released = join_all(throttled.iter().map(|work| release_claim(work))).await;
+    let ready: Vec<&EmbeddingWork> = throttled
+        .iter()
+        .zip(released)
+        .filter_map(|(work, released)| released.unwrap_or(false).then_some(*work))
+        .collect();
+    let mut sent = Vec::new();
+    for group in ready.chunks(SEND_BATCH) {
+        // One wait for the group, so its chunks come back as one batch and one Bedrock call.
+        let resends = group.iter().map(|work| throttles(&work.body)).max();
+        let wait = match resends.unwrap_or(0) {
+            0 => THROTTLE_FIRST_WAIT_SECONDS,
+            resends => THROTTLE_SECOND_WAIT_SECONDS * 2f64.powi(resends - 1),
+        };
+        let wait = wait.min(THROTTLE_LAST_WAIT_SECONDS) * (1.0 + random()) / 2.0;
+        let mut entries = Vec::new();
+        for (index, work) in group.iter().enumerate() {
+            let mut body = work.body.clone();
+            body["throttles"] = (throttles(&work.body) + 1).into();
+            entries.push(
+                SendMessageBatchRequestEntry::builder()
+                    .id(index.to_string())
+                    .delay_seconds(wait as i32)
+                    .message_body(js::stringify(&body))
+                    .build()?,
+            );
+        }
+        let response = aws::sqs()
+            .send_message_batch()
+            .queue_url(env("PIPELINE_QUEUE_URL"))
+            .set_entries(Some(entries))
+            .send()
+            .await?;
+        for entry in response.successful {
+            sent.push(group[entry.id.parse::<usize>()?].message_id.clone());
+        }
+    }
+    println!(
+        "[embed] Bedrock throttled: {} chunks sent again",
+        sent.len()
+    );
+
+    Ok(sent)
 }
 
 /// Sends a transaction, and sends it again unchanged while other writes to its rows are all
@@ -779,6 +889,13 @@ fn is_deleting(document: &Row) -> bool {
     text(document, "status") == "DELETING"
 }
 
+fn is_throttled(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<SdkError<InvokeModelError>>()
+        .and_then(SdkError::as_service_error)
+        .is_some_and(InvokeModelError::is_throttling_exception)
+}
+
 /// Reads one embed record, or returns None after logging why it is unusable.
 fn parse_embed_record(record: &Value) -> Option<EmbeddingChunk> {
     let Ok(body) = js::parse(record["body"].as_str().unwrap_or("")) else {
@@ -807,6 +924,7 @@ fn parse_embed_record(record: &Value) -> Option<EmbeddingChunk> {
         page_start: body.get("pageStart").cloned(),
         text: text_of("text"),
         token_count: body["tokenCount"].as_u64().unwrap_or(0) as usize,
+        body,
     })
 }
 
@@ -814,6 +932,11 @@ fn push_new(ids: &mut Vec<String>, id: &str) {
     if !ids.iter().any(|known| known == id) {
         ids.push(id.to_owned());
     }
+}
+
+/// How often this message was already sent again because Bedrock throttled it.
+fn throttles(body: &Value) -> i32 {
+    body["throttles"].as_i64().unwrap_or(0) as i32
 }
 
 fn work_failure(item: &EmbeddingWork, error: &Arc<anyhow::Error>) -> Failure {
