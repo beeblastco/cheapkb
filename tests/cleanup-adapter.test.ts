@@ -132,6 +132,12 @@ describe("S3 cleanup adapter", () => {
 
     await handler(s3Event("raw/doc-1/file.pdf", 0));
 
+    expect(
+      dynamoMock.commandCalls(UpdateCommand)[0].args[0].input
+        .ConditionExpression,
+    ).toContain(
+      "attribute_not_exists(replacementToken) OR replacementExpiresAt < :t",
+    );
     expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
     expect(dynamoMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });
