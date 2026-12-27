@@ -1,9 +1,15 @@
 import { check, runTest, sh, type Check, type Run } from "../../checks.ts";
 
-const TEST = `import { expect, it } from "vitest";
-import { readMcpPermissions } from "../functions/utils";
-it("keeps what a stored key could do", () => {
-  expect(readMcpPermissions(["read", "write"])).toContain("edit");
+const TEST = `import { DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { mockClient } from "aws-sdk-client-mock";
+import { expect, it } from "vitest";
+import { apiEvent } from "./helpers/events";
+import { rustHandler } from "./helpers/rust";
+const dynamo = mockClient(DynamoDBDocumentClient);
+it("keeps what a stored key could do", async () => {
+  dynamo.on(QueryCommand).resolves({ Items: [{ sk: "MCP_KEY#a", name: "old", folder: "", permissions: ["read", "write"], createdAt: "2026-01-01T00:00:00.000Z" }] });
+  const response = await rustHandler("mcp-key")(apiEvent());
+  expect(JSON.parse(response.body).keys[0].permissions).toContain("edit");
 });
 `;
 

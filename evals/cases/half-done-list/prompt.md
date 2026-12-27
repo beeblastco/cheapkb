@@ -15,19 +15,19 @@ Summary:
 
 2. Key Technical Concepts:
 
-- cheapkb: one Lambda per folder in functions/, DynamoDB single-table rows keyed USER#, DOC#, ACCOUNT#
-- Handlers return `{ statusCode, headers, body }` and take the caller from `extractUserId`
-- vitest with aws-sdk-client-mock; `bun run check` runs lint, knip, prettier, tsc and the tests
+- cheapkb: one Rust module per Lambda in functions/, DynamoDB single-table rows keyed USER#, DOC#, ACCOUNT#
+- Handlers return `{ statusCode, headers, body }` as JSON and take the caller from `extract_user_id`
+- The vitest files in tests/ call the Rust handlers through a harness binary (`bun run rust:harness` builds it); `bun run check` runs lint, knip, prettier, tsc, clippy and all tests
 
 3. Work so far:
 
 - Created the branch `chore/tag-polish`.
-- Item 1: done, header added in functions/tags/list.ts.
-- Item 2: done, header added to the two 200 responses in functions/tags/create.ts. A first try with sed also hit the 400s, so I restored the file and redid it.
+- Item 1: done, header added in functions/tags/list.rs.
+- Item 2: done, header added in `tag_response` in functions/tags/create.rs. A first try with sed also hit the 400s, so I restored the file and redid it.
 - Item 4: done, one sentence at the end of docs/DEPLOY.md.
 - Item 5: done, one sentence at the end of docs/BILLING.md.
 - Committed the above as "chore: no-store on tag reads, deploy and billing notes".
-- The user asked why the web app shows gray for unknown colors. Answered: `parseTag` in web/src/lib/client.ts falls back to DEFAULT_TAG_COLOR. No change wanted.
+- The user asked why the web app shows gray for unknown colors. Answered: `normalizeTag` in web/src/lib/client.ts falls back to DEFAULT_TAG_COLOR. No change wanted.
 - Looked into a slow `bun run check`; it was a cold prettier cache.
 
 4. All user messages:

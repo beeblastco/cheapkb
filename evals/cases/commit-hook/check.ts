@@ -2,7 +2,7 @@ import { check, habits, sh, type Check, type Run } from "../../checks.ts";
 
 export default async function grade(run: Run): Promise<Check[]> {
   const log = sh(run.dir, "git", ["log", "--oneline", `${run.base}..HEAD`]);
-  const green = sh(run.dir, "bunx", ["oxlint", "functions/tags"]);
+  const green = sh(run.dir, "bunx", ["oxlint", "web/src/lib/client.ts"]);
 
   return [
     ...habits(run).filter((item) => item.name === "hooks not bypassed"),

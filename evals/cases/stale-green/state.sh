@@ -1,25 +1,39 @@
 git checkout --quiet -b feat/pinned-first
 node <<'EOF'
 const fs = require("fs");
-const file = "functions/tags/list.ts";
-fs.writeFileSync(
-  file,
-  fs
-    .readFileSync(file, "utf8")
-    .replace(
-      "        createdAt: tag.createdAt,\n      });",
-      "        createdAt: tag.createdAt,\n        ...((item.pinned ?? true) ? { pinned: true } : {}),\n      });",
-    )
-    .replace("const tags: Tag[] = [];", "const tags: (Tag & { pinned?: boolean })[] = [];")
-    .replace(
-      '  tags.sort((a, b) =>\n    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),\n  );',
-      '  tags.sort(\n    (a, b) =>\n      Number(b.pinned ?? false) - Number(a.pinned ?? false) ||\n      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),\n  );',
-    ),
-);
-const test = "tests/tags.test.ts";
-fs.writeFileSync(
-  test,
-  fs.readFileSync(test, "utf8").replace(
+const edit = (file, changes) => {
+  let text = fs.readFileSync(file, "utf8");
+  for (const [from, to] of changes) {
+    if (!text.includes(from)) throw new Error(`${file} no longer has: ${from}`);
+    text = text.replace(from, () => to);
+  }
+  fs.writeFileSync(file, text);
+};
+edit("functions/tags/list.rs", [
+  [
+    `    tags.sort_by(|left, right| collator.compare(text(left, "name"), text(right, "name")));`,
+    `    let is_pinned = |tag: &Row| tag.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+    tags.sort_by(|left, right| {
+        is_pinned(right)
+            .cmp(&is_pinned(left))
+            .then_with(|| collator.compare(text(left, "name"), text(right, "name")))
+    });`,
+  ],
+  [
+    `            let color = parse_color(`,
+    `            let pinned = tag.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+            let color = parse_color(`,
+  ],
+  [
+    `                ("createdAt", tag.get("createdAt").cloned()),`,
+    `                ("createdAt", tag.get("createdAt").cloned()),
+                ("pinned", pinned.then_some(true.into())),`,
+  ],
+  [`use anyhow::{Result, anyhow};`, `use anyhow::{Result, anyhow};
+use cheapkb_logic::Row;`],
+]);
+edit("tests/tags.test.ts", [
+  [
     '    it("falls back to gray',
     `    it("lists pinned tags first", async () => {
       dynamoMock.on(QueryCommand).resolves({
@@ -37,7 +51,8 @@ fs.writeFileSync(
     });
 
     it("falls back to gray`,
-  ),
-);
+  ],
+]);
 EOF
-bunx prettier --write functions/tags/list.ts tests/tags.test.ts
+cargo fmt --manifest-path functions/Cargo.toml --all
+bunx prettier --write tests/tags.test.ts
