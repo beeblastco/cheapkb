@@ -29,11 +29,11 @@ const STACK_BYTES: usize = 256 * 1024 * 1024;
 /// The text of every page that has some, laid out the way pdf.js 6.5.438 does.
 /// Reading stops once the text passes `max_length` UTF-16 units, so the result is longer than that.
 /// This folder is ported from pdf.js, copyright Mozilla Foundation, under the Apache License 2.0.
-pub fn extract_pages(bytes: &[u8], max_length: usize) -> Result<Vec<Page>, ContentError> {
+pub fn extract_pages(bytes: Vec<u8>, max_length: usize) -> Result<Vec<Page>, ContentError> {
     let result = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, || read_pages(bytes, max_length))
+            .spawn_scoped(scope, move || read_pages(bytes, max_length))
             .map(|thread| thread.join())
     });
     match result {
@@ -44,7 +44,7 @@ pub fn extract_pages(bytes: &[u8], max_length: usize) -> Result<Vec<Page>, Conte
     }
 }
 
-fn read_pages(bytes: &[u8], max_length: usize) -> Result<Vec<Page>, ContentError> {
+fn read_pages(bytes: Vec<u8>, max_length: usize) -> Result<Vec<Page>, ContentError> {
     let fail = |error: Error| ContentError(format!("Could not read PDF: {}", error.message));
     let document = Document::open(bytes).map_err(fail)?;
     if document.page_count > MAX_PAGES {
@@ -57,6 +57,7 @@ fn read_pages(bytes: &[u8], max_length: usize) -> Result<Vec<Page>, ContentError
     let mut length = 0;
     for index in 0..document.page_count.max(0.0) as usize {
         let page = document.page(index).map_err(fail)?;
+        extractor.free_fonts();
         let units = extractor.page_text(&page).map_err(fail)?;
         let text = String::from_utf16_lossy(&units);
         let is_cut = units.len() > max_length;
