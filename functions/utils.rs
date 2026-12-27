@@ -7,21 +7,16 @@ use aws_lc_rs::digest::{SHA256, digest};
 use aws_sdk_bedrockruntime::{
     config::{
         ConfigBag, Intercept, RuntimeComponents,
-        interceptors::{
-            BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef,
-        },
+        interceptors::BeforeDeserializationInterceptorContextRef,
     },
     error::BoxError,
     operation::RequestId,
     primitives::Blob,
     types::Trace,
 };
-use aws_sdk_dynamodb::{
-    operation::update_item::{UpdateItemError, builders::UpdateItemFluentBuilder},
-    types::{
-        CancellationReason, DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem,
-        Update, WriteRequest,
-    },
+use aws_sdk_dynamodb::types::{
+    CancellationReason, DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem,
+    Update, WriteRequest,
 };
 use aws_sdk_s3::types::{Delete, ObjectIdentifier};
 use aws_sdk_s3vectors::types::PutInputVector;
@@ -36,10 +31,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     env,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -91,10 +83,6 @@ enum CohereEmbeddings {
     Plain(Vec<Vec<f32>>),
 }
 
-/// Counts how often the SDK sent one request, its own retries included.
-#[derive(Debug)]
-struct CountSends(Arc<AtomicU32>);
-
 /// What an edit sets on every vector of a document.
 #[derive(Default)]
 pub struct DocumentFields<'a> {
@@ -121,23 +109,6 @@ impl Intercept for CaptureInputTokens {
             .and_then(parse_int)
             .filter(|tokens| *tokens > 0)
             .and_then(|tokens| u32::try_from(tokens).ok());
-
-        Ok(())
-    }
-}
-
-impl Intercept for CountSends {
-    fn name(&self) -> &'static str {
-        "CountSends"
-    }
-
-    fn read_before_transmit(
-        &self,
-        _: &BeforeTransmitInterceptorContextRef<'_>,
-        _: &RuntimeComponents,
-        _: &mut ConfigBag,
-    ) -> Result<(), BoxError> {
-        self.0.fetch_add(1, Ordering::Relaxed);
 
         Ok(())
     }
@@ -735,7 +706,7 @@ pub async fn record_query_usage(
         results = "queryResults = if_not_exists(queryResults, :zero) + :n, ";
         values[":n"] = result_count.into();
     }
-    let update = dynamo()
+    dynamo()
         .update_item()
         .table_name(table_name)
         .set_key(item(
@@ -743,9 +714,11 @@ pub async fn record_query_usage(
         ))
         .update_expression(format!("SET queryOps = if_not_exists(queryOps, :zero) + :one, {results}costNano = if_not_exists(costNano, :zero) + :c, #day = :day, updatedAt = :t, #ttl = :ttl"))
         .set_expression_attribute_names(names([("#day", "day"), ("#ttl", "ttl")]))
-        .set_expression_attribute_values(item(values));
+        .set_expression_attribute_values(item(values))
+        .send()
+        .await?;
 
-    send_usage_update(update).await
+    Ok(())
 }
 
 /// Records a pipeline stage failure on its document, marking it FAILED on the third
@@ -861,14 +834,16 @@ pub async fn record_usage(
         ":ttl": ttl,
     }));
     let Some(operation_id) = operation_id else {
-        let update = dynamo()
+        dynamo()
             .update_item()
             .table_name(table_name)
             .set_key(key)
             .update_expression(expression)
             .set_expression_attribute_names(attribute_names)
-            .set_expression_attribute_values(values);
-        return send_usage_update(update).await;
+            .set_expression_attribute_values(values)
+            .send()
+            .await?;
+        return Ok(());
     };
 
     let event_key = json!({ "pk": pk, "sk": format!("USAGEEVENT#{operation_id}") });
@@ -896,6 +871,7 @@ pub async fn record_usage(
             )
             .build(),
     ];
+    // Files that land together share the day's row. The marker keeps a repeat from counting twice.
     let mut attempt = 0;
     loop {
         let written = dynamo()
@@ -1477,33 +1453,6 @@ pub fn truthy(value: Option<&Value>) -> bool {
 
 pub async fn delay_ms(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
-}
-
-/// Adds to the day's usage row, again after an ingest charge that held it. Only a first send that
-/// DynamoDB refused is repeated: an earlier one that got no answer may have been counted.
-async fn send_usage_update(update: UpdateItemFluentBuilder) -> Result<()> {
-    let mut attempt = 0;
-    loop {
-        let sends = Arc::new(AtomicU32::new(0));
-        let written = update
-            .clone()
-            .customize()
-            .interceptor(CountSends(sends.clone()))
-            .send()
-            .await;
-        let Err(error) = written else {
-            return Ok(());
-        };
-        let is_conflict = matches!(
-            error.as_service_error(),
-            Some(UpdateItemError::TransactionConflictException(_))
-        );
-        attempt += 1;
-        if !is_conflict || sends.load(Ordering::Relaxed) > 1 || attempt == CONFLICT_ATTEMPTS {
-            return Err(error.into());
-        }
-        wait_after_conflict(attempt - 1).await;
-    }
 }
 
 /// Sums the nano USD cost of a user's daily usage rows between two days.

@@ -1,8 +1,4 @@
-import {
-  InternalServerError,
-  TransactionCanceledException,
-  TransactionConflictException,
-} from "@aws-sdk/client-dynamodb";
+import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -341,45 +337,6 @@ describe("billing", () => {
       expect(update.UpdateExpression).toContain("embedTokens");
       expect(update.ExpressionAttributeValues[":u"]).toBe(500);
       expect(update.ExpressionAttributeValues[":c"]).toBe(60_000);
-    });
-
-    it.each([
-      { fn: "recordUsage", args: ["embed", 500] },
-      { fn: "recordQueryUsage", args: [10] },
-    ])(
-      "$fn counts a paid request once an ingest charge lets go of the day's row",
-      async ({ fn, args }) => {
-        const conflict = new TransactionConflictException({
-          $metadata: {},
-          message: "Transaction is ongoing for the item",
-        });
-        dynamoMock
-          .on(UpdateCommand)
-          .rejectsOnce(conflict)
-          .rejectsOnce(conflict)
-          .resolves({});
-
-        await callRust(fn, "user-1", "table", ...args);
-
-        const [first, , last] = dynamoMock.commandCalls(UpdateCommand);
-        expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(3);
-        expect(last.args[0].input).toEqual(first.args[0].input);
-      },
-    );
-
-    it("never sends embed usage again when it may have been counted", async () => {
-      dynamoMock.on(UpdateCommand).rejects(
-        new InternalServerError({
-          $metadata: { httpStatusCode: 500 },
-          message: "no answer",
-        }),
-      );
-
-      await expect(
-        callRust("recordUsage", "user-1", "table", "embed", 500),
-      ).rejects.toThrow();
-
-      expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(1);
     });
 
     it("charges an ingest under the same event after a conflict, and never past its marker", async () => {
