@@ -8,19 +8,17 @@ use crate::{
         set_document_status, start_stage, text, truthy,
     },
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use aws_sdk_dynamodb::types::ReturnValue;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use cheapkb_documents::{ContentError, Page, chunk::split_into_chunks, tokenizer};
-use cheapkb_logic::{Row, js};
+use cheapkb_logic::{Row, js, pack_embed_messages, pack_send_batches};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const CHUNK_WRITE_CONCURRENCY: usize = 32;
-// SQS sends at most 10 messages per batch.
-const SEND_BATCH: usize = 10;
 const SEND_CONCURRENCY: usize = 10;
 
 #[derive(Deserialize)]
@@ -88,8 +86,8 @@ pub async fn handler(records: &[Value]) -> Vec<String> {
     failures
 }
 
-/// Splits a parsed document into chunk rows and queues one inline embed message
-/// per chunk. The parsed file stays the source of truth, so no chunk object is written.
+/// Splits a parsed document into chunk rows and queues their text inline for the embed
+/// stage. The parsed file stays the source of truth, so no chunk object is written.
 async fn chunk_document(
     document_id: &str,
     parsed_key: &str,
@@ -220,7 +218,7 @@ async fn chunk_document(
     Ok(())
 }
 
-/// Marks the document CHUNKED and queues one embed message per new chunk.
+/// Marks the document CHUNKED and queues its new chunks for the embed stage.
 async fn finish_chunking(
     document_id: &str,
     user_id: &str,
@@ -251,15 +249,18 @@ async fn finish_chunking(
         mark_embedded_if_done(document_id, chunk_count).await?;
     }
 
-    stream::iter(messages.chunks(SEND_BATCH))
-        .map(async |group| {
-            let entries = group
+    let bodies = embed_messages(document_id, messages)?;
+    let sizes: Vec<usize> = bodies.iter().map(String::len).collect();
+    let batches = pack_send_batches(&sizes).map_err(|error| anyhow!(error))?;
+    stream::iter(batches)
+        .map(async |batch| {
+            let entries = bodies[batch]
                 .iter()
                 .enumerate()
-                .map(|(index, message)| {
+                .map(|(index, body)| {
                     SendMessageBatchRequestEntry::builder()
                         .id(index.to_string())
-                        .message_body(js::stringify(message))
+                        .message_body(body)
                         .set_message_group_id(queue_group(user_id))
                         .build()
                 })
@@ -402,4 +403,25 @@ pub async fn capture_indexed(document: &Row, document_id: &str, chunk_count: usi
         properties["mime_type"] = mime_type.clone();
     }
     capture_event(text(document, "userId"), "document_indexed", properties).await;
+}
+
+/// Packs a document's chunks into messages that each fill one Cohere request, since the model's
+/// limit counts requests. A chunk alone is its own message.
+fn embed_messages(document_id: &str, chunks: &[Value]) -> Result<Vec<String>> {
+    let wrap = |chunks: &[Value]| {
+        js::stringify(&json!({ "stage": "embed", "documentId": document_id, "chunks": chunks }))
+    };
+    let sizes: Vec<usize> = chunks
+        .iter()
+        .map(|chunk| js::stringify(chunk).len())
+        .collect();
+    let groups = pack_embed_messages(&sizes, wrap(&[]).len()).map_err(|error| anyhow!(error))?;
+
+    Ok(groups
+        .into_iter()
+        .map(|group| match &chunks[group] {
+            [chunk] => js::stringify(chunk),
+            chunks => wrap(chunks),
+        })
+        .collect())
 }
