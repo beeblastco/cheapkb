@@ -12,7 +12,6 @@ import {
 import {
   BatchGetCommand,
   BatchWriteCommand,
-  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -550,7 +549,6 @@ describe("DELETE /folders with documentIds", () => {
       Attributes: { ...inFolder, pk: input.Key.pk },
     }));
     dynamoMock.on(TransactWriteCommand).resolves({});
-    dynamoMock.on(DeleteCommand).resolves({});
     s3Mock.on(DeleteObjectCommand).resolves({});
     sqsMock.reset();
     sqsMock.on(SendMessageCommand).resolves({});
@@ -658,15 +656,20 @@ describe("DELETE /folders with documentIds", () => {
   it("frees the file name of a deleted document, never one a new upload took", async () => {
     const mine = { ...inFolder, pk: "DOC#mine", dedupeKey: "name-1" };
     dynamoMock.on(BatchGetCommand).resolves({ Responses: { meta: [mine] } });
+    // Moved between the read and the mark, which returns the name it holds now.
     dynamoMock
-      .on(GetCommand, { Key: { pk: "DOC#mine", sk: "META" } })
-      .resolves({ Item: mine });
+      .on(UpdateCommand)
+      .resolves({ Attributes: { ...mine, dedupeKey: "name-2" } });
 
     await folders(deleteChosen(["mine"]));
 
-    const [freed] = dynamoMock.commandCalls(DeleteCommand);
-    expect(freed.args[0].input).toMatchObject({
-      Key: { pk: "USER#owner", sk: "DOCUMENT#name-1" },
+    const freed = dynamoMock
+      .commandCalls(TransactWriteCommand)
+      .flatMap((call) => call.args[0].input.TransactItems!)
+      .flatMap((write) => write.Delete ?? []);
+    expect(freed).toHaveLength(1);
+    expect(freed[0]).toMatchObject({
+      Key: { pk: "USER#owner", sk: "DOCUMENT#name-2" },
       ConditionExpression:
         "attribute_not_exists(pk) OR documentId = :documentId",
       ExpressionAttributeValues: { ":documentId": "mine" },

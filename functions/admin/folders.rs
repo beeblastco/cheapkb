@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use anyhow::{Result, anyhow, ensure};
-use aws_sdk_dynamodb::types::{ReturnValue, WriteRequest};
+use aws_sdk_dynamodb::types::{Delete, ReturnValue, TransactWriteItem, WriteRequest};
 use aws_sdk_s3::operation::head_object::HeadObjectError;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use cheapkb_logic::{Row, is_owned_in_scope, js, parse_folder};
@@ -207,7 +207,11 @@ async fn delete_documents(user_id: &str, scope: &str, document_ids: &[&str]) -> 
             }
         }
         deleting += marked.len();
-        refund_marked(user_id, &marked).await;
+        join(
+            refund_marked(user_id, &marked),
+            free_names(user_id, &marked),
+        )
+        .await;
     }
 
     Ok(json_response(
@@ -325,6 +329,42 @@ async fn finish_delete(body: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Frees a batch's file names for new uploads in one write. When it fails, as when a repeated call
+/// meets a name that is taken again, nothing is written and each cleanup frees its own.
+async fn free_names(user_id: &str, marked: &[Row]) {
+    let freed = async {
+        let names = marked
+            .iter()
+            .filter(|document| !text(document, "dedupeKey").is_empty())
+            .map(|document| {
+                let name = Delete::builder()
+                    .table_name(env("TABLE_NAME"))
+                    .set_key(item(json!({
+                        "pk": format!("USER#{user_id}"),
+                        "sk": format!("DOCUMENT#{}", text(document, "dedupeKey")),
+                    })))
+                    .condition_expression("attribute_not_exists(pk) OR documentId = :documentId")
+                    .set_expression_attribute_values(item(
+                        json!({ ":documentId": doc_id(text(document, "pk")) }),
+                    ))
+                    .build()?;
+                Ok(TransactWriteItem::builder().delete(name).build())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if !names.is_empty() {
+            dynamo()
+                .transact_write_items()
+                .set_transact_items(Some(names))
+                .send()
+                .await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(error) = freed.await {
+        eprintln!("[folders] Left a batch's names to the cleanups: {error:#}");
+    }
 }
 
 /// Every document the user owns, read strongly: the index lags a move and a new upload, and a
@@ -789,16 +829,7 @@ async fn start_delete(
         Err(error) => return Err(unfinished(error)),
     };
 
-    // The name is free at once; otherwise the cleanup frees it. Neither needs the other.
-    let (deleted, freed) = join(
-        delete_source(document_id, document),
-        delete::delete_name_row(document_id, &marked),
-    )
-    .await;
-    if let Err(error) = freed {
-        eprintln!("[folders] name of {document_id}: {error:#}");
-    }
-    if let Err(error) = deleted {
+    if let Err(error) = delete_source(document_id, document).await {
         // The row then says to delete again, as after a single delete that stopped here.
         let noted = delete::mark_deleting(document_id, Some(DELETE_UNFINISHED), "").await;
         if let Err(error) = noted {
