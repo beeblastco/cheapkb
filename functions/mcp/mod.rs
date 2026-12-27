@@ -160,7 +160,7 @@ async fn add_document(caller: &Caller, mut args: Row) -> Result<Value> {
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob\"\r\nContent-Type: {mime_type}\r\n\r\n"
     );
     let end = format!("\r\n--{boundary}--\r\n");
-    let (status, _, _) = aws::fetch(
+    let sent = aws::fetch(
         "POST",
         upload["uploadUrl"].as_str().unwrap_or(""),
         &[(
@@ -170,12 +170,22 @@ async fn add_document(caller: &Caller, mut args: Row) -> Result<Value> {
         [form.as_bytes(), &bytes, end.as_bytes()].concat(),
         Duration::from_secs(60),
     )
-    .await?;
-    if !(200..300).contains(&status) {
+    .await;
+    let failure = match sent {
+        Ok((200..300, _, _)) => None,
+        Ok(_) => Some("Storage rejected the file. Delete this document before adding it again."),
+        Err(error) => {
+            eprintln!("[mcp] add_document upload: {error:#}");
+            Some(
+                "The file may not have reached storage. Delete this document before adding it again.",
+            )
+        }
+    };
+    if let Some(message) = failure {
         return Ok(json!({
             "statusCode": 502,
             "body": js::stringify(&json!({
-                "error": "Storage rejected the file. Delete this document before adding it again.",
+                "error": message,
                 "documentId": upload["documentId"],
             })),
         }));
@@ -290,6 +300,30 @@ async fn create_upload(caller: &Caller, args: Row) -> Result<Value> {
     Ok(created)
 }
 
+/// Reads one document. A large document's chunk rows are thousands of tokens, so they are left
+/// out unless asked for, and the answer says so instead of showing an empty list.
+async fn get_document(caller: &Caller, args: Row) -> Result<Value> {
+    let has_chunks = args.get("includeChunks") == Some(&Value::Bool(true));
+    let input = Input {
+        path: json!({ "id": args["documentId"] }),
+        query: json!({ "chunks": if has_chunks { "1" } else { "0" } }),
+        ..Input::default()
+    };
+    let mut response = admin::get::handler(with_user(caller, input)).await?;
+    if has_chunks || is_error(&response) {
+        return Ok(response);
+    }
+    let mut body: Row = serde_json::from_str(response["body"].as_str().unwrap_or("{}"))?;
+    body.shift_remove("chunks");
+    body.insert(
+        "chunksOmitted".to_owned(),
+        "Set includeChunks to true to list the chunks".into(),
+    );
+    response["body"] = js::stringify(&body.into()).into();
+
+    Ok(response)
+}
+
 /// Runs the API handler a tool stands for.
 async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
     if matches!(name, "list_documents" | "add_document" | "create_upload") {
@@ -301,7 +335,7 @@ async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
     let document_id = args.get("documentId").cloned().unwrap_or_default();
     let tag_name = encode_uri_component(text(&args, "name"));
     let input = match name {
-        "get_document" | "delete_document" | "reindex_document" => Input {
+        "delete_document" | "reindex_document" => Input {
             path: json!({ "id": document_id }),
             ..Input::default()
         },
@@ -332,10 +366,19 @@ async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
                 ..Input::default()
             }
         }
-        "list_documents" => Input {
-            query: args.into(),
-            ..Input::default()
-        },
+        "list_documents" => {
+            // The API ignores a cursor without a limit and would start over with every document.
+            if args.contains_key("cursor") && !args.contains_key("limit") {
+                return Ok(error_response(400, "cursor needs limit"));
+            }
+            if let Some(limit) = args.get_mut("limit") {
+                *limit = js::stringify(limit).into();
+            }
+            Input {
+                query: args.into(),
+                ..Input::default()
+            }
+        }
         "delete_folder" => Input {
             method: "DELETE",
             query: args.into(),
@@ -370,6 +413,7 @@ async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
         },
         "add_document" => return Box::pin(add_document(caller, args)).await,
         "create_upload" => return Box::pin(create_upload(caller, args)).await,
+        "get_document" => return Box::pin(get_document(caller, args)).await,
         _ => Input {
             body: Some(args.into()),
             method: "POST",
@@ -388,7 +432,7 @@ async fn run_tool(caller: &Caller, name: &str, mut args: Row) -> Result<Value> {
         "delete_document" => Box::pin(admin::delete::handler(event)).await,
         "delete_tag" => Box::pin(tags::delete::handler(event)).await,
         "get_account" => Box::pin(admin::account::handler(event)).await,
-        "get_document" | "get_document_text" => Box::pin(admin::get::handler(event)).await,
+        "get_document_text" => Box::pin(admin::get::handler(event)).await,
         "get_usage" => Box::pin(admin::usage::handler(event)).await,
         "list_documents" => Box::pin(admin::list::handler(event)).await,
         "list_tags" => Box::pin(tags::list::handler(event)).await,

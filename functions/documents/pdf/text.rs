@@ -14,8 +14,10 @@ use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 
 const LINE_FEED: u16 = 10;
 const MAX_ARGUMENTS: usize = 33;
-/// About 32 MB of character maps.
+/// About 20 MB of character maps, past which a new font takes the place of other pages' fonts.
 const MAX_FONT_ENTRIES: usize = 500_000;
+/// About 45 MB, the eight full fonts of two families in documents made by PHP libraries.
+const MAX_KEPT_ENTRIES: usize = 1_200_000;
 const MAX_INVALID_PATHS: usize = 10;
 const SPACE: u16 = 0x20;
 const START: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -32,8 +34,10 @@ const VERTICAL_SHIFT: f64 = 0.25;
 pub struct Extractor<'a> {
     xref: &'a Xref,
     max_length: usize,
-    fonts: HashMap<FontKey, Rc<LoadedFont>>,
-    dicts: Vec<Rc<Dict>>,
+    earlier_fonts: HashMap<FontKey, Rc<LoadedFont>>,
+    page_fonts: HashMap<FontKey, Rc<LoadedFont>>,
+    /// Forms that only draw, which no page has to read again.
+    textless_forms: HashSet<Ref>,
     unpacked: usize,
     pub is_oversized: bool,
 }
@@ -45,6 +49,7 @@ struct Layout<'a> {
     items: usize,
     last_chars: [bool; 2],
     last_position: usize,
+    may_show_text: bool,
     output: &'a mut Vec<u16>,
     view: [f64; 4],
 }
@@ -79,6 +84,8 @@ enum FontKey {
 
 struct LoadedFont {
     cache: std::cell::RefCell<HashMap<(u32, bool), Glyph>>,
+    /// Its address can be the font's key, so it lives as long as the font.
+    _dict: Rc<Dict>,
     font: Font,
     matrix: Vec<f64>,
 }
@@ -115,24 +122,11 @@ impl<'a> Extractor<'a> {
         Self {
             xref,
             max_length,
+            earlier_fonts: HashMap::new(),
+            page_fonts: HashMap::new(),
+            textless_forms: HashSet::new(),
             unpacked: 0,
             is_oversized: false,
-            fonts: HashMap::new(),
-            dicts: Vec::new(),
-        }
-    }
-
-    /// Forgets the fonts of earlier pages once they take too much memory. Runs between pages only,
-    /// so a page that switches between large fonts never reads them twice.
-    pub fn free_fonts(&mut self) {
-        let entries: usize = self
-            .fonts
-            .values()
-            .map(|loaded| loaded.font.entries())
-            .sum();
-        if entries > MAX_FONT_ENTRIES {
-            self.fonts.clear();
-            self.dicts.clear();
         }
     }
 
@@ -150,6 +144,14 @@ impl<'a> Extractor<'a> {
         Ok(output)
     }
 
+    /// Keeps the fonts of earlier pages for the next one, unless they take too much memory.
+    pub fn start_page(&mut self) {
+        self.earlier_fonts.extend(self.page_fonts.drain());
+        if entries(&self.earlier_fonts) > MAX_KEPT_ENTRIES {
+            self.earlier_fonts.clear();
+        }
+    }
+
     /// Loads a font once, and gives a font without glyphs for one that cannot be read.
     fn font(&mut self, name: &str, font: Option<Obj>, resources: &Dict) -> Res<Rc<LoadedFont>> {
         let entry = match font.filter(Obj::truthy) {
@@ -161,9 +163,9 @@ impl<'a> Extractor<'a> {
             },
         };
         if let Obj::Ref(object) = entry
-            && let Some(font) = self.fonts.get(&FontKey::Ref(object))
+            && let Some(font) = self.kept_font(FontKey::Ref(object))
         {
-            return Ok(font.clone());
+            return Ok(font);
         }
         let dict = match self.xref.resolve(&entry) {
             Ok(Obj::Dict(dict)) => Some(dict),
@@ -174,22 +176,38 @@ impl<'a> Extractor<'a> {
             (_, Some(dict)) => FontKey::Dict(Rc::as_ptr(dict) as usize),
             _ => FontKey::Fallback,
         };
-        if let Some(font) = self.fonts.get(&key) {
-            return Ok(font.clone());
+        if let Some(font) = self.kept_font(key) {
+            return Ok(font);
+        }
+        // Makes room between fonts, and only from other pages, so no page reads a font twice.
+        if !self.earlier_fonts.is_empty()
+            && entries(&self.earlier_fonts) + entries(&self.page_fonts) > MAX_FONT_ENTRIES
+        {
+            self.earlier_fonts.clear();
         }
         let dict = dict.unwrap_or_else(|| Rc::new(fallback_font()));
-        self.dicts.push(dict.clone());
         let mut font = Font::read(self.xref, &dict).unwrap_or_else(|_| Font::error());
         if let Some(char_procs) = font.char_procs.clone() {
             self.measure_glyphs(&mut font, &char_procs);
         }
         let loaded = Rc::new(LoadedFont {
             cache: std::cell::RefCell::default(),
+            _dict: dict,
             matrix: font.matrix.clone().unwrap_or(IDENTITY.to_vec()),
             font,
         });
-        self.fonts.insert(key, loaded.clone());
+        self.page_fonts.insert(key, loaded.clone());
         Ok(loaded)
+    }
+
+    /// A font that was read before, which this page now uses too.
+    fn kept_font(&mut self, key: FontKey) -> Option<Rc<LoadedFont>> {
+        if let Some(font) = self.page_fonts.get(&key) {
+            return Some(font.clone());
+        }
+        let font = self.earlier_fonts.remove(&key)?;
+        self.page_fonts.insert(key, font.clone());
+        Some(font)
     }
 
     /// Takes the bounds of a Type 3 font from its glyphs when it declares none that fit.
@@ -213,7 +231,8 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Reads a content stream, adding its text to the output. Returns the number of items added.
+    /// Reads a content stream, adding its text to the output. Returns the number of items added,
+    /// and whether the stream could show text on another page, with other fonts and forms.
     fn read(
         &mut self,
         content: Source,
@@ -222,12 +241,12 @@ impl<'a> Extractor<'a> {
         view: [f64; 4],
         seen: &HashSet<Ref>,
         output: &mut Vec<u16>,
-    ) -> Res<usize> {
+    ) -> Res<(usize, bool)> {
         // Forms are read inside the page or form that draws them, so all their data is held at once.
         let size = content.end.saturating_sub(content.start);
         if self.unpacked + size > MAX_UNPACKED {
             self.is_oversized = true;
-            return Ok(0);
+            return Ok((0, true));
         }
         let mut operators = Operators::new(self.xref, content, state)?;
         self.unpacked += size;
@@ -237,14 +256,15 @@ impl<'a> Extractor<'a> {
             items: 0,
             last_chars: [true; 2],
             last_position: 0,
+            may_show_text: false,
             output,
             view,
         };
         // An error ends the stream and keeps the text before it.
-        let _ = self.read_operators(&mut operators, &mut layout, resources, seen);
+        let result = self.read_operators(&mut operators, &mut layout, resources, seen);
         self.unpacked -= size;
         layout.flush();
-        Ok(layout.items)
+        Ok((layout.items, layout.may_show_text || result.is_err()))
     }
 
     fn read_form(
@@ -285,7 +305,11 @@ impl<'a> Extractor<'a> {
             return Err(Error::other("getTextContent - ignoring circular reference"));
         }
         let source = form.source();
-        let items = self.read(source, &own, state, layout.view, &seen, layout.output)?;
+        let (items, may_show_text) =
+            self.read(source, &own, state, layout.view, &seen, layout.output)?;
+        if !may_show_text {
+            self.textless_forms.extend(form.dict.id.get());
+        }
         layout.items += items;
         Ok(items == 0)
     }
@@ -337,6 +361,7 @@ impl<'a> Extractor<'a> {
             if layout.current.is_none() {
                 layout.current = Some(state.clone());
             }
+            layout.may_show_text |= matches!(&*operator, "Do" | "TJ" | "Tj" | "'" | "\"");
             match &*operator {
                 "Tf" => {
                     let name = match &args[0] {
@@ -400,7 +425,9 @@ impl<'a> Extractor<'a> {
                         _ => None,
                     };
                     if empty_forms.contains(name)
-                        || id.is_some_and(|id| empty_form_ids.contains(&id))
+                        || id.is_some_and(|id| {
+                            empty_form_ids.contains(&id) || self.textless_forms.contains(&id)
+                        })
                     {
                         continue;
                     }
@@ -979,6 +1006,10 @@ fn curve_range(points: [f64; 4]) -> (f64, f64) {
         high = high.max(value);
     }
     (low, high)
+}
+
+fn entries(fonts: &HashMap<FontKey, Rc<LoadedFont>>) -> usize {
+    fonts.values().map(|loaded| loaded.font.entries()).sum()
 }
 
 fn fallback_font() -> Dict {

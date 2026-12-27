@@ -67,6 +67,7 @@ const fakeWorkspace = vi.hoisted(() => ({
   deleteDocuments: async (_documentIds: string[]): Promise<string[]> => [],
   notices: [] as string[],
   reindexDocument: async (_documentId: string): Promise<void> => {},
+  setDocuments: (_documents: Document[]): void => {},
 }));
 vi.mock("../web/src/components/Workspace", () => ({
   default: (props: {
@@ -75,11 +76,13 @@ vi.mock("../web/src/components/Workspace", () => ({
     documents: Document[];
     notices: Array<{ message: string }>;
     reindexDocument: (documentId: string) => Promise<void>;
+    setDocuments: (documents: Document[]) => void;
   }): string => {
     fakeWorkspace.deleteDocument = props.deleteDocument;
     fakeWorkspace.notices = props.notices.map((notice) => notice.message);
     fakeWorkspace.deleteDocuments = props.deleteDocuments;
     fakeWorkspace.reindexDocument = props.reindexDocument;
+    fakeWorkspace.setDocuments = props.setDocuments;
     return props.documents.map((document) => document.status).join();
   },
 }));
@@ -442,7 +445,7 @@ describe("frontend", () => {
           "reports/2026/",
           vi.fn(),
         ),
-      ).resolves.toBe("doc-1");
+      ).resolves.toMatchObject({ documentId: "doc-1" });
       // The upload request carries the SHA-256 of "hello" for the duplicate check, and the
       // folder the file lands in.
       const body = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -1011,6 +1014,89 @@ describe("frontend", () => {
         expect(await requestsIn(30)).toBe(2);
         document.dispatchEvent(new window.Event("visibilitychange"));
         expect(await requestsIn(30)).toBe(10);
+      } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("finishes an empty account's first uploads, whose rows start with the browser's later time", async () => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      Object.defineProperty(document, "hidden", { value: false });
+      localStorage.setItem(
+        "cheapkb_session",
+        JSON.stringify({
+          token: "cks_test.secret",
+          userId: "user_1",
+          expiresAt: Date.now() + 86_400_000,
+          profile: { email: "", initials: "", name: "", picture: "" },
+        }),
+      );
+      const stored = [
+        {
+          chunkCount: 2,
+          createdAt: "2026-10-01T00:00:01.000Z",
+          documentId: "doc-2",
+          status: "EMBEDDED",
+        },
+        {
+          chunkCount: 1,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          documentId: "doc-1",
+          status: "EMBEDDED",
+        },
+      ];
+      let listed: typeof stored = [];
+      globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+        const { pathname, searchParams } = new URL(String(url));
+        const since = searchParams.get("since") ?? "";
+        return jsonResponse(
+          pathname === "/v1/documents"
+            ? { documents: listed.filter((row) => row.createdAt >= since) }
+            : {},
+        );
+      }) as typeof fetch;
+      const { act, createElement } =
+        await import("../web/node_modules/react/index.js");
+      const { createRoot } =
+        await import("../web/node_modules/react-dom/client.js");
+      const { default: App } = await import("../web/src/App");
+      const root = createRoot(
+        document.body.appendChild(document.createElement("main")),
+      );
+      const table = (): string | null | undefined =>
+        document.querySelector("main")?.textContent;
+      const refresh = (): Promise<void> =>
+        act(async () => {
+          document.dispatchEvent(new window.Event("visibilitychange"));
+        });
+
+      try {
+        await act(async () => root.render(createElement(App)));
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+        await act(async () =>
+          fakeWorkspace.setDocuments(
+            stored.map((row, index) => {
+              const now = new Date(Date.now() + 5000 - index).toISOString();
+              return {
+                createdAt: now,
+                documentId: row.documentId,
+                inFlight: true,
+                status: "QUEUED",
+                updatedAt: now,
+              };
+            }),
+          ),
+        );
+        expect(table()).toBe("QUEUED,QUEUED");
+
+        // The index can list the newer upload first; the older one still follows.
+        listed = stored.slice(0, 1);
+        await refresh();
+        listed = stored;
+        await refresh();
+
+        expect(table()).toBe("EMBEDDED,EMBEDDED");
       } finally {
         await act(async () => root.unmount());
         vi.unstubAllGlobals();

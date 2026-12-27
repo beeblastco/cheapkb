@@ -58,7 +58,7 @@ fn read_pages(bytes: Vec<u8>, max_length: usize) -> Result<Vec<Page>, ContentErr
     let mut length = 0;
     for index in 0..document.page_count.max(0.0) as usize {
         let page = document.page(index).map_err(fail)?;
-        extractor.free_fonts();
+        extractor.start_page();
         let units = extractor.page_text(&page).map_err(fail)?;
         if extractor.is_oversized {
             return Err(ContentError(format!(

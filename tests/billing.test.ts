@@ -1,3 +1,4 @@
+import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -244,6 +245,55 @@ describe("billing", () => {
       expect(overCap).toBe(false);
       expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(1);
     });
+
+    it("keeps charging a file while others hold the account row, once and on the row's new total", async () => {
+      const now = new Date().toISOString();
+      let tries = 0;
+      dynamoMock.on(GetCommand).callsFake((input) =>
+        input.Key?.sk === "PROFILE"
+          ? {
+              Item: {
+                pk: "ACCOUNT#user-1",
+                sk: "PROFILE",
+                storageBytes: tries * 10,
+                storageCostCycleStart: now,
+                storageCostNano: 0,
+                storageCostUpdatedAt: now,
+                createdAt: now,
+              },
+            }
+          : {},
+      );
+      dynamoMock.on(TransactWriteCommand).callsFake(() => {
+        tries += 1;
+        if (tries > 6) return {};
+        throw cancelled([
+          tries % 2 ? "TransactionConflict" : "ConditionalCheckFailed",
+          "None",
+        ]);
+      });
+
+      const charged = await callRust(
+        "updateStorageBytes",
+        "user-1",
+        "table",
+        100,
+        "ingest:doc-1:1",
+      );
+
+      expect(charged).toBe(true);
+      const charges = dynamoMock
+        .commandCalls(TransactWriteCommand)
+        .map((call) => call.args[0].input.TransactItems ?? []);
+      expect(charges).toHaveLength(7);
+      expect(
+        charges[6][0].Update?.ExpressionAttributeValues?.[":nextBytes"],
+      ).toBe(160);
+      expect(charges[6][1].Put?.Item?.sk).toBe("STORAGE#ingest:doc-1:1");
+      expect(charges[6][1].Put?.ConditionExpression).toBe(
+        "attribute_not_exists(pk)",
+      );
+    });
   });
 
   describe("usage", () => {
@@ -287,6 +337,28 @@ describe("billing", () => {
       expect(update.UpdateExpression).toContain("embedTokens");
       expect(update.ExpressionAttributeValues[":u"]).toBe(500);
       expect(update.ExpressionAttributeValues[":c"]).toBe(60_000);
+    });
+
+    it("charges an ingest under the same event after a conflict, and never past its marker", async () => {
+      let counted = false;
+      dynamoMock
+        .on(GetCommand)
+        .callsFake(() => (counted ? { Item: { pk: "ACCOUNT#user-1" } } : {}));
+      dynamoMock
+        .on(TransactWriteCommand)
+        .rejectsOnce(cancelled(["TransactionConflict", "None"]))
+        .callsFake(() => {
+          counted = true;
+          throw cancelled(["TransactionConflict", "ConditionalCheckFailed"]);
+        });
+
+      await callRust("recordUsage", "user-1", "table", "ingest", 1, "doc-1:1");
+
+      const [first, second] = dynamoMock.commandCalls(TransactWriteCommand);
+      expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(2);
+      expect(second.args[0].input.TransactItems).toEqual(
+        first.args[0].input.TransactItems,
+      );
     });
 
     it("records an idempotency marker with retried usage", async () => {
@@ -456,3 +528,11 @@ describe("billing", () => {
     });
   });
 });
+
+function cancelled(codes: string[]): TransactionCanceledException {
+  return new TransactionCanceledException({
+    $metadata: {},
+    message: "cancelled",
+    CancellationReasons: codes.map((code) => ({ Code: code })),
+  });
+}

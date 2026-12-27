@@ -3,7 +3,7 @@ use crate::{
     admin::upload::ALLOWED_MIME_TYPES,
     aws::{self, condition_failure, dynamo, item, names},
     utils::{
-        LATE_REPLACEMENT_GRACE_MS, check_usage_limit, delete_content_claims,
+        LATE_REPLACEMENT_GRACE_MS, check_usage_limit, delete_chunk_vectors, delete_content_claims,
         delete_document_chunk_records, delete_document_s3_data, delete_document_vectors, env,
         float, get_document, max_image_upload_bytes, max_storage_bytes, max_upload_bytes, now_ms,
         or_null, record_usage, some, text, update_storage_bytes,
@@ -116,11 +116,11 @@ async fn dispatch(upload: &Upload<'_>, document: &Row, object_size: f64) -> Resu
         &accounts_table_name,
         object_size - float(document, "countedBytes"),
         Some(&format!("ingest:{}", upload.event_id)),
-        Some(count_bytes(
+        vec![count_bytes(
             upload.document_id,
             "#s = :queued",
             json!({ ":counted": js::number(object_size), ":queued": "QUEUED" }),
-        )?),
+        )?],
         None,
         upload.late.then(|| max_storage_bytes() as f64),
     )
@@ -175,15 +175,19 @@ async fn finalize_replacement(upload: &Upload<'_>, document: &Row) -> Result<boo
         return Ok(false);
     }
     let table_name = env("TABLE_NAME");
+    let vector_bucket_name = env("VECTOR_BUCKET_NAME");
+    let vector_index_name = env("VECTOR_INDEX_NAME");
     let chunk_items = delete_document_vectors(
         upload.document_id,
         &table_name,
-        &env("VECTOR_BUCKET_NAME"),
-        &env("VECTOR_INDEX_NAME"),
+        &vector_bucket_name,
+        &vector_index_name,
     )
     .await?;
     delete_document_s3_data(upload.document_id, &env("STORAGE_BUCKET_NAME")).await?;
     delete_document_chunk_records(&chunk_items, &table_name).await?;
+    // An old embed may have written a vector and counted it before its row was deleted.
+    delete_chunk_vectors(&chunk_items, &vector_bucket_name, &vector_index_name).await?;
 
     let finalized = dynamo()
         .update_item()
@@ -375,7 +379,7 @@ async fn recount_storage(upload: &Upload<'_>, document: &Row, capped: bool) -> R
             &env("ACCOUNTS_TABLE_NAME"),
             object_size - counted_bytes,
             Some(&format!("recount:{}:{object_size}", upload.event_id)),
-            Some(count_bytes(upload.document_id, condition, values)?),
+            vec![count_bytes(upload.document_id, condition, values)?],
             None,
             capped.then(|| max_storage_bytes() as f64),
         )
@@ -524,8 +528,9 @@ async fn skip_stale_replacement(upload: &Upload<'_>, document: &Row) -> Result<b
     if token.map(String::as_str) == Some(replacement_token) {
         return Ok(false);
     }
-    // The old token-less POST can still overwrite a dispatched source, so charge what now sits there.
-    if is_dispatched(document) {
+    // The old token-less POST can still overwrite a dispatched source, or land first after its
+    // name was taken over, so charge what now sits there.
+    if is_dispatched(document) || text(document, "status") == "UPLOADED" {
         recount_storage(upload, document, true).await?;
     }
     println!(

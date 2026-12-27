@@ -8,9 +8,11 @@ use anyhow::{Result, anyhow};
 use cheapkb_logic::{Row, js};
 use serde_json::{Value, json};
 
-// A busy document is asked again every 15 minutes (the SQS delay cap) for about two hours.
-const MAX_ATTEMPTS: u64 = 8;
-const RETRY_DELAY_SECONDS: i32 = 900;
+// A failed edit already rewrote every vector, so it runs again rarely: the SQS delay cap.
+const FAILED_RETRY_SECONDS: i64 = 15 * 60;
+const FIRST_RETRY_SECONDS: i64 = 5;
+const MAX_RETRY_SECONDS: i64 = 60;
+const MAX_WAIT_SECONDS: i64 = 2 * 60 * 60;
 
 /// Pipeline move stage: moves one document to its movingTo under the edit lease, then clears
 /// movingTo. A document still processing is asked again later; a gone one is done.
@@ -71,15 +73,21 @@ async fn move_document(body: &str) -> Result<()> {
         }
         let reply = result["body"].as_str().unwrap_or("{}");
         let refusal = js::parse(reply).unwrap_or_default();
-        let attempt = message["attempt"].as_u64().unwrap_or(0);
-        // A coded refusal (name taken, not movable) is final; any other is a busy document.
-        if refusal["code"].is_null() && attempt < MAX_ATTEMPTS {
-            message["attempt"] = (attempt + 1).into();
+        let waited = message["waitedSeconds"].as_i64().unwrap_or(0);
+        // A coded refusal (name taken, not movable) is final. A busy document is asked again
+        // after as long as it has waited so far, which doubles the wait up to the maximum.
+        if refusal["code"].is_null() && waited < MAX_WAIT_SECONDS {
+            let delay = if status == 409 {
+                waited.clamp(FIRST_RETRY_SECONDS, MAX_RETRY_SECONDS)
+            } else {
+                FAILED_RETRY_SECONDS
+            };
+            message["waitedSeconds"] = (waited + delay).into();
             aws::sqs()
                 .send_message()
                 .queue_url(env("PIPELINE_QUEUE_URL"))
                 .message_body(js::stringify(&message))
-                .delay_seconds(RETRY_DELAY_SECONDS)
+                .delay_seconds(delay as i32)
                 .send()
                 .await?;
             return Ok(());

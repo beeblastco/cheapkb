@@ -1,8 +1,9 @@
 use crate::{
+    admin::folders::list_documents,
     aws::{self, condition_failure, dynamo, item, names, row},
     utils::{
         check_rate_limit, delay_ms, delete_request, env, error_response, extract_user_id, float,
-        json_response, now_ms, text, update_storage_bytes,
+        json_response, now_ms, refund_marked, text, update_storage_bytes,
     },
 };
 use anyhow::{Result, ensure};
@@ -97,29 +98,8 @@ async fn delete_rows(table_name: &str, user_id: &str, prefix: &str) -> Result<us
     }
 }
 
-async fn list_documents(user_id: &str) -> Result<Vec<Row>> {
-    let mut documents = Vec::new();
-    let mut last_key = None;
-    loop {
-        let page = dynamo()
-            .query()
-            .table_name(env("TABLE_NAME"))
-            .index_name("GSI2")
-            .key_condition_expression("gsi2pk = :pk")
-            .set_expression_attribute_values(item(json!({ ":pk": format!("USER#{user_id}") })))
-            .set_exclusive_start_key(last_key)
-            .send()
-            .await?;
-        documents.extend(page.items.into_iter().flatten().map(row));
-        last_key = page.last_evaluated_key;
-        if last_key.is_none() {
-            return Ok(documents);
-        }
-    }
-}
-
-/// Returns the document's counted bytes, or 0 if it was already gone.
-async fn mark_deleting(document: &Row) -> Result<f64> {
+/// Returns the row the mark replaced, or an empty one if the document was already gone.
+async fn mark_deleting(document: &Row) -> Result<Row> {
     let marked = dynamo()
         .update_item()
         .table_name(env("TABLE_NAME"))
@@ -128,17 +108,14 @@ async fn mark_deleting(document: &Row) -> Result<f64> {
         .condition_expression("attribute_exists(pk)")
         .set_expression_attribute_names(names([("#s", "status")]))
         .set_expression_attribute_values(item(json!({ ":s": "DELETING", ":t": js::iso(now_ms()) })))
-        .return_values(ReturnValue::AllNew)
+        .return_values(ReturnValue::AllOld)
         .send()
         .await
         .map_err(anyhow::Error::from);
 
     match marked {
-        Ok(output) => Ok(output
-            .attributes
-            .map(row)
-            .map_or(0.0, |marked| float(&marked, "countedBytes"))),
-        Err(error) if condition_failure(&error).is_some() => Ok(0.0),
+        Ok(output) => Ok(output.attributes.map(row).unwrap_or_default()),
+        Err(error) if condition_failure(&error).is_some() => Ok(Row::new()),
         Err(error) => Err(error),
     }
 }
@@ -163,11 +140,14 @@ async fn reset(user_id: &str) -> Result<(usize, usize)> {
 
     // Marking returns each document's current row, so the counted bytes are
     // read consistently, not from the eventually consistent index.
-    let mut counted_bytes = 0.0;
+    let mut marked = Vec::new();
     for batch in documents.chunks(BATCH_SIZE) {
-        let marked = try_join_all(batch.iter().map(mark_deleting)).await?;
-        counted_bytes += marked.iter().sum::<f64>();
+        marked.extend(try_join_all(batch.iter().map(mark_deleting)).await?);
     }
+    let counted_bytes: f64 = marked
+        .iter()
+        .map(|document| float(document, "countedBytes"))
+        .sum();
 
     // Bytes counted on no document are drift from earlier failed deletes. They
     // go before any cleanup starts, and only if the total hasn't moved since.
@@ -177,16 +157,16 @@ async fn reset(user_id: &str) -> Result<(usize, usize)> {
             &accounts_table_name,
             counted_bytes - stored_bytes,
             None,
-            None,
+            Vec::new(),
             Some(stored_bytes),
             None,
         )
         .await?;
     }
 
-    // A delete marker on each source runs the cleanup adapter, which removes
-    // the document's data and subtracts its counted bytes.
-    for batch in documents.chunks(BATCH_SIZE) {
+    // A delete marker on each source runs the cleanup adapter, which removes the document's
+    // data. The refund follows the markers, so a file the request never reached stays counted.
+    for (batch, marked) in documents.chunks(BATCH_SIZE).zip(marked.chunks(BATCH_SIZE)) {
         let markers = batch
             .iter()
             .map(|document| text(document, "sourceKey"))
@@ -199,6 +179,7 @@ async fn reset(user_id: &str) -> Result<(usize, usize)> {
                     .send()
             });
         try_join_all(markers).await?;
+        refund_marked(user_id, marked).await;
     }
 
     let deleted_tags = delete_rows(&env("TAGS_TABLE_NAME"), user_id, "TAG#").await?;
