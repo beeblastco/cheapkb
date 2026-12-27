@@ -3,9 +3,9 @@ use crate::{
     utils::{
         LATE_REPLACEMENT_GRACE_MS, MAX_METADATA_BYTES, MAX_TITLE_LENGTH, REPLACEMENT_TTL_MS,
         check_rate_limit, check_usage_limit, create_dedupe_key, delay_ms, doc_id, env,
-        error_response, extract_user_id, float, get_document, is_short_string_array, json_response,
-        max_image_upload_bytes, max_storage_bytes, max_upload_bytes, metadata_bytes, now_ms,
-        parse_body, random, record_usage, some, text,
+        error_response, extract_user_id, float, get_document, get_documents_by_id,
+        is_short_string_array, json_response, max_image_upload_bytes, max_storage_bytes,
+        max_upload_bytes, metadata_bytes, now_ms, parse_body, random, record_usage, some, text,
     },
 };
 use anyhow::Result;
@@ -140,7 +140,7 @@ async fn check_account_limits(
         )));
     }
     let now = now_ms();
-    // Recent commits are in flight by definition; the sets merge them with what GSI2 already shows.
+    // Recent commits count as in flight at first; the sets merge them with what GSI2 already shows.
     let mut document_ids: HashSet<String> = recent_uploads.keys().cloned().collect();
     let mut in_flight_ids = document_ids.clone();
     let mut last_key = None;
@@ -176,6 +176,18 @@ async fn check_account_limits(
             429,
             "Document limit reached. Delete documents to upload more.",
         )));
+    }
+    // A small file finishes in seconds, so before refusing, the recent commits are read strongly
+    // and those that settled or were deleted stop counting.
+    if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS && !recent_uploads.is_empty() {
+        let recent_ids: Vec<&str> = recent_uploads.keys().map(String::as_str).collect();
+        let rows = get_documents_by_id(&recent_ids, &env("TABLE_NAME")).await?;
+        in_flight_ids.retain(|id| {
+            !recent_uploads.contains_key(id)
+                || rows
+                    .get(id)
+                    .is_some_and(|document| is_document_in_flight(document, now))
+        });
     }
     if in_flight_ids.len() >= MAX_IN_FLIGHT_DOCUMENTS {
         return Ok(Some(processing_limit_response(
