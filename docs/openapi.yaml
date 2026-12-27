@@ -926,7 +926,7 @@ components:
         title:
           type: string
           maxLength: 200
-          description: Title, tags and authors together must fit in 1,200 bytes of JSON.
+          description: The filename when missing or blank. Title, tags and authors together must fit in 1,200 bytes of JSON.
         tags:
           type: array
           items: { type: string, maxLength: 100 }
@@ -943,7 +943,7 @@ components:
         contentSha256:
           type: string
           pattern: "^[a-f0-9]{64}$"
-          description: SHA-256 of the file as lowercase hex. With it, the same bytes under another name are refused with 409 DUPLICATE_CONTENT, and the returned form makes S3 reject a file whose hash differs. Without it the upload is not checked for duplicates.
+          description: SHA-256 of the file as lowercase hex. With it, the same bytes under another name are refused with 409 DUPLICATE_CONTENT, and the returned form makes S3 reject a file whose hash differs. Sending the same bytes and details again while the first form is valid returns that form again, with its original expiry, so a failed upload can be retried. Without it the upload is not checked for duplicates.
 
     UploadResponse:
       type: object
@@ -1300,7 +1300,7 @@ components:
           description: Character offset this slice starts at
         returnedChars:
           type: integer
-          description: Characters in this slice
+          description: Characters in this slice. An emoji counts as 2 and is never split, so with limit=1 this can be 2.
         totalChars:
           type: integer
           description: Characters in the full text in this format

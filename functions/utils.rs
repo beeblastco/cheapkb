@@ -15,7 +15,8 @@ use aws_sdk_bedrockruntime::{
     types::Trace,
 };
 use aws_sdk_dynamodb::types::{
-    DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem, Update, WriteRequest,
+    CancellationReason, DeleteRequest, KeysAndAttributes, Put, ReturnValue, TransactWriteItem,
+    Update, WriteRequest,
 };
 use aws_sdk_s3::types::{Delete, ObjectIdentifier};
 use aws_sdk_s3vectors::types::PutInputVector;
@@ -44,8 +45,12 @@ pub const MCP_PERMISSIONS: [&str; 4] = ["read", "write", "delete", "admin"];
 const VECTOR_GET_BATCH: usize = 100;
 const VECTOR_DELETE_BATCH: usize = 500;
 const CHUNK_DELETE_BACKOFF_MS: u64 = 100;
-// Upload commits also write the account row, so a lost storage update waits a moment.
-const STORAGE_RETRY_BACKOFF_MS: f64 = 50.0;
+// Files that land together all write one account row. The waits add up to 3.9 seconds at
+// most, so a delete still finishes within its 10 second timeout.
+const CONFLICT_ATTEMPTS: u32 = 12;
+const CONFLICT_BACKOFF_MS: f64 = 50.0;
+// Tries when something other than the race for the row refused the write.
+const REFUSED_ATTEMPTS: u32 = 3;
 // The upload form's TTL, shared so upload, list and sweeper agree.
 pub const REPLACEMENT_TTL_MS: i64 = 15 * 60 * 1000;
 // A replacement POST that starts just before its form expires can land this much later.
@@ -1100,7 +1105,7 @@ pub async fn update_storage_bytes(
     let profile_key = json!({ "pk": pk, "sk": "PROFILE" });
     let operation_key = operation_id.map(|id| json!({ "pk": pk, "sk": format!("STORAGE#{id}") }));
 
-    for attempt in 0..3 {
+    for attempt in 0..CONFLICT_ATTEMPTS {
         if let Some(operation_key) = &operation_key {
             let existing = dynamo()
                 .get_item()
@@ -1192,15 +1197,21 @@ pub async fn update_storage_bytes(
             .send()
             .await
             .map_err(anyhow::Error::from);
-        match written {
-            Ok(_) => return Ok(true),
-            Err(error) if cancellation_reasons(&error).is_none() => return Err(error),
-            Err(_) if attempt < 2 => {
-                let wait = f64::from(attempt + 1) + random();
-                delay_ms((wait * STORAGE_RETRY_BACKOFF_MS) as u64).await;
-            }
-            Err(_) => {}
+        let Err(error) = written else {
+            return Ok(true);
+        };
+        let Some(reasons) = cancellation_reasons(&error) else {
+            return Err(error);
+        };
+        let attempts = if lost_account_row(reasons) {
+            CONFLICT_ATTEMPTS
+        } else {
+            REFUSED_ATTEMPTS
+        };
+        if attempt + 1 >= attempts {
+            break;
         }
+        wait_after_conflict(attempt).await;
     }
 
     bail!("Storage usage changed concurrently")
@@ -1533,6 +1544,12 @@ async fn sum_usage_nano(
     }
 }
 
+/// Random waits that grow for the first tries, so writes that met once spread out.
+async fn wait_after_conflict(attempt: u32) {
+    let wait = f64::from(attempt.min(5) + 1) * (0.5 + random());
+    delay_ms((wait * CONFLICT_BACKOFF_MS) as u64).await;
+}
+
 /// Returns vector metadata with its tags and folder replaced, dropping a key when empty, and
 /// the row's title, authors and file link put back. Used by rewrite_document_vectors.
 fn apply_document_fields(metadata: Option<Value>, fields: &DocumentFields) -> Value {
@@ -1589,6 +1606,19 @@ fn embedding_price_per_token() -> f64 {
         .filter(|price: &f64| price.is_finite() && *price > 0.0)
         .unwrap_or(0.12)
         / 1_000_000.0
+}
+
+/// Whether only another write to the account row refused a storage charge. A refused document
+/// or operation row is not a race that waiting wins.
+fn lost_account_row(reasons: &[CancellationReason]) -> bool {
+    reasons
+        .iter()
+        .enumerate()
+        .all(|(index, reason)| match reason.code() {
+            Some("ConditionalCheckFailed") => index == 0,
+            Some("None" | "TransactionConflict") | None => true,
+            Some(_) => false,
+        })
 }
 
 /// A number from 0 up to 1 that spreads out retries.
