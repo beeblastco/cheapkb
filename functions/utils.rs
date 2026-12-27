@@ -763,9 +763,9 @@ pub async fn record_stage_error(
     eprintln!("[pipeline] {step} failed for {document_id}: {error:#}");
     // Raw SDK messages can name buckets and ARNs, so only content errors are shown.
     let last_error = match error.downcast_ref::<ContentError>() {
-        _ if step == "EMBEDDING" => "Embedding failed. Reindex to try again.".to_owned(),
         // Parser messages can repeat the file, so a long one would not fit the item.
         Some(ContentError(message)) => slice(message, 500),
+        None if step == "EMBEDDING" => "Embedding failed. Reindex to try again.".to_owned(),
         None => "Processing failed. Reindex to try again.".to_owned(),
     };
 
@@ -1030,34 +1030,30 @@ pub async fn rewrite_document_vectors(
     join_all(batches).await.into_iter().sum()
 }
 
-/// Sets a pipeline document's status unless it is gone or being deleted. A stage
-/// that finishes passes clear_error to reset the failure fields in the same write.
+/// Sets a pipeline document's status and resets its failure fields, unless it is gone or
+/// being deleted.
 pub async fn set_document_status(
     document_id: &str,
     table_name: &str,
     status: &str,
     now: &str,
-    clear_error: bool,
 ) -> Result<()> {
-    let mut values = json!({ ":deleting": "DELETING", ":s": status, ":t": now });
-    if clear_error {
-        values[":null"] = Value::Null;
-        values[":zero"] = 0.into();
-    }
     dynamo()
         .update_item()
         .table_name(table_name)
         .set_key(item(
             json!({ "pk": format!("DOC#{document_id}"), "sk": "META" }),
         ))
-        .update_expression(if clear_error {
-            "SET #s = :s, updatedAt = :t, lastError = :null, retryCount = :zero, failedStep = :null"
-        } else {
-            "SET #s = :s, updatedAt = :t"
-        })
+        .update_expression("SET #s = :s, updatedAt = :t, lastError = :null, retryCount = :zero, failedStep = :null")
         .condition_expression("attribute_exists(pk) AND #s <> :deleting")
         .set_expression_attribute_names(names([("#s", "status")]))
-        .set_expression_attribute_values(item(values))
+        .set_expression_attribute_values(item(json!({
+            ":deleting": "DELETING",
+            ":null": null,
+            ":s": status,
+            ":t": now,
+            ":zero": 0,
+        })))
         .send()
         .await?;
 
@@ -1066,13 +1062,24 @@ pub async fn set_document_status(
 
 /// Moves a document into the parse or chunk stage. Reindex and replacement leave EMBEDDED
 /// first, so an EMBEDDED document means a late redelivery, refused like a deleted one.
-/// Returns the updated row, so a stage does not read it again.
+/// A `parsed_after` refuses a document reset since then. Returns the updated row, so a stage
+/// does not read it again.
 pub async fn start_stage(
     document_id: &str,
     table_name: &str,
     status: &str,
     now: &str,
+    parsed_after: Option<&str>,
 ) -> Result<Row> {
+    let mut values = json!({
+        ":deleting": "DELETING",
+        ":embedded": "EMBEDDED",
+        ":s": status,
+        ":t": now,
+    });
+    if let Some(parsed_after) = parsed_after {
+        values[":parsedAfter"] = parsed_after.into();
+    }
     let output = dynamo()
         .update_item()
         .table_name(table_name)
@@ -1081,14 +1088,13 @@ pub async fn start_stage(
         ))
         .return_values(ReturnValue::AllNew)
         .update_expression("SET #s = :s, updatedAt = :t")
-        .condition_expression("attribute_exists(pk) AND NOT #s IN (:deleting, :embedded)")
+        .condition_expression(if parsed_after.is_some() {
+            "attribute_exists(pk) AND NOT #s IN (:deleting, :embedded) AND (attribute_not_exists(reindexedAt) OR reindexedAt = :parsedAfter)"
+        } else {
+            "attribute_exists(pk) AND NOT #s IN (:deleting, :embedded)"
+        })
         .set_expression_attribute_names(names([("#s", "status")]))
-        .set_expression_attribute_values(item(json!({
-            ":deleting": "DELETING",
-            ":embedded": "EMBEDDED",
-            ":s": status,
-            ":t": now,
-        })))
+        .set_expression_attribute_values(item(values))
         .send()
         .await?;
 

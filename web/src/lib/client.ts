@@ -65,6 +65,7 @@ interface PkceBackup {
 }
 
 interface UploadMetadata {
+  createdAt?: string;
   documentId: string;
   uploadUrl: string;
   uploadFields: Record<string, string>;
@@ -346,6 +347,7 @@ export async function updateTagColor(
 
 /**
  * Uploads a file to S3 and starts indexing, reporting steps via onProgress.
+ * Returns the document's id and its first upload's time, which a replacement keeps.
  * If the S3 upload fails it deletes the new document and attaches its id to the error.
  */
 export async function uploadDocument(
@@ -354,7 +356,7 @@ export async function uploadDocument(
   values: { title: string; tags?: string[]; year?: number; authors?: string[] },
   folder: string,
   onProgress: (status: string) => void,
-): Promise<string> {
+): Promise<{ createdAt?: string; documentId: string }> {
   const fileError = validateUploadFile(file);
   if (fileError) throw new Error(fileError);
   const metadata: UploadMetadata = (await apiCall(token, "POST", "/upload", {
@@ -400,7 +402,7 @@ export async function uploadDocument(
   }
   // The S3 event queues the file for indexing; the document poll reports progress.
 
-  return metadata.documentId;
+  return { createdAt: metadata.createdAt, documentId: metadata.documentId };
 }
 
 /** Adds a page of server documents to the loaded ones, newest first. Nothing else leaves, and a

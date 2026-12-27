@@ -1,5 +1,6 @@
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
+  DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectVersionsCommand,
@@ -183,6 +184,7 @@ describe("parse stage for Word files", () => {
       stage: "chunk",
       documentId: "doc-1",
       parsedKey: "parsed/doc-1/v1/pages.json",
+      reindexedAt: "",
     });
   });
 
@@ -319,9 +321,82 @@ describe("parse stage for a document deleted meanwhile", () => {
   });
 });
 
+describe("parse stage for a file replaced meanwhile", () => {
+  const reindexedAt = "2026-01-01T00:00:00.000Z";
+  let document: Record<string, unknown>;
+
+  /** Applies the reindexedAt conditions, and finishes a replacement right after one status. */
+  function replaceAfter(status: string): void {
+    document = { userId: "owner" };
+    dynamoMock.on(UpdateCommand).callsFake((input) => {
+      const condition = input.ConditionExpression;
+      const values = input.ExpressionAttributeValues;
+      if (
+        (condition.endsWith("attribute_not_exists(reindexedAt)") &&
+          document.reindexedAt !== undefined) ||
+        (condition.includes("reindexedAt = :reindexedAt") &&
+          document.reindexedAt !== values[":reindexedAt"]) ||
+        (condition.includes("OR reindexedAt = :parsedAfter") &&
+          document.reindexedAt !== undefined &&
+          document.reindexedAt !== values[":parsedAfter"])
+      ) {
+        throw new ConditionalCheckFailedException({
+          $metadata: {},
+          message: "replaced",
+        });
+      }
+      const Attributes = { ...document };
+      if (values[":s"] === status) {
+        document.reindexedAt = reindexedAt;
+      }
+      return { Attributes: Attributes };
+    });
+  }
+
+  beforeEach(() => {
+    dynamoMock.reset();
+    s3Mock.reset();
+    sqsMock.reset();
+    dynamoMock.on(GetCommand).callsFake(() => ({ Item: document }));
+    dynamoMock.on(PutCommand).resolves({});
+    s3Mock.on(PutObjectCommand).resolves({ VersionId: "old-text" });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    sqsMock.on(SendMessageCommand).resolves({});
+    sqsMock.on(SendMessageBatchCommand).resolves({});
+  });
+
+  it("indexes nothing and removes the text it wrote when the replacement finished first", async () => {
+    replaceAfter("PARSING");
+
+    const result = await pipeline(storeText("Old text"));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(sqsMock.calls()).toHaveLength(0);
+    // Only its own version goes, so the new file's text under the same key is served again.
+    expect(
+      s3Mock
+        .commandCalls(DeleteObjectCommand)
+        .map((call) => call.args[0].input),
+    ).toMatchObject([
+      { Key: "parsed/doc-1/v1/pages.json", VersionId: "old-text" },
+    ]);
+  });
+
+  it("does not chunk the old text when the replacement finishes after the parse", async () => {
+    replaceAfter("PARSED");
+
+    const result = await pipeline(storeText("Old text"));
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(dynamoMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(sqsMock.calls()).toHaveLength(0);
+  });
+});
+
 describe("chunking inside the parse invocation", () => {
   const chunkMessage =
-    '{"stage":"chunk","documentId":"doc-1","parsedKey":"parsed/doc-1/v1/pages.json"}';
+    '{"stage":"chunk","documentId":"doc-1","parsedKey":"parsed/doc-1/v1/pages.json","reindexedAt":""}';
 
   beforeEach(() => {
     dynamoMock.reset();
@@ -340,6 +415,7 @@ describe("chunking inside the parse invocation", () => {
   });
 
   it("sends embed messages and no chunk message for one small document", async () => {
+    s3Mock.on(PutObjectCommand).resolves({ VersionId: "own-text" });
     // 60,000 characters, the most that fit 100 chunks at one token each.
     const result = await pipeline(storeText("hello ".repeat(10_000)));
 
@@ -351,6 +427,13 @@ describe("chunking inside the parse invocation", () => {
         .commandCalls(PutObjectCommand)
         .map((call) => call.args[0].input.Key),
     ).toEqual(["parsed/doc-1/v1/pages.json"]);
+    // Another parse may have written the key since, so it chunks the version it wrote.
+    expect(
+      s3Mock.commandCalls(GetObjectCommand).at(-1)?.args[0].input,
+    ).toMatchObject({
+      Key: "parsed/doc-1/v1/pages.json",
+      VersionId: "own-text",
+    });
   });
 
   it("queues only a chunk message for a large document or a shared invocation", async () => {

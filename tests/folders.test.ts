@@ -614,8 +614,76 @@ describe("move stage", () => {
     expect(busy.batchItemFailures).toEqual([]);
     expect(dynamoMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
     const retry = sqsMock.commandCalls(SendMessageCommand)[0].args[0].input;
-    expect(retry.DelaySeconds).toBe(900);
-    expect(JSON.parse(retry.MessageBody!).attempt).toBe(1);
+    expect(retry.DelaySeconds).toBe(5);
+    expect(JSON.parse(retry.MessageBody!).waitedSeconds).toBe(5);
     expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it("waits longer between tries up to a minute, and gives the move up after two hours", async () => {
+    dynamoMock.on(GetCommand).resolves({
+      Item: {
+        ...DOC_2,
+        userId: "owner",
+        filename: "b.md",
+        mimeType: "text/markdown",
+        status: "CHUNKING",
+        movingTo: "B/",
+      },
+    });
+
+    // The last one is from before waitedSeconds and starts its two hours again.
+    for (const progress of [
+      { waitedSeconds: 40 },
+      { waitedSeconds: 7140 },
+      { attempt: 7 },
+    ]) {
+      const message = {
+        ...JSON.parse(moveMessage("doc-2", "B/")),
+        ...progress,
+      };
+      await move(sqsEvent("m-1", JSON.stringify(message)));
+    }
+    expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(0);
+    const last = {
+      ...JSON.parse(moveMessage("doc-2", "B/")),
+      waitedSeconds: 7200,
+    };
+    await move(sqsEvent("m-2", JSON.stringify(last)));
+
+    const retries = sqsMock
+      .commandCalls(SendMessageCommand)
+      .map((call) => call.args[0].input);
+    expect(
+      retries.map((retry) => [
+        retry.DelaySeconds,
+        JSON.parse(retry.MessageBody!).waitedSeconds,
+      ]),
+    ).toEqual([
+      [40, 80],
+      [60, 7200],
+      [5, 5],
+    ]);
+    const [cleared] = dynamoMock.commandCalls(UpdateCommand);
+    expect(cleared.args[0].input.UpdateExpression).toBe("REMOVE movingTo");
+  });
+
+  it("tries a move whose write failed again only after 15 minutes, since it rewrote every vector", async () => {
+    dynamoMock.on(GetCommand).resolves({});
+    dynamoMock.on(GetCommand, { Key: DOC_2 }).resolves({
+      Item: {
+        ...DOC_2,
+        userId: "owner",
+        filename: "b.md",
+        mimeType: "text/markdown",
+        status: "EMBEDDED",
+        movingTo: "B/",
+      },
+    });
+    dynamoMock.on(TransactWriteCommand).rejects(new Error("Write failed"));
+
+    await move(sqsEvent("m-1", moveMessage("doc-2", "B/")));
+
+    const [retry] = sqsMock.commandCalls(SendMessageCommand);
+    expect(retry.args[0].input.DelaySeconds).toBe(900);
   });
 });

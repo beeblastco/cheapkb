@@ -518,7 +518,7 @@ paths:
     patch:
       operationId: moveFolder
       summary: Move or rename a folder with everything under it, or move chosen documents into a folder
-      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again every 15 minutes for about two hours. An agent key limited to a renamed folder stays on the old path; make a new key for the new one. Through a folder-limited MCP key, documents outside its folder are skipped. A rename that would make a path longer than 512 bytes is refused with 400.
+      description: Send from and to to move a folder, or documentIds and to (which may be "" for the top level) to move documents. Each document's target is recorded as movingTo and it moves in the background under its edit lease, keeping its embeddings; a document still processing is tried again after 5 seconds, then at growing gaps of up to a minute, for about two hours. An agent key limited to a renamed folder stays on the old path; make a new key for the new one. Through a folder-limited MCP key, documents outside its folder are skipped. A rename that would make a path longer than 512 bytes is refused with 400.
       tags: [documents]
       requestBody:
         required: true
@@ -927,10 +927,22 @@ components:
     UploadResponse:
       type: object
       required:
-        [documentId, uploadUrl, uploadFields, maxUploadBytes, sourceKey, reused]
+        [
+          documentId,
+          createdAt,
+          uploadUrl,
+          uploadFields,
+          maxUploadBytes,
+          sourceKey,
+          reused,
+        ]
       properties:
         documentId:
           type: string
+        createdAt:
+          type: string
+          format: date-time
+          description: When the document was first uploaded. A replacement keeps it.
         uploadUrl:
           type: string
           format: uri

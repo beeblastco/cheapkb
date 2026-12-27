@@ -5,6 +5,7 @@ import Proofs.Conditions
 import Proofs.EmbedProtocol
 import Proofs.Folders
 import Proofs.InFlight
+import Proofs.LateParse
 import Proofs.Lifecycle
 import Proofs.Metadata
 import Proofs.QueryFilter
