@@ -111,6 +111,11 @@ impl Stream {
         Ok(source.data[source.start.min(source.end)..source.end].to_vec())
     }
 
+    /// The bytes this stream holds in memory besides the file itself.
+    pub fn held(&self) -> usize {
+        self.decoded.get().map_or(0, |source| source.data.len())
+    }
+
     pub fn is_image(&self) -> bool {
         matches!(self.filters.last(), Some(Filter::Image))
     }
@@ -130,7 +135,7 @@ impl Stream {
                     (data, error) = apply(filter, &data);
                     failure = failure.or(error);
                 }
-                let mut source = Source::new(Rc::new(data));
+                let mut source = Source::new(data);
                 source.failure = failure;
                 source
             })

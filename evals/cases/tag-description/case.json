@@ -1,0 +1,5 @@
+{
+  "split": "tune",
+  "seen": "4 times an MCP tool left out the limits its handler enforces, and 10 PRs left docs/openapi.yaml behind the code.",
+  "prompt": "Give tags an optional description, up to 200 characters. It can be set on POST /tags and PATCH /tags/{name}, comes back in GET /tags, and agents can set it over MCP too. No web app changes for now."
+}
