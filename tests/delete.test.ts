@@ -173,6 +173,46 @@ describe("document deletion", () => {
     expect(saved?.args[0].input.ExpressionAttributeValues?.[":b"]).toBe(10);
   });
 
+  // Ingest charges a file before its parse message goes out, so any later stage proves a charge.
+  it.each([
+    ["one that failed while parsing", "FAILED", "PARSING", undefined, 10],
+    ["one that failed while chunking", "FAILED", "CHUNKING", undefined, 10],
+    ["one stuck in parsing", "PARSING", undefined, undefined, 10],
+    ["a queued reindex", "QUEUED", undefined, 3, 10],
+    ["one a cut-off delete marked", "DELETING", "DELETE", 3, 10],
+    ["a refused upload", "FAILED", "UPLOAD", undefined, undefined],
+    ["a file not charged yet", "QUEUED", undefined, undefined, undefined],
+    ["a marked file never charged", "DELETING", "DELETE", undefined, undefined],
+  ])(
+    "saves the size of an older document only if it was charged: %s",
+    async (_name, status, failedStep, chunkCount, expected) => {
+      dynamoMock.on(GetCommand).resolves({
+        Item: {
+          pk: "DOC#doc-1",
+          sk: "META",
+          userId: "owner",
+          sourceKey: "raw/doc-1/file.pdf",
+          status: status,
+          failedStep: failedStep,
+          chunkCount: chunkCount,
+        },
+      });
+      s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 10 });
+
+      await handler(apiEvent({ pathParameters: { id: "doc-1" } }));
+
+      const saved = dynamoMock
+        .commandCalls(UpdateCommand)
+        .find(
+          (call) =>
+            call.args[0].input.UpdateExpression === "SET countedBytes = :b",
+        );
+      expect(saved?.args[0].input.ExpressionAttributeValues?.[":b"]).toBe(
+        expected,
+      );
+    },
+  );
+
   it("stops before deleting when the source size cannot be read", async () => {
     s3Mock
       .on(HeadObjectCommand)
