@@ -65,6 +65,10 @@ inductive Step (v : Variant) : St → St → Prop
       Step v s { (s.put i (some ⟨g, false⟩)) with msgs := s.msgs ++ [⟨i, g⟩] }
   /-- removeSurplusChunks drops rows past chunkCount. -/
   | removeRow (s : St) (i : Nat) (hi : s.chunkCount ≤ i) : Step v s (s.put i none)
+  /-- It also drops any row from before the reset it read, `ra`. A run for an older file may do
+  this late, when the row counts of the two files differ, so the index can be a current one. -/
+  | removeStale (s : St) (i ra : Nat) (r : Row) (hr : s.rows i = some r) (hgen : r.gen ≤ ra)
+      (hra : ra ≤ s.resetAt) : Step v s (s.put i none)
   /-- markChunksEmbedded for a delivered message: the row must exist, match the
   message's generation and not be EMBEDDED yet, and (fixed) be newer than the reindex. -/
   | mark (s : St) (m : Msg) (r : Row) (hm : m ∈ s.msgs) (hr : s.rows m.chunk = some r)
@@ -158,6 +162,20 @@ theorem inv_step (s t : St) (hi : Inv s) (h : Step fixed s t) : Inv t := by
       split at this
       · cases this
       · exact ho j r hj this
+  | removeStale i ra r hr hgen hra =>
+    refine ⟨fun hrep => ?_, fun j r' hj hr' => ?_⟩
+    · show s.count = (List.range s.chunkCount).countP
+        (fun j => cnt s.resetAt (if j = i then none else s.rows j))
+      rw [hc hrep]; apply countP_congr; intro j _
+      show counted s j = _
+      split
+      · subst_vars; simp [counted, cnt, hr]; omega
+      · rfl
+    · change s.chunkCount ≤ j at hj; change r'.gen ≤ s.resetAt
+      have : (if j = i then none else s.rows j) = some r' := hr'
+      split at this
+      · cases this
+      · exact ho j r' hj this
   | mark m r hm hr hgen hne hfresh =>
     have hf := hfresh rfl
     have hlt : m.chunk < s.chunkCount := by

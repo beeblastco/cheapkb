@@ -69,6 +69,8 @@
   "file": "functions/utils.rs"},
  {"text": "let Some(tokens) = take_token(&bucket, now, max_tokens, refill_per_hour) else {",
   "file": "functions/utils.rs"},
+ {"text": "\"SET tokens = :t, lastRefill = :lr\"", "file": "functions/utils.rs"},
+ {"text": "\"SET tokens = tokens - :one\"", "file": "functions/utils.rs"},
  {"text": "\"QUEUED\" | \"PARSING\" | \"PARSED\" | \"CHUNKING\" | \"CHUNKED\" | \"EMBEDDING\"",
   "file": "functions/admin/reindex.rs"},
  {"text": "\"#s = :queued AND dispatchState = :claimed AND dispatchEventId = :eventId\"",
@@ -192,6 +194,7 @@
  {"text": "\"attribute_exists(pk) AND embeddedCount >= :count AND #s <> :deleting\"",
   "file": "functions/chunk/mod.rs"},
  {"text": "\"lastRefill = :oldLr AND tokens = :oldTokens\"", "file": "functions/utils.rs"},
+ {"text": "\"tokens >= :one\"", "file": "functions/utils.rs"},
  {"text": "\"attribute_not_exists(uploadSeq) OR uploadSeq = :seen\"",
   "file": "functions/admin/upload.rs"},
  {"text": "\"attribute_not_exists(seq) OR seq = :seen\"", "file": "functions/tags/create.rs"},
@@ -211,4 +214,16 @@
   "file": "functions/s3/ingest_adapter.rs"},
  {"text": "\"attribute_not_exists(countedBytes) AND #s <> :deleting\"",
   "file": "functions/s3/ingest_adapter.rs"},
- {"text": "\"#s = :queued\"", "file": "functions/s3/ingest_adapter.rs"}]
+ {"text": "\"#s = :queued\"", "file": "functions/s3/ingest_adapter.rs"},
+ {"text":
+  "delete_document_chunk_records(&chunk_items, &table_name).await?;\n    // An old embed may have written a vector and counted it before its row was deleted.\n    delete_chunk_vectors(&chunk_items, &vector_bucket_name, &vector_index_name).await?;",
+  "file": "functions/s3/ingest_adapter.rs"},
+ {"text": "let listed = list_document_chunk_items(document_id, &table_name).await?;",
+  "file": "functions/chunk/mod.rs"},
+ {"text": "text(chunk, \"createdAt\") <= reset_at && !known.contains(text(chunk, \"sk\"))",
+  "file": "functions/chunk/mod.rs"},
+ {"text":
+  "delete_chunk_vectors(&surplus, &vector_bucket_name, &vector_index_name).await?;\n    delete_document_chunk_records(&surplus, &table_name).await?;\n    // An embed that saw its row just before the delete may have written its vector since.\n    delete_chunk_vectors(&surplus, &vector_bucket_name, &vector_index_name).await?;",
+  "file": "functions/chunk/mod.rs"},
+ {"text": "(document.filter(|document| !is_deleting(document)), existing)",
+  "file": "functions/embed/mod.rs"}]
