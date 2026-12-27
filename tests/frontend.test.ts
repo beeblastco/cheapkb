@@ -781,6 +781,23 @@ describe("frontend", () => {
       expect(localStorage.getItem(PENDING_DOCUMENTS_KEY)).toBeNull();
     });
 
+    it("drops a processing row once the server stops listing it, but keeps a new upload", () => {
+      const now = new Date().toISOString();
+      const listed = {
+        chunkCount: null,
+        documentId: "doc-deleted",
+        status: "QUEUED",
+        updatedAt: now,
+      };
+      const uploaded = {
+        documentId: "doc-new",
+        status: "QUEUED",
+        updatedAt: now,
+      };
+
+      expect(mergeDocuments([listed, uploaded], [])).toEqual([uploaded]);
+    });
+
     it("renders one row when polling returns an optimistic document", () => {
       const documents = mergeDocuments(
         [
