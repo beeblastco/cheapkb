@@ -807,9 +807,11 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
         _ => "mixed",
     };
     let body = embedding_request(items);
-    let invoke = async |model_id: &str, has_retries: bool| {
+    // Pictures make a request several MB, so it is copied only when a second call may need it.
+    let spare = spare_embedding_model().map(|spare| (spare, body.clone()));
+    let invoke = async |body: String, model_id: &str, has_retries: bool| {
         invoke_embedding_model(
-            body.clone(),
+            body,
             model_id,
             has_retries,
             user_id,
@@ -819,12 +821,12 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
         )
         .await
     };
-    let mut answered = invoke(&embedding_model(), true).await;
-    if let Some(spare) = spare_embedding_model()
+    let mut answered = invoke(body, &embedding_model(), true).await;
+    if let Some((spare, body)) = spare
         && answered.as_ref().is_err_and(is_refused)
     {
         println!("[embed] Bedrock refused, asking {spare}");
-        let second = invoke(&spare, false).await;
+        let second = invoke(body, &spare, false).await;
         // When the spare fails too, the first refusal stands and the chunks wait on the queue.
         if !second
             .as_ref()
