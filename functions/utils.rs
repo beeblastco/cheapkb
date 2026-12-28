@@ -1178,7 +1178,7 @@ pub async fn update_storage_bytes(
             } => (bytes, cost, cycle_start_ms, clamped, now_ms),
         };
         if clamped {
-            eprintln!("[storage] Clamped negative storage of {user_id} to 0");
+            eprintln!("[storage] Clamped negative storage to 0");
         }
 
         let mut values = json!({
