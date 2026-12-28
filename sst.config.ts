@@ -60,15 +60,17 @@ export default $config({
         ]
       : [`arn:aws:bedrock:${REGION}::foundation-model/${embeddingBaseModelId}`];
     const spareModelId = spareModel(embeddingBaseModelId);
-    const spareModelResources = [spareModelId]
-      .filter(Boolean)
-      .flatMap((id) => [
-        `arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/${id}`,
-        `arn:aws:bedrock:*::foundation-model/${embeddingBaseModelId}`,
-      ]);
+    embeddingModelResources.push(
+      ...[spareModelId]
+        .filter(Boolean)
+        .flatMap((id) => [
+          `arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/${id}`,
+          `arn:aws:bedrock:*::foundation-model/${embeddingBaseModelId}`,
+        ]),
+    );
     const embeddingInvocationPermission = {
       actions: ["bedrock:InvokeModel"],
-      resources: [...embeddingModelResources, ...spareModelResources],
+      resources: embeddingModelResources,
     };
     const domain = stageDomain(STAGE);
 
