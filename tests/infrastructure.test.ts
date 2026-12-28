@@ -108,6 +108,19 @@ describe("infrastructure hardening", () => {
   it("limits Bedrock access to invoking the embedding model", () => {
     expect(config).toContain('actions: ["bedrock:InvokeModel"]');
     expect(config).toContain("resources: embeddingModelResources");
+    // Every Bedrock ARN names the model or a profile of it, the optional spare included.
+    expect(
+      new Set(config.match(/(?:foundation-model|inference-profile)\/[^`]+/g)),
+    ).toEqual(
+      new Set([
+        "foundation-model/${embeddingBaseModelId}",
+        "inference-profile/${embeddingModelId}",
+        "inference-profile/${id}",
+      ]),
+    );
+    expect(config).toContain("spareModel(embeddingBaseModelId)");
+    expect(config).toContain("(prefix) => `${prefix}.${baseModelId}`");
+    expect(config).toContain("if (spare && !profiles.includes(spare))");
     expect(config.match(/embeddingInvocationPermission/g)?.length).toBe(4);
     expect(config).not.toContain('sts:AssumeRole"');
   });

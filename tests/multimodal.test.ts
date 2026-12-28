@@ -30,7 +30,7 @@ import {
 } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bedrockEmbeddings, sqsEvent } from "./helpers/events";
 import { rustHandler } from "./helpers/rust";
 
@@ -79,6 +79,7 @@ function throttled(name = "ThrottlingException", status = 429): Error {
 
 describe("multimodal pipeline", () => {
   beforeEach(() => {
+    vi.unstubAllEnvs();
     process.env.ACCOUNTS_TABLE_NAME = "accounts";
     process.env.BEDROCK_EMBEDDING_MODEL = "us.cohere.embed-v4:0";
     process.env.EMBEDDING_DIMENSION = "3";
@@ -1013,6 +1014,59 @@ describe("multimodal pipeline", () => {
       expect(wait).toBeLessThanOrEqual(5);
       expect((sentAt + wait * 1000) % 5000).toBeLessThan(500);
       expect(entries[1].DelaySeconds).toBe(wait);
+    },
+  );
+
+  it.each([
+    ["answers", null, 0],
+    ["is not allowed", "AccessDeniedException", 1],
+    ["is out of its limit too", "ThrottlingException", 1],
+  ])(
+    "asks the spare profile once when the usual one refuses, and it %s",
+    async (_name, error, resent) => {
+      vi.stubEnv("BEDROCK_SPARE_MODEL", "global.cohere.embed-v4:0");
+      const answer = bedrockEmbeddings([[0.1, 0.2, 0.3]], 11);
+      bedrockMock.on(InvokeModelCommand).callsFake(async (input) => {
+        if (input.modelId.startsWith("us.")) throw throttled();
+        if (error) throw throttled(error, 403);
+        return answer(new InvokeModelCommand(input));
+      });
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(TransactWriteCommand).resolves({});
+      dynamoMock.on(GetCommand).resolves({ Item: { userId: "user-1" } });
+      vectorsMock.on(PutVectorsCommand).resolves({});
+      sqsMock.on(SendMessageBatchCommand).resolves({
+        Successful: [{ Id: "0", MessageId: "new-a", MD5OfMessageBody: "" }],
+      });
+
+      const result = await embed(
+        sqsEvent("embed-a", embedMessage("doc-1", "chunk_doc-1_0")),
+      );
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(
+        bedrockMock
+          .commandCalls(InvokeModelCommand)
+          .map((call) => call.args[0].input.modelId),
+      ).toEqual(["us.cohere.embed-v4:0", "global.cohere.embed-v4:0"]);
+      expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(
+        resent,
+      );
+      // Searches filter on the usual profile's name, so vectors keep it whoever made them.
+      expect(
+        vectorsMock
+          .commandCalls(PutVectorsCommand)
+          .flatMap((call) => call.args[0].input.vectors ?? [])
+          .map((vector) => vector.metadata),
+      ).toEqual(
+        resent
+          ? []
+          : [
+              expect.objectContaining({
+                embeddingModel: "us.cohere.embed-v4:0",
+              }),
+            ],
+      );
     },
   );
 

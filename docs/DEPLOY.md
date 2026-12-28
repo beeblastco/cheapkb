@@ -27,6 +27,8 @@ Leave `DOMAIN` unset to keep the CloudFront and API Gateway URLs. Other stages a
 
 `BEDROCK_EMBEDDING_MODEL` defaults to `us.cohere.embed-v4:0`. Enable access to Cohere Embed v4 in Amazon Bedrock in the deployment account before deploying; the Pipeline and Query Lambdas call it directly.
 
+`BEDROCK_SPARE_MODEL` is off by default. Set it to `global.cohere.embed-v4:0` and searches and indexing ask AWS's global profile when the usual limits refuse them. It has a limit of its own, listed in Service Quotas as "Global cross-region model inference requests per minute for Cohere Embed V4". The vectors are the same, but AWS may then process the text in any of its commercial regions, so keep it off when text must stay in one geography. In GitHub Actions it is the repository variable of the same name.
+
 Production keeps short-lived Bedrock diagnostic logs in S3.
 
 ## Analytics

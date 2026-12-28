@@ -1526,6 +1526,13 @@ pub fn some<'a>(row: &'a Row, key: &str) -> Option<&'a Value> {
     row.get(key).filter(|value| !value.is_null())
 }
 
+/// Another profile of the same model, asked when the usual one is out of its limit.
+pub fn spare_embedding_model() -> Option<String> {
+    env::var("BEDROCK_SPARE_MODEL")
+        .ok()
+        .filter(|model| !model.is_empty())
+}
+
 /// A text field of a row, or "" when it is missing.
 pub fn text<'a>(row: &'a Row, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")

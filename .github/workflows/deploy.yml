@@ -294,6 +294,7 @@ jobs:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
           # Without this the deploy deletes the role it runs as.
           DEPLOY_ROLE_REPO: ${{ github.repository }}
+          BEDROCK_SPARE_MODEL: ${{ vars.BEDROCK_SPARE_MODEL }}
           DOMAIN: cheapkb.beeblast.co
           POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
