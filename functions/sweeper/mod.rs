@@ -178,7 +178,7 @@ async fn redrive_pipeline_message(body: &str) -> Result<bool> {
         _ => "",
     };
     if document_id.is_empty() || step.is_empty() {
-        eprintln!("[sweeper] Dropping pipeline message: {body}");
+        eprintln!("[sweeper] Dropping pipeline message");
         return Ok(true);
     }
 
