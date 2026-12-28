@@ -5,7 +5,7 @@ use crate::{
     utils::{
         delay_ms, embedding_dimension, embedding_model, env, env_int, float, get_document,
         invoke_embedding_model, max_image_upload_bytes, now_ms, queue_group, random,
-        record_embed_usage, record_stage_error, slice, text, truthy,
+        record_embed_usage, record_stage_error, slice, spare_embedding_model, text, truthy,
     },
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -806,16 +806,34 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
         count if count == items.len() => "image",
         _ => "mixed",
     };
-    let (embeddings, input_tokens) = invoke_embedding_model(
-        embedding_request(items),
-        &embedding_model(),
-        true,
-        user_id,
-        &accounts_table_name,
-        "ingest",
-        modality,
-    )
-    .await?;
+    let body = embedding_request(items);
+    let invoke = async |model_id: &str, has_retries: bool| {
+        invoke_embedding_model(
+            body.clone(),
+            model_id,
+            has_retries,
+            user_id,
+            &accounts_table_name,
+            "ingest",
+            modality,
+        )
+        .await
+    };
+    let mut answered = invoke(&embedding_model(), true).await;
+    if let Some(spare) = spare_embedding_model()
+        && answered.as_ref().is_err_and(is_refused)
+    {
+        println!("[embed] Bedrock refused, asking {spare}");
+        let second = invoke(&spare, false).await;
+        // When the spare fails too, the first refusal stands and the chunks wait on the queue.
+        if !second
+            .as_ref()
+            .is_err_and(|error| error.is::<SdkError<InvokeModelError>>())
+        {
+            answered = second;
+        }
+    }
+    let (embeddings, input_tokens) = answered?;
     record_embed_usage(user_id, &accounts_table_name, input_tokens).await?;
     if embeddings.len() != items.len() {
         bail!(

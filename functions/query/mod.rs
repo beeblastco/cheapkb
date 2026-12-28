@@ -5,7 +5,7 @@ use crate::{
         check_rate_limit, check_usage_limit, embedding_dimension, embedding_model, env,
         error_response, extract_user_id, get_documents_by_id, into_row, invoke_embedding_model,
         json_response, matches_image_signature, object, parse_body, record_embed_usage,
-        record_query_usage, some, text,
+        record_query_usage, some, spare_embedding_model, text,
     },
 };
 use anyhow::Result;
@@ -15,7 +15,7 @@ use base64::{Engine, prelude::BASE64_STANDARD_NO_PAD};
 use cheapkb_logic::{Row, build_filter, is_owned_in_scope, js, scope_filters};
 use futures::future::{join, join_all, try_join};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, sync::Mutex};
+use std::{collections::VecDeque, iter, sync::Mutex};
 
 const IMAGE_MIME_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -139,7 +139,7 @@ async fn embed_query(
 }
 
 /// Embeds a query. Indexing shares the cross-region profile's limit, so when that refuses, the
-/// same model in this region answers from a limit of its own, which only searches use.
+/// same model in this region answers from its own limit, and then the spare profile, if set.
 async fn invoke_with_spare(
     body: &str,
     user_id: &str,
@@ -159,13 +159,15 @@ async fn invoke_with_spare(
         )
         .await
     };
-    let spare = PROFILE_PREFIXES
+    let in_region = PROFILE_PREFIXES
         .iter()
         .find_map(|prefix| model.strip_prefix(prefix));
-    let Some(spare) = spare else {
+    let spare = spare_embedding_model();
+    let others: Vec<&str> = in_region.into_iter().chain(spare.as_deref()).collect();
+    if others.is_empty() {
         return invoke(&model, true).await;
-    };
-    for model_id in [&model, spare] {
+    }
+    for model_id in iter::once(model.as_str()).chain(others) {
         match invoke(model_id, false).await {
             Err(error) if is_refused(&error) => {
                 println!("[query] Bedrock refused {model_id}");

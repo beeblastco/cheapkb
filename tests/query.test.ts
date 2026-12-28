@@ -47,6 +47,7 @@ describe("query tenant filter", () => {
 
 describe("query handler usage", () => {
   beforeEach(() => {
+    vi.unstubAllEnvs();
     process.env.TABLE_NAME = "test-table";
     process.env.ACCOUNTS_TABLE_NAME = "test-accounts-table";
     process.env.RATE_LIMITS_TABLE_NAME = "test-rate-limits-table";
@@ -105,12 +106,27 @@ describe("query handler usage", () => {
   });
 
   it.each([
-    ["the profile", ["us."], 200, ["us.", ""]],
-    ["both limits", ["us.", ""], 503, ["us.", "", "us."]],
+    ["the profile", "", ["us."], 200, ["us.", ""]],
+    ["both limits", "", ["us.", ""], 503, ["us.", "", "us."]],
+    [
+      "both but not the spare",
+      "global.",
+      ["us.", ""],
+      200,
+      ["us.", "", "global."],
+    ],
+    [
+      "the spare too",
+      "global.",
+      ["us.", "", "global."],
+      503,
+      ["us.", "", "global.", "us."],
+    ],
   ])(
-    "answers from the region's own limit when Bedrock refuses %s",
-    async (_name, refused, status, asked) => {
+    "answers a search from the next limit when Bedrock refuses %s",
+    async (name, spare, refused, status, asked) => {
       const model = "cohere.embed-v4:0";
+      vi.stubEnv("BEDROCK_SPARE_MODEL", spare && spare + model);
       const answer = bedrockEmbeddings([[0.1, 0.2, 0.3]], 11);
       bedrockMock.send.callsFake(async (command) => {
         if (
@@ -125,7 +141,7 @@ describe("query handler usage", () => {
       });
 
       const response = await queryHandler(
-        jsonApiEvent({ query: `lanterns ${status}` }),
+        jsonApiEvent({ query: `lanterns past ${name}` }),
       );
 
       expect(response.statusCode).toBe(status);

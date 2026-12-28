@@ -59,6 +59,13 @@ export default $config({
           `arn:aws:bedrock:*::foundation-model/${embeddingBaseModelId}`,
         ]
       : [`arn:aws:bedrock:${REGION}::foundation-model/${embeddingBaseModelId}`];
+    const spareModelId = spareModel(embeddingBaseModelId);
+    if (spareModelId) {
+      embeddingModelResources.push(
+        `arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/${spareModelId}`,
+        `arn:aws:bedrock:*::foundation-model/${embeddingBaseModelId}`,
+      );
+    }
     const embeddingInvocationPermission = {
       actions: ["bedrock:InvokeModel"],
       resources: embeddingModelResources,
@@ -355,6 +362,7 @@ export default $config({
     const embedEnv = {
       ...baseEnv,
       BEDROCK_EMBEDDING_MODEL: embeddingModelId,
+      BEDROCK_SPARE_MODEL: spareModelId,
       EMBEDDING_DIMENSION: "1024",
     };
 
@@ -1460,6 +1468,20 @@ export default $config({
     };
   },
 });
+
+/** Another profile of the same model, asked when the usual one is out of its limit. Vectors of
+ * another model cannot be compared, so a wrong name stops the deploy. */
+function spareModel(baseModelId: string): string {
+  const spare = process.env.BEDROCK_SPARE_MODEL ?? "";
+  const profiles = ["apac", "eu", "global", "us"].map(
+    (prefix) => `${prefix}.${baseModelId}`,
+  );
+  if (spare && !profiles.includes(spare)) {
+    throw new Error(`BEDROCK_SPARE_MODEL must be a profile of ${baseModelId}`);
+  }
+
+  return spare;
+}
 
 /** The owner/name of the repository whose GitHub Actions may deploy, on production only. */
 function stageDeployRepo(stage: string): string | undefined {
