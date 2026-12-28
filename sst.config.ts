@@ -61,12 +61,12 @@ export default $config({
       : [`arn:aws:bedrock:${REGION}::foundation-model/${embeddingBaseModelId}`];
     const spareModelId = spareModel(embeddingBaseModelId);
     embeddingModelResources.push(
-      ...[spareModelId]
-        .filter(Boolean)
-        .flatMap((id) => [
-          `arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/${id}`,
-          `arn:aws:bedrock:*::foundation-model/${embeddingBaseModelId}`,
-        ]),
+      ...[spareModelId].filter(Boolean).flatMap((id) => [
+        `arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/${id}`,
+        `arn:aws:bedrock:*::foundation-model/${embeddingBaseModelId}`,
+        // The global profile is checked against an ARN with no region at all.
+        `arn:aws:bedrock:::foundation-model/${embeddingBaseModelId}`,
+      ]),
     );
     const embeddingInvocationPermission = {
       actions: ["bedrock:InvokeModel"],

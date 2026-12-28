@@ -828,11 +828,11 @@ async fn request_embeddings(items: &[EmbeddingWork]) -> Result<Vec<Vec<f32>>> {
         println!("[embed] Bedrock refused, asking {spare}");
         let second = invoke(body, &spare, false).await;
         // When the spare fails too, the first refusal stands and the chunks wait on the queue.
-        if !second
-            .as_ref()
-            .is_err_and(|error| error.is::<SdkError<InvokeModelError>>())
-        {
-            answered = second;
+        match second {
+            Err(error) if error.is::<SdkError<InvokeModelError>>() => {
+                println!("[embed] {spare} did not answer: {error:#}");
+            }
+            second => answered = second,
         }
     }
     let (embeddings, input_tokens) = answered?;

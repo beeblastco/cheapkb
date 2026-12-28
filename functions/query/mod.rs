@@ -169,16 +169,17 @@ async fn invoke_with_spare(
     }
     for model_id in iter::once(model.as_str()).chain(others) {
         match invoke(model_id, false).await {
-            Err(error) if is_refused(&error) => {
-                println!("[query] Bedrock refused {model_id}");
-            }
-            Err(error) if error.is::<SdkError<InvokeModelError>>() => break,
+            Err(error) if !error.is::<SdkError<InvokeModelError>>() => return Err(error),
+            Err(error) if model_id == model && !is_refused(&error) => break,
+            // Not every region runs the model itself, and a spare may not be allowed, so once
+            // the profile has refused, any error moves on to the next.
+            Err(error) => println!("[query] {model_id} did not answer: {error:#}"),
             // An answer without a usable vector is billed too, so it is not asked again.
             answered => return answered,
         }
     }
 
-    // Not every region runs the model itself, so the profile gets the last word, with retries.
+    // The profile gets the last word, with retries.
     invoke(&model, true).await
 }
 

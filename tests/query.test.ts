@@ -159,6 +159,34 @@ describe("query handler usage", () => {
     },
   );
 
+  it.each(["AccessDeniedException", "ValidationException"])(
+    "asks the spare when the region itself answers %s",
+    async (name) => {
+      const model = "cohere.embed-v4:0";
+      vi.stubEnv("BEDROCK_SPARE_MODEL", `global.${model}`);
+      const answer = bedrockEmbeddings([[0.1, 0.2, 0.3]], 11);
+      bedrockMock.send.callsFake(async (command) => {
+        const { modelId } = command.input;
+        if (modelId === `global.${model}`) return answer(command);
+        throw Object.assign(new Error("No"), {
+          name: modelId === model ? name : "ThrottlingException",
+          $metadata: { httpStatusCode: modelId === model ? 400 : 429 },
+        });
+      });
+
+      const response = await queryHandler(
+        jsonApiEvent({ query: `quarry ${name}` }),
+      );
+
+      expect(response.statusCode).toBe(200);
+      expect(
+        bedrockMock
+          .commandCalls(InvokeModelCommand)
+          .map((call) => call.args[0].input.modelId),
+      ).toEqual([`us.${model}`, model, `global.${model}`]);
+    },
+  );
+
   it("asks once more, and only the profile, when Bedrock fails without refusing", async () => {
     bedrockMock.on(InvokeModelCommand).rejects(
       Object.assign(new Error("Internal"), {
