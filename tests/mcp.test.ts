@@ -24,7 +24,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { mockClient } from "aws-sdk-client-mock";
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The query handler behind the search tool reads these on each call.
@@ -928,5 +928,6 @@ async function trustKey(fields: Record<string, unknown>): Promise<string> {
 
 /** The hash a key's row is stored under. */
 function hashMcpKey(apiKey: string): string {
-  return createHash("sha256").update(apiKey).digest("hex");
+  const testSalt = "mcp-test-key-hash-salt";
+  return scryptSync(apiKey, testSalt, 32).toString("hex");
 }
